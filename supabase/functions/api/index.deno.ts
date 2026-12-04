@@ -3,6 +3,146 @@ import type { EdgeActor, EdgeClients } from "../_shared/runtime.ts";
 import { EdgeError } from "../_shared/runtime.ts";
 import { PhotoError } from "../_shared/photo-binary.ts";
 import { PhotoService } from "../_shared/photo-service.ts";
+Deno.test("#625 PIN recovery routes enforce admin-only session, project exact metadata and handle same-key confirmation", async () => {
+  const room = "10000000-0000-4000-8000-000000000625";
+  const state = {
+    roomId: room,
+    pinVersion: 4,
+    pinSyncStatus: "mismatch",
+    recoveryState: "sheet_pending",
+    allowedActions: ["confirm_sheet"],
+  };
+  const url = "/v1/rooms/" + room + "/pin-recovery";
+  const fakeSecret = "synthetic-only-625-test-data";
+  const rpcCalls: string[] = [];
+  let failure: string | null = null;
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: () => Promise.resolve(actor),
+    createClients: () =>
+      ({
+        admin: {
+          rpc: (name: string, args: Record<string, unknown>) => {
+            rpcCalls.push(name);
+            assert(
+              !JSON.stringify(args).includes(fakeSecret),
+              "no plaintext RPC argument",
+            );
+            return Promise.resolve({
+              error: failure ? { message: failure } : null,
+              data: name === "get_room_pin_recovery_state"
+                ? { ...state, privateDetail: fakeSecret }
+                : { kind: "verified" },
+            });
+          },
+        },
+      }) as unknown as EdgeClients,
+  };
+  const before = await handleApiRequest(request("GET", url), deps);
+  assert(
+    before.status === 200 && before.headers.get("cache-control") === "no-store",
+    "no-store authorized status",
+  );
+  assert(
+    JSON.stringify((await before.json()).recovery) === JSON.stringify(state),
+    "closed state data",
+  );
+  const denied = await handleApiRequest(request("GET", url), {
+    ...deps,
+    authenticateRequest: () => Promise.resolve({ ...actor, role: "maid" }),
+  });
+  assert(
+    denied.status === 403 && denied.headers.get("cache-control") === "no-store",
+    "only active administrator",
+  );
+  assert(!((await denied.text()).includes(fakeSecret)), "private error");
+  const invalid = await handleApiRequest(
+    request("POST", url + "/confirm-sheet", { observedPin: fakeSecret }),
+    deps,
+  );
+  assert(
+    invalid.status === 400 && !(await invalid.text()).includes(fakeSecret),
+    "strict request",
+  );
+  assert(
+    rpcCalls.filter((name) => name !== "record_authorization_denial").join(
+      ",",
+    ) ===
+      "get_room_pin_recovery_state",
+    "denied and invalid requests did not reach PIN commands",
+  );
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(2049));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const validRequest = request("POST", url + "/confirm-sheet", {});
+  const tooLarge = await handleApiRequest(
+    new Request(validRequest.url, {
+      method: "POST",
+      headers: validRequest.headers,
+      body: stream,
+    }),
+    deps,
+  );
+  assert(tooLarge.status === 413 && cancelled, "bounded streamed PIN body");
+  assert(tooLarge.headers.get("cache-control") === "no-store", "private error");
+  const syntheticVars: Record<string, string> = {
+    ROOM_PIN_KEY_BASE64: btoa("a".repeat(32)),
+    ROOM_PIN_KEY_VERSION: "test",
+    ROOM_PIN_KEYRING_JSON: "{}",
+    RESERVATION_PII_KEY_BASE64: btoa("b".repeat(32)),
+    RESERVATION_PII_KEYRING_JSON: "{}",
+    WEB_PUSH_SUBSCRIPTION_KEY_BASE64: btoa("c".repeat(32)),
+    WEB_PUSH_SUBSCRIPTION_KEYRING_JSON: "{}",
+    RUNTIME_ENVIRONMENT: "test",
+    SUPABASE_URL: "http://localhost:54321",
+    SUPABASE_PROJECT_REF: "test",
+    ROOM_PIN_TRANSFER_HMAC_SECRET: "synthetic-room-pin-transfer-secret-625",
+  };
+  const previous = Object.fromEntries(
+    Object.keys(syntheticVars).map((key) => [key, Deno.env.get(key)]),
+  );
+  try {
+    for (const [key, value] of Object.entries(syntheticVars)) {
+      Deno.env.set(key, value);
+    }
+    const body = { expectedPinVersion: 4, observedPin: fakeSecret };
+    const done = await handleApiRequest(
+      request("POST", url + "/confirm-sheet", body),
+      deps,
+    );
+    assert(
+      done.status === 200 && done.headers.get("cache-control") === "no-store",
+      "private confirmation",
+    );
+    const content = await done.json();
+    assert(
+      content.confirmation?.roomId === room &&
+        content.confirmation?.pinSyncStatus === "verified",
+      "receipt",
+    );
+    assert(!JSON.stringify(content).includes(fakeSecret), "private response");
+    failure = "SHEET_PIN_CONFIRMATION_RATE_LIMITED";
+    const rate = await handleApiRequest(
+      request("POST", url + "/confirm-sheet", body),
+      deps,
+    );
+    assert(
+      rate.status === 429 && rate.headers.get("Retry-After") === "600",
+      "shared rate response",
+    );
+    assert(await errorCode(rate) === failure, "safe rate code");
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) Deno.env.delete(key);
+      else Deno.env.set(key, value);
+    }
+  }
+});
 
 Deno.test("room READY correction routes expose private preview/commit and stable conflict envelopes", async () => {
   const room = "10000000-0000-4000-8000-000000000142";

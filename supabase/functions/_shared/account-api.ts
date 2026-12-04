@@ -110,9 +110,30 @@ export async function readJsonBody(
   if (contentLength && Number(contentLength) > maximumBytes) {
     throw new EdgeError(413, "REQUEST_TOO_LARGE", "요청 본문이 너무 큽니다.");
   }
-  const raw = await request.text();
-  if (new TextEncoder().encode(raw).byteLength > maximumBytes) {
-    throw new EdgeError(413, "REQUEST_TOO_LARGE", "요청 본문이 너무 큽니다.");
+  const reader = request.body?.getReader();
+  let raw = "";
+  if (reader) {
+    const decoder = new TextDecoder();
+    let size = 0;
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > maximumBytes) {
+          void reader.cancel().catch(() => undefined);
+          throw new EdgeError(
+            413,
+            "REQUEST_TOO_LARGE",
+            "요청 본문이 너무 큽니다.",
+          );
+        }
+        raw += decoder.decode(chunk.value, { stream: true });
+      }
+      raw += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
   }
   try {
     return asObject(JSON.parse(raw));

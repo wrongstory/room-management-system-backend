@@ -8,6 +8,8 @@ import { GoogleRoomPinImportSource } from './modules/rooms/google-sheets-pin-imp
 import { roomPinImportCredentials } from './modules/rooms/google-sheets-pin.js';
 import { roomPinTransferDatabaseError } from './modules/rooms/room-pin-transfer-http.js';
 import { createRoomPinTransferRoutes } from './modules/rooms/room-pin-transfer.routes.js';
+import { RoomPinRecovery } from './modules/rooms/room-pin-recovery.js';
+import { createRoomPinRecoveryRoutes } from './modules/rooms/room-pin-recovery.routes.js';
 import { createDeveloperResetPreviewRoutes, SupabaseResetPreviewService, type ResetPreviewService } from './modules/developer-reset/reset-preview.routes.js';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
@@ -94,6 +96,7 @@ export interface AppServices {
   rooms: RoomService;
   roomPinSheetOperations?: RoomPinSheetOperationsService;
   roomPinTransfer?: RoomPinTransfer;
+  roomPinRecovery?: RoomPinRecovery;
   resetPreview?: ResetPreviewService;
   reservations: ReservationService;
   payroll: PayrollService;
@@ -187,6 +190,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         const { data, error } = await clients.admin.rpc(name, args).abortSignal(signal);
         return { data, error };
       }),
+      roomPinRecovery: new RoomPinRecovery((name, args) => clients.admin.rpc(name, args), () => ({
+        key: options.env.ROOM_PIN_KEY_BASE64, keyVersion: options.env.ROOM_PIN_KEY_VERSION,
+        keyring: JSON.parse(options.env.ROOM_PIN_KEYRING_JSON) as Record<string, string>,
+        environment: options.env.APP_ENV, projectRef: options.env.SUPABASE_PROJECT_REF ?? 'local'
+      }), () => options.env.ROOM_PIN_TRANSFER_HMAC_SECRET),
       roomPinTransfer: new RoomPinTransfer(async (name, args) => {
         const { data, error } = await clients.admin.rpc(name, args);
         if (error) throw roomPinTransferDatabaseError(error.message);
@@ -348,6 +356,15 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     const pinOperation = roomPinOperation(request.method, request.raw.url ?? '');
     if (pinOperation) {
       reply.header('Cache-Control', 'no-store');
+      if (pinOperation === 'confirm-sheet' && error instanceof Error && 'code' in error) {
+        if (error.code === 'FST_ERR_CTP_INVALID_JSON_BODY' || error.code === 'FST_ERR_CTP_EMPTY_JSON_BODY') {
+          error = new AppError(400, 'VALIDATION_ERROR', '올바른 JSON 요청이 필요합니다.');
+        } else if (error.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+          error = new AppError(413, 'REQUEST_TOO_LARGE', '요청 본문이 너무 큽니다.');
+        } else if (error.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE') {
+          error = new AppError(415, 'UNSUPPORTED_MEDIA_TYPE', 'JSON 요청이 필요합니다.');
+        }
+      }
       const diagnostic = roomPinFailureDiagnostic(pinOperation, request.id,
         error instanceof AppError ? error.statusCode : error instanceof ZodError ? 400 : 500,
         error instanceof AppError ? error.code : 'INTERNAL_SERVER_ERROR');
@@ -406,6 +423,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   }
   await app.register(createRoomTypeRoutes(services.rooms), { prefix: '/v1/room-types' });
   await app.register(createRoomRoutes(services.rooms), { prefix: '/v1/rooms' });
+  if (services.roomPinRecovery) {
+    await app.register(createRoomPinRecoveryRoutes(services.roomPinRecovery), { prefix: '/v1/rooms' });
+  }
   if (services.roomPinTransfer) {
     await app.register(createRoomPinTransferRoutes(services.roomPinTransfer), { prefix: '/v1/rooms/pins' });
   }

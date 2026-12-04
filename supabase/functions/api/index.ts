@@ -422,6 +422,12 @@ async function handleApiRequestCore(
     path = routePath(request.url);
     if (roomPinOperation(request.method, path)) id = crypto.randomUUID();
     corsHeaders = cors(request);
+    const recoveryRoute = request.method === "GET"
+      ? /^\/v1\/rooms\/([^/]+)\/pin-recovery$/.exec(path)
+      : request.method === "POST"
+      ? /^\/v1\/rooms\/([^/]+)\/pin-recovery\/confirm-sheet$/.exec(path)
+      : null;
+    if (recoveryRoute) corsHeaders["cache-control"] = "no-store";
     if (path === "/v1/developer/reset/preview") {
       corsHeaders["cache-control"] = "no-store";
     }
@@ -801,6 +807,15 @@ async function handleApiRequestCore(
 
     actor = await dependencies.authenticateRequest(request, clients);
     await prepareAdmission();
+    if (recoveryRoute) {
+      const body = await handleRoomPinRecovery(
+        request,
+        clients,
+        actor,
+        recoveryRoute[1],
+      );
+      return jsonResponse(body, 200, corsHeaders);
+    }
     if (
       (request.method === "GET" && path === "/v1/rooms/pins/export") ||
       (request.method === "POST" &&
@@ -2474,6 +2489,7 @@ async function handleApiRequestCore(
     }
     const pinOperation = roomPinOperation(request.method, path);
     if (pinOperation) {
+      corsHeaders["cache-control"] = "no-store";
       const diagnostic = roomPinFailureDiagnostic(
         pinOperation,
         id,
@@ -2500,6 +2516,7 @@ if (import.meta.main) {
   Deno.serve((request) => handleApiRequest(request));
 }
 import { roomPinTransferResponse } from "../_shared/room-pin-transfer-api.ts";
+import { handleRoomPinRecovery } from "../_shared/room-pin-recovery-api.ts";
 import {
   roomPinFailureDiagnostic,
   roomPinOperation,

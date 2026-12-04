@@ -1497,6 +1497,21 @@
   },
   {
     "method": "POST",
+    "path": "/v1/rooms/{roomId}/pin-recovery/confirm-sheet",
+    "routeId": "confirmSheetRoomPin",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": null,
+    "commandName": null,
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "NONE",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "ROOM_PIN_RECOVERY_625"
+  },
+  {
+    "method": "POST",
     "path": "/v1/push-subscriptions/{subscriptionId}/test",
     "routeId": "requestCurrentDeviceTestPush",
     "kind": "BUSINESS_WRITE",
