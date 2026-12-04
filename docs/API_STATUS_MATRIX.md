@@ -1,5 +1,11 @@
 # API 구현·Edge 배포·운영 사용 상태 정본
 
+## 2026-12-04 · 청소 배정 추천 방식 추가 (#629)
+
+관리자 `POST /v1/assignments/preview`의 개발 소스에 `balanced_zone_fee`를 추가했다.
+운영 지원과 프런트 기본값 전환은 실제 관리자 Edge 미리보기 확인 뒤 기록한다.
+DB 스키마와 저장·통보 계약은 그대로다. [전략과 예시](./ASSIGNMENT_PREVIEW.md#629-동선요금-균형) · [프런트 인계 #359](https://github.com/makee-ham/room-management-system/issues/359)
+
 ## 2026-11-06 알림 운영 적용
 
 [v1.0.4 운영 기록](RELEASE_V1.0.4_DEPLOYED.md): PR #605 / main d761e8e의 최종 전체 DB 성공 및 main 동일 입력 증거 재사용을 확인했다. 운영 migration152개, API61, notification-delivery16과 전체 알림63종의 기기 푸시·매분 signed 호출을 적용했다. 배포 시 등록 구독0개로 실제 PC/휴대폰 표시 확인은 미완료다. 아래 준비 snapshot은 최신 운영 상태로 사용하지 않는다.

@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { ZodError } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import { mixedDatePreviewSnapshot, zeroPreviewSnapshot } from './fixtures/assignment-preview.js';
+import { historyTestClient, historyTestPage, zoneHistoryRow } from './fixtures/assignment-zone-history.js';
 import { optimizeAssignmentPreview } from '../src/modules/assignments/assignment-preview-core.js';
 import type { Actor } from '../src/domain/actor.js';
 import { AppError } from '../src/lib/app-error.js';
@@ -65,11 +66,12 @@ async function appWith(service: AssignmentPreviewService, actor: Actor = admin) 
   return app;
 }
 
-function clientsWithRpc(rpc: (name: string, args: unknown) => Promise<unknown>) {
+function clientsWithRpc(rpc: (name: string, args: unknown) => Promise<unknown>,
+  forAccessToken: (token: string) => unknown = () => ({})) {
   return {
     admin: { rpc },
     publicClient: {},
-    forAccessToken: () => ({})
+    forAccessToken
   } as never;
 }
 
@@ -391,5 +393,40 @@ it('prioritizes route, fee or room count on the same six-room preview', async ()
     expect(new Set([legacy.inputFingerprint, fee.inputFingerprint, count.inputFingerprint]).size).toBe(3);
     expect((await preview('unknown')).statusCode).toBe(400);
     expect(rpc).toHaveBeenCalledTimes(4);
+  } finally { await app.close(); }
+});
+
+it('uses the authorized snapshot and token-scoped history for the balanced preview only', async () => {
+  const serviceDate = today();
+  const data = mixedDatePreviewSnapshot(serviceDate);
+  const [maid] = data.maids;
+  if (!maid) throw new Error('Missing synthetic candidate');
+  const first = maid.maidProfileId;
+  const second = '20000000-0000-4000-8000-000000000003';
+  data.maids.push({ ...maid, maidProfileId: second });
+  const at = new Date(Date.parse(`${serviceDate}T00:00:00+09:00`) - 1000).toISOString();
+  const rows = [zoneHistoryRow('1', first, at, 'A'), zoneHistoryRow('2', first, at, 'C')];
+  const read = vi.fn(() => historyTestPage(rows, 2));
+  const scoped = vi.fn(() => historyTestClient(read));
+  const rpc = vi.fn(async () => ({ data, error: null as null | { message: string } }));
+  const app = await appWith(new SupabaseAssignmentPreviewService(clientsWithRpc(rpc, scoped)));
+  const preview = (strategy: string) => app.inject({ method: 'POST', url: '/v1/assignments/preview',
+    payload: { serviceDate, previewSeed: 'zone-contract', strategy } });
+  try {
+    const response = await preview('balanced_zone_fee');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual(await optimizeAssignmentPreview(data, 'zone-contract', 'balanced_zone_fee',
+      new Map([[first, 1], [second, 0]])));
+    expect(scoped).toHaveBeenCalledWith(admin.accessToken);
+    await preview('proximity');
+    expect(scoped).toHaveBeenCalledTimes(1);
+    rpc.mockResolvedValueOnce({ data, error: { message: 'ADMIN_REQUIRED' } });
+    expect((await preview('balanced_zone_fee')).statusCode).toBe(403);
+    expect(scoped).toHaveBeenCalledTimes(1);
+    read.mockImplementationOnce(() => Response.json({ message: 'private history reason' }, { status: 403 }));
+    const unavailable = await preview('balanced_zone_fee');
+    expect(unavailable.statusCode).toBe(500);
+    expect(unavailable.json().error.code).toBe('ASSIGNMENT_PREVIEW_FAILED');
+    expect(unavailable.body).not.toContain('private history reason');
   } finally { await app.close(); }
 });

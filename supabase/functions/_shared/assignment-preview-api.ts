@@ -1,10 +1,13 @@
 import { readJsonBody } from "./account-api.ts";
+import { readAssignmentZoneHistory } from "../../../src/modules/assignments/assignment-zone-history.ts";
 import {
   AssignmentPreviewError,
+  eligibleZoneHistoryMaidIds,
   optimizeAssignmentPreview,
   previewStrategies,
 } from "./assignment-preview-core.ts";
 import {
+  bearerToken,
   type EdgeActor,
   type EdgeClients,
   EdgeError,
@@ -76,7 +79,15 @@ export async function previewAssignments(
   );
   if (error || !data) throw previewDatabaseError(error);
   try {
-    return await optimizeAssignmentPreview(data, seed, strategy);
+    const history = strategy === "balanced_zone_fee"
+      ? await readAssignmentZoneHistory(
+        clients.forAccessToken(bearerToken(request)),
+        eligibleZoneHistoryMaidIds(data),
+        serviceDate,
+        data.planningAt,
+      )
+      : undefined;
+    return await optimizeAssignmentPreview(data, seed, strategy, history);
   } catch (error) {
     if (error instanceof AssignmentPreviewError) {
       throw previewDatabaseError({ message: error.code });
