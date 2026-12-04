@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { requestHash } from '../src/lib/command.js';
+import { RecleanTemplates } from '../src/modules/cleaning-templates/reclean-templates.js';
+import { submissionDatabaseError } from '../src/modules/submissions/submission.service.js';
 import { RoomPinRecovery } from '../src/modules/rooms/room-pin-recovery.js';
 import { type AppServices, buildApp } from '../src/app.js';
 import type { AppEnv } from '../src/config/env.js';
@@ -2795,4 +2798,87 @@ describe('fee577 pre-handler safety boundary',()=>{
    expect(response.statusCode).toBe(400);expect(response.headers['cache-control']).toBe('no-store');expect(response.json().error.code).toBe('ROOM_TYPE_CLEANING_FEE_INVALID');expect(response.body).not.toContain('PRIVATE_FEE_BODY_CANARY');expect(appServices.rooms.setTypeCleaningFee).not.toHaveBeenCalled();
   }finally{await app.close();}
  });
+});
+
+describe('#633 관리자 재청소 기준', () => {
+  const url = '/v1/admin/reclean-templates';
+  const session = '52000000-0000-4000-8000-000000000001';
+  const token = 'e30.' + Buffer.from(JSON.stringify({ session_id: session })).toString('base64url') + '.test';
+  const headers = { authorization: 'Bearer ' + token, 'idempotency-key': 'reclean-test-01' };
+  const input = { roomTypeCode: 'premium', expectedVersion: 0, instructions: '  지적 부위를 다시 청소합니다.  ', durationMinutes: 15 };
+  const current = { id: '51000000-0000-4000-8000-000000000001', version: 9, status: 'published',
+    instructions: input.instructions.trim(), durationMinutes: 15, publishedAt: '2030-01-01T00:00:00Z', createdAt: '2030-01-01T00:00:00Z' };
+  const catalog = { cleaningKind: 'reclean', roomTypes: [{ roomTypeCode: 'premium', roomTypeName: '프리미어', cleaningKind: 'reclean',
+    configured: false, expectedVersion: 0, currentPublished: null }] };
+  function makeServices() {
+    const rpc = vi.fn(async (name: string, _args: Record<string, unknown>) =>
+      ({ data: name === 'list_reclean_cleaning_templates' ? catalog : current, error: null }));
+    const deps = services();
+    deps.recleanTemplates = new RecleanTemplates(rpc, requestHash, (status, code, message) => new AppError(status, code, message));
+    return { rpc, deps };
+  }
+  it('reads types without a published version and publishes user-written instructions with session, CAS and receipt', async () => {
+    const { deps, rpc } = makeServices();
+    const app = await buildApp({ env, services: deps, logger: false });
+    try {
+      const listed = await app.inject({ method: 'GET', url, headers });
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json()).toEqual({ templates: catalog });
+      const published = await app.inject({ method: 'POST', url, headers, payload: input });
+      expect(published.statusCode).toBe(201);
+      expect(published.json()).toEqual({ template: current });
+      expect(published.headers['cache-control']).toBe('no-store');
+      expect(rpc).toHaveBeenNthCalledWith(2, 'publish_reclean_cleaning_template', {
+        p_actor_profile_id: 'profile-1', p_session_id: session, p_room_type_code: 'premium', p_instructions: current.instructions,
+        p_duration_minutes: 15, p_expected_version: 0, p_idempotency_key: headers['idempotency-key'],
+        p_request_hash: requestHash({ command: 'cleaning_template.publish_reclean', ...input, instructions: current.instructions })
+      });
+    } finally { await app.close(); }
+  });
+  it('rejects malformed input, unauthorized roles, and invalid publication receipts', async () => {
+    const { deps, rpc } = makeServices();
+    const app = await buildApp({ env, services: deps, logger: false });
+    try {
+      for (const patch of [{ instructions: ' \n ' }, { instructions: 'x'.repeat(2001) }, { roomTypeCode: 'missing' },
+        { durationMinutes: null }, { durationMinutes: 0 }, { expectedVersion: -1 }, { cleaningKind: 'checkout' }]) {
+        expect((await app.inject({ method:'POST', url, headers, payload: { ...input, ...patch } })).statusCode).toBe(400);
+      }
+      expect((await app.inject({ method:'GET', url: url + '?extra=1', headers })).statusCode).toBe(400);
+      expect((await app.inject({ method:'POST', url, headers: { ...headers, 'content-type':'application/json' }, payload: '{"private":' })).statusCode).toBe(400);
+      expect((await app.inject({ method:'POST', url, headers: { authorization: headers.authorization }, payload: input })).statusCode).toBe(400);
+      expect(rpc).not.toHaveBeenCalled();
+      const actor = await deps.auth.authenticate(token);
+      for (const role of ['maid', 'developer'] as const) {
+        vi.mocked(deps.auth.authenticate).mockResolvedValue({ ...actor, role });
+        expect((await app.inject({ method:'GET', url, headers })).statusCode).toBe(403);
+        expect((await app.inject({ method:'POST', url, headers, payload:input })).statusCode).toBe(403);
+      }
+      expect(rpc).not.toHaveBeenCalled();
+      vi.mocked(deps.auth.authenticate).mockResolvedValue(actor);
+      rpc.mockResolvedValueOnce({ data: { ...current, instructions: '다른 결과' }, error: null });
+      expect((await app.inject({ method:'POST', url, headers, payload:input })).statusCode).toBe(500);
+    } finally { await app.close(); }
+  });
+  it('reads a legacy published standard without instructions alongside an unconfigured type', async () => {
+    const historic = { ...current, version: 6, instructions: null, durationMinutes: 12000, publishedAt: null };
+    const catalogWithLegacy = { ...catalog, roomTypes: [...catalog.roomTypes, {
+      roomTypeCode: 'standard', roomTypeName: '스탠다드', configured: true, expectedVersion: 6,
+      cleaningKind: 'reclean', currentPublished: historic
+    }] };
+    const deps = services();
+    deps.recleanTemplates = new RecleanTemplates(async () => ({ data: catalogWithLegacy, error: null }),
+      requestHash, (status, code, message) => new AppError(status, code, message));
+    const app = await buildApp({ env, services: deps, logger: false });
+    try {
+      const listed = await app.inject({ method: 'GET', url, headers });
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json()).toEqual({ templates: catalogWithLegacy });
+    } finally { await app.close(); }
+  });
+  it('distinguishes a missing reclean standard from a submission version conflict', () => {
+    const missing = submissionDatabaseError({ message:'RECLEAN_TEMPLATE_NOT_CONFIGURED' });
+    expect(missing).toMatchObject({ statusCode:409, code:'RECLEAN_TEMPLATE_NOT_CONFIGURED' });
+    expect(missing.message).toContain('반려가 저장되지 않았습니다');
+    expect(submissionDatabaseError({ message:'STALE_VERSION' }).message).not.toBe(missing.message);
+  });
 });

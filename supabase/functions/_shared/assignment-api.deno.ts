@@ -2657,3 +2657,32 @@ Deno.test("commit impact and historical receipts retain revision memo without fr
     "private columns stripped",
   );
 });
+
+Deno.test("#633 assigned maid sees the frozen reclean standard only on reclean work", async () => {
+  for (const kind of ["checkout", "reclean"]) {
+    const { clients } = readClients([assignmentRow()], {
+      target: {
+        cleaning_kind: kind,
+        source: kind === "reclean"
+          ? "inspection_reclean"
+          : "scheduled_checkout",
+        template_snapshot: {
+          durationMinutes: 25,
+          recleanInstructions: "의자 아래를 확인합니다.",
+        },
+      },
+    });
+    const rows = await listAssignments(
+      request("/v1/assignments?serviceDate=2026-09-04"),
+      clients,
+      maid,
+    );
+    assert(
+      rows.length === 1 &&
+        (kind === "reclean"
+          ? rows[0].recleanInstructions === "의자 아래를 확인합니다."
+          : !Object.hasOwn(rows[0], "recleanInstructions")),
+      "authorized per-target frozen instructions",
+    );
+  }
+});

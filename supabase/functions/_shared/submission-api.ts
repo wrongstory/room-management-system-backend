@@ -99,6 +99,13 @@ export function submissionDatabaseError(
   error: { message?: string } | null,
 ): EdgeError {
   const code = error?.message ?? "";
+  if (code === "RECLEAN_TEMPLATE_NOT_CONFIGURED") {
+    return new EdgeError(
+      409,
+      code,
+      "이 객실 타입에 게시된 재청소 기준이 없어 반려가 저장되지 않았습니다. 기준을 게시한 뒤 다시 반려해 주세요.",
+    );
+  }
   const status: Record<string, number> = {
     MAID_REQUIRED: 403,
     SESSION_REVOKED: 401,

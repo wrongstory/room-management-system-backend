@@ -1,3 +1,4 @@
+import { assignmentRecleanInstructions } from "../../../src/modules/cleaning-templates/reclean-templates.ts";
 import {
   forceRecallArgs,
   recallFailure,
@@ -125,6 +126,7 @@ export interface AssignmentCardProjection extends AssignmentProjection {
   elevatorZone: string | null;
   feeSnapshot: number;
   durationMinutes: number | null;
+  recleanInstructions?: string;
   originalServiceDate: string;
   effectiveServiceDate: string;
   rolloverCount: number;
@@ -1100,6 +1102,15 @@ function assignmentCardSnapshot(target: TargetRow) {
   }
   const template = snapshotObject(target.template_snapshot);
   const duration = template.durationMinutes;
+  let recleanInstructions: ReturnType<typeof assignmentRecleanInstructions>;
+  try {
+    recleanInstructions = assignmentRecleanInstructions(
+      target.cleaning_kind,
+      template,
+    );
+  } catch {
+    throw assignmentDatabaseError(null);
+  }
   if (
     !Number.isSafeInteger(target.fee_snapshot) || target.fee_snapshot < 0 ||
     (duration !== null && duration !== undefined &&
@@ -1108,6 +1119,7 @@ function assignmentCardSnapshot(target: TargetRow) {
     throw assignmentDatabaseError(null);
   }
   return {
+    ...recleanInstructions,
     cleaningKind: target.cleaning_kind,
     sourceKind: target.source ?? null,
     roomTypeCode: roomType?.code ?? null,

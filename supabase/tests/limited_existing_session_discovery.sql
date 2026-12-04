@@ -47,6 +47,10 @@ insert into limited_session_caller_extensions values
 insert into limited_session_caller_extensions values
   ('public.get_room_fixed_memo(uuid,uuid,uuid)','public.get_room_fixed_memo','snapshot','s','service-only'),
   ('public.set_room_fixed_memo(uuid,uuid,uuid,bigint,text,text,text)','public.set_room_fixed_memo','fresh','v','service-only');
+-- #633. Snapshot read and fresh, post-lock authorization for publication.
+insert into limited_session_caller_extensions values
+  ('public.list_reclean_cleaning_templates(uuid,uuid)','public.list_reclean_cleaning_templates','snapshot','s','service-only'),
+  ('public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)','public.publish_reclean_cleaning_template','fresh','v','service-only');
 -- Exact approved later callers (130/137/141/143), never a name/count wildcard.
 insert into limited_session_caller_extensions values
   ('public.get_room_board_arrival_projection(uuid,uuid,date,uuid)','public.get_room_board_arrival_projection','snapshot','s','service-only'),
@@ -85,7 +89,9 @@ select ok(coalesce((select p.prokind='f' and l.lanname='plpgsql' and p.provolati
   and (length(p.prosrc)-length(replace(p.prosrc,case when e.helper_kind='snapshot'
     then 'private.assert_attempt_actor_session(' else 'private.assert_attempt_actor_session_fresh(' end,'')))
     /length(case when e.helper_kind='snapshot' then 'private.assert_attempt_actor_session('
-      else 'private.assert_attempt_actor_session_fresh(' end)=case when e.signature in (
+      else 'private.assert_attempt_actor_session_fresh(' end)=case
+      when e.signature='public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)' then 3
+      when e.signature in (
         'public.preview_room_ready_correction(uuid,uuid,uuid,text)',
         'public.acquire_operation_lifecycle_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)',
         'public.acquire_operation_offline_resolution_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)',

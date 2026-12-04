@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 157,
+  "totalCount": 158,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 79,
+    "count": 80,
     "first": "assignment_unavailability_reassignment",
-    "head": "current_device_test_push"
+    "head": "admin_reclean_cleaning_template_publication"
   },
-  "head": "current_device_test_push",
+  "head": "admin_reclean_cleaning_template_publication",
   "migrations": [
     {
       "order": 1,
@@ -798,6 +798,11 @@
       "order": 157,
       "name": "current_device_test_push",
       "sha256": "3e2cc8378b340cb87ed0bc3f46c96c04203a432e1f8818d4a3b0dcc4051ec230"
+    },
+    {
+      "order": 158,
+      "name": "admin_reclean_cleaning_template_publication",
+      "sha256": "916345e6f41634732e628f3636ed0c65c82e017c2bf7d0a2362aac7246fabcf7"
     }
   ]
 }

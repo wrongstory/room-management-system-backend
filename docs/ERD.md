@@ -702,6 +702,8 @@ erDiagram
 
 ### #31 전체 제출·폭탄방·검수·재청소 원장
 
+#633에서 관리자는 객실 타입별 재청소 지시문과 소요 시간을 버전으로 게시한다. 검수 반려 시점에 해당 타입의 게시 버전을 선택해 새 재청소 작업에 보존한다. 따라서 기준 게시 전에 접수된 검수 대기 제출도 같은 제출을 반려할 수 있다. [검수·재청소 계약](SUBMISSION_INSPECTION.md)
+
 ```mermaid
 erDiagram
   CLEANING_ATTEMPTS ||--o{ CLEANING_SUBMISSIONS : "immutable versions"

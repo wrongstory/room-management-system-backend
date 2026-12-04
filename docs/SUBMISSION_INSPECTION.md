@@ -51,6 +51,13 @@ reclean template은 원 room type의 published `cleaning_kind='reclean'` version
 한다. 없거나 모호하면 `RECLEAN_TEMPLATE_NOT_CONFIGURED`로 inspection decision, 상태, 알림,
 outbox, audit 전체를 rollback한다. 원 maid가 수행 가능하면 다른 maid에게 임의 이관하지 않는다.
 
+### 객실 타입별 재청소 기준 (#633 개발 후보)
+
+업무 관리자는 `GET /v1/admin/reclean-templates`에서 게시 상태와 버전을 확인한다.
+`POST /v1/admin/reclean-templates`에 객실 타입, 재청소 지시문(1~2,000자), 소요 시간(1~10,080분), 조회한 게시 버전(최초 0)을 보낸다.
+게시한 기준은 다음 반려에서 같은 타입의 재청소를 생성할 때 선택한다. 게시 전에 제출된 건도 계속 검수 대기 중이면 다시 반려할 수 있다.
+이미 처리됐거나 대체된 제출에는 기존 충돌 처리를 적용한다. 재청소를 생성한 뒤 기준이 바뀌어도 담당 메이드에게는 배정 당시 지시문을 보여 준다.
+
 원 maid가 퇴사·부상 등으로 재청소를 수행할 수 없으면 관리자가 현재 배정을 취소한다. 기존 0원 `inspection_reclean` target은 완료로 위장하거나 다른 maid에게 이관하지 않고 취소 이력으로 보존한다. 대신 원 유상 청소의 fee/template snapshot을 가진 별도 ordinary replacement target을 미배정으로 만들고 관리자에게 재배정 필요 알림을 보낸다. 새 담당자는 일반 완료·검수·earning·payroll 규칙을 따르며 별도 compensation 원장이나 원 담당자의 미완료 earning은 만들지 않는다.
 
 checkout obligation 완료는 root target status만 신뢰하지 않는다. `completion_submission_id`가
