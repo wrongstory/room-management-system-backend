@@ -1494,5 +1494,20 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "ASSIGNMENT_FORCE_RECALL_607"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/rooms/{roomId}/pin-recovery/confirm-sheet",
+    "routeId": "confirmSheetRoomPin",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": null,
+    "commandName": null,
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "NONE",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "ROOM_PIN_RECOVERY_625"
   }
 ]

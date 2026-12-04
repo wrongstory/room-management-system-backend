@@ -14,7 +14,11 @@ describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
     expect(receipt).toHaveLength(69);
-    expect(routes.filter(r => r.hashMode === 'NONE')).toHaveLength(27);
+    expect(routes.filter(r => r.hashMode === 'NONE')).toHaveLength(28);
+    expect(routes.find(r => r.routeId === 'confirmSheetRoomPin')).toMatchObject({
+      path: '/v1/rooms/{roomId}/pin-recovery/confirm-sheet', method: 'POST',
+      hashMode: 'NONE', rpc: null, authority: 'ACTIVE_SESSION', sqlExtension: 'ROOM_PIN_RECOVERY_625',
+    });
     expect(routes.filter(r => r.hashMode === 'READ_ONLY')).toHaveLength(7);
     expect(routes.filter(r => r.hashMode === 'ATOMIC_RPC')).toHaveLength(1);
   });

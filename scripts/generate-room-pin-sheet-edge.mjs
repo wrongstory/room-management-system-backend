@@ -4,7 +4,7 @@ const normalizeText = (value) => value.replace(/\r\n?/g, '\n');
 const readText = async (path) => normalizeText(await readFile(path, 'utf8'));
 
 const files = [
-  ...['room-pin-crypto', 'room-pin-xlsx', 'room-pin-transfer', 'room-pin-transfer-http', 'google-sheets-pin-import'].map(name => [
+  ...['room-pin-crypto', 'room-pin-xlsx', 'room-pin-transfer', 'room-pin-transfer-http', 'room-pin-recovery', 'google-sheets-pin-import'].map(name => [
     'src/modules/rooms/' + name + '.ts', 'supabase/functions/_shared/' + name + '.ts'
   ]),
   ['src/modules/rooms/google-sheets-pin.ts', 'supabase/functions/_shared/google-sheets-pin.ts'],

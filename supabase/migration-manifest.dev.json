@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 155,
+  "totalCount": 156,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 77,
+    "count": 78,
     "first": "assignment_unavailability_reassignment",
-    "head": "assignment_live_updates"
+    "head": "room_pin_sheet_confirmation"
   },
-  "head": "assignment_live_updates",
+  "head": "room_pin_sheet_confirmation",
   "migrations": [
     {
       "order": 1,
@@ -788,6 +788,11 @@
       "order": 155,
       "name": "assignment_live_updates",
       "sha256": "10312576e4440fa8224d10d13c77a72c0b03fe2b3175e51f076ff2e789878e66"
+    },
+    {
+      "order": 156,
+      "name": "room_pin_sheet_confirmation",
+      "sha256": "3fd33bfcca36513042373df7e6b4b4a1d0d0aeab202d4278304b593bd0fd4104"
     }
   ]
 }

@@ -979,7 +979,7 @@ export function roomReadyContractAppError(error: unknown): unknown {
   return error;
 }
 
-function roomReadySessionId(actor: Actor): string {
+export function roomReadySessionId(actor: Actor): string {
   try { return roomReadyUuid(verifiedSessionId(actor.accessToken)); }
   catch { throw new AppError(401, 'INVALID_ACCESS_TOKEN', '로그인이 필요합니다.'); }
 }
