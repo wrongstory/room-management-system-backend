@@ -1509,5 +1509,20 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "ROOM_PIN_RECOVERY_625"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/push-subscriptions/{subscriptionId}/test",
+    "routeId": "requestCurrentDeviceTestPush",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "request_current_device_test_push",
+    "commandName": "web_push.test",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "CURRENT_DEVICE_TEST_PUSH_622"
   }
 ]

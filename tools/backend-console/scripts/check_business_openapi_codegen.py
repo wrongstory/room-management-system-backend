@@ -166,8 +166,8 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 361
-        or len(set(codes)) != 361
+        len(codes) != 367
+        or len(set(codes)) != 367
         or "POST_APPROVAL_ROOM_ISSUE_EVIDENCE_RETRY_REQUIRED" not in codes
         or "AUTH_CONTEXT_UNAVAILABLE" not in codes
         or "AVAILABILITY_APPROVAL_REQUIRED" not in codes
@@ -670,8 +670,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 165:
-        raise RuntimeError("전체 source OpenAPI path 수가 165개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 166:
+        raise RuntimeError("전체 source OpenAPI path 수가 166개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -680,8 +680,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 179:
-        raise RuntimeError("전체 source OpenAPI operation 수가 179개와 다릅니다.")
+    if operation_count != 180:
+        raise RuntimeError("전체 source OpenAPI operation 수가 180개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     check_post_approval_contract(document)
     check_room_ready_contract(document)

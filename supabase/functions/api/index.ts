@@ -234,10 +234,12 @@ import {
 } from "../_shared/submission-api.ts";
 import {
   registerWebPushSubscription,
+  requestCurrentDeviceTestPush,
   retireWebPushSubscription,
   type WebPushCryptoConfig,
   webPushPublicConfig,
   webPushRetirePath,
+  webPushTestPath,
 } from "../_shared/web-push-subscription-api.ts";
 
 function routePath(url: string): string {
@@ -1672,6 +1674,20 @@ async function handleApiRequestCore(
         ),
         201,
         corsHeaders,
+      );
+    }
+    const pushTestId = request.method === "POST" ? webPushTestPath(path) : null;
+    if (pushTestId) {
+      return jsonResponse(
+        await requestCurrentDeviceTestPush(
+          request,
+          clients,
+          actor,
+          pushTestId,
+          dependencies.webPushCryptoConfig,
+        ),
+        202,
+        { ...corsHeaders, "cache-control": "no-store" },
       );
     }
     const pushRetireId = request.method === "POST"

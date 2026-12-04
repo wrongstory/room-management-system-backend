@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 const roomReadyExtension = {
   confirmSheetRoomPin: { path: '/v1/rooms/{roomId}/pin-recovery/confirm-sheet', hashMode: 'NONE', rpc: null, commandName: null },
+  requestCurrentDeviceTestPush: { path: '/v1/push-subscriptions/{subscriptionId}/test', hashMode: 'CALLER', rpc: 'request_current_device_test_push', commandName: 'web_push.test' },
   forceRecallCleaningAssignment: {path:'/v1/assignments/{cleaningTargetId}/force-recall',hashMode:'CALLER',rpc:'force_recall_cleaning_assignment',commandName:'assignment.force_recall'},
   setRoomTypeCleaningFee: { path: '/v1/room-types/{roomTypeId}/cleaning-fee', hashMode: 'CALLER', rpc: 'set_room_type_cleaning_fee', commandName: 'room_type.cleaning_fee.set' },
   setRoomFixedMemo: { path: '/v1/rooms/{roomId}/fixed-memo', hashMode: 'CALLER', rpc: 'set_room_fixed_memo', commandName: 'room.fixed_memo.set' },
@@ -29,6 +30,7 @@ export function admissionRouteRows(routes) {
     if (route.sqlExtension !== undefined) {
       const expected = roomReadyExtension[route.routeId];
       const extensionName = {
+        requestCurrentDeviceTestPush: 'CURRENT_DEVICE_TEST_PUSH_622',
         confirmSheetRoomPin: 'ROOM_PIN_RECOVERY_625',
         forceRecallCleaningAssignment: 'ASSIGNMENT_FORCE_RECALL_607',
         setRoomTypeCleaningFee: 'ROOM_TYPE_CLEANING_FEE_577',

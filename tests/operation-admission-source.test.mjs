@@ -13,7 +13,7 @@ const receipt = routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.has
 describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
-    expect(receipt).toHaveLength(69);
+    expect(receipt).toHaveLength(70);
     expect(routes.filter(r => r.hashMode === 'NONE')).toHaveLength(28);
     expect(routes.find(r => r.routeId === 'confirmSheetRoomPin')).toMatchObject({
       path: '/v1/rooms/{roomId}/pin-recovery/confirm-sheet', method: 'POST',

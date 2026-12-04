@@ -28,6 +28,7 @@ import { testReservationRoomMoveConcurrency } from './test-reservation-room-move
 import { testReservationLongStayConcurrency } from './test-reservation-long-stay-concurrency.mjs';
 import { testRoomPinBootstrapConcurrency } from './test-room-pin-bootstrap-concurrency.mjs';
 import { testRoomPinSheetConfirmationConcurrency } from './test-room-pin-sheet-confirmation-concurrency.mjs';
+import { testCurrentDeviceTestPushConcurrency } from './test-current-device-test-push-concurrency.mjs';
 import { testRoomCandleConcurrency } from './test-room-candle-concurrency.mjs';
 import { configureRoomPinForConcurrency, testRoomPinConcurrency } from './test-room-pin-concurrency.mjs';
 import { testRoomPinSheetFullResyncConcurrency } from './test-room-pin-sheet-full-resync-concurrency.mjs';
@@ -1258,6 +1259,7 @@ await testRoomPinBootstrapConcurrency(client);
 await testRoomCandleConcurrency();
 await testRoomPinSheetSyncConcurrency();
 await testRoomPinSheetConfirmationConcurrency(status.DB_URL);
+await testCurrentDeviceTestPushConcurrency(status.DB_URL);
 
 console.log(
   'Concurrency checks passed: template-publish-CAS=1/2, login=10/20, attacker=40/200, isolated-normal-client=1/1, account-create=1/2, authorization-denial=600/1000 with actor isolation, room-operation-replay=1 logical/2 calls, reservation-replay=1 logical/2 calls, reservation-overlap=1/2, manual-checkout=1/2, assignment-target-CAS=1/2, assignment-sequence=1/2, assignment-commit-replay=1 logical/2 calls, assignment-save-vs-commit=1/2, availability-vs-commit=1/2.'
