@@ -19,6 +19,7 @@ import { resetRelationGroups } from '../src/modules/developer-reset/reset-previe
 const sha = value => createHash('sha256').update(value).digest('hex');
 const root = fileURLToPath(new URL('..', import.meta.url));
 export const DEFERRED_RESET_RELATION = 'private.room_fixed_memo_revisions';
+export const DEFERRED_TEST_PUSH = 'private.web_push_test_requests';
 const phases = new Set(['INPUT', 'CATALOG_STRUCTURE', 'DEFERRED_STRUCTURE', 'FULL_CATALOG_BLOCK',
   'REVIEWED_PLAN', 'PHOTO_HOLD', 'NEGATIVE_FIXTURES', 'ENVIRONMENT', 'CHECKPOINT', 'CATALOG_READ', 'SOURCE_RECHECK']);
 class FinalCatalogError extends Error {
@@ -59,6 +60,32 @@ function assertDeferredStructure(catalog) {
   for (const field of ['definitionHash', 'functionHash']) assert(/^[a-f0-9]{32}$/u.test(triggers[0][field]));
 }
 
+// Test jobs may retain unresolved external effects. Keep them outside every
+// reviewed reset plan while checking the exact installed queue shape.
+function assertTestPushStructure(catalog) {
+  const table = catalog.relations.find(row => row.name === DEFERRED_TEST_PUSH);
+  const columns = [
+    ['id', 'uuid'], ['profile_id', 'uuid'], ['subscription_id', 'uuid'], ['revision_id', 'uuid'],
+    ['endpoint_digest', 'text'], ['requested_at', 'timestamptz'], ['status', 'text'],
+    ['claim_digest', 'text', true], ['claimed_at', 'timestamptz', true],
+    ['permitted_at', 'timestamptz', true], ['admission_id', 'uuid', true],
+  ];
+  assert.deepEqual(table, { name: DEFERRED_TEST_PUSH, kind: 'r', rls: true, forceRls: true,
+    columns: columns.map(([name, type, nullable = false], i) =>
+      ({ name, position: i + 1, type: `pg_catalog.${type}`, nullable })),
+    keys: [{ name: 'web_push_test_requests_pkey', columns: ['id'], primary: true, valid: true,
+      immediate: true, partial: false, expressions: false }] });
+  assert.equal(catalog.foreignKeys.filter(fk => fk.target === DEFERRED_TEST_PUSH).length, 0);
+  const edges = catalog.foreignKeys.filter(fk => fk.source === DEFERRED_TEST_PUSH);
+  assert.equal(edges.length, 1);
+  const { definition: _definition, ...edge } = edges[0];
+  assert.deepEqual(edge, { source: DEFERRED_TEST_PUSH, target: 'public.profiles',
+    name: 'web_push_test_requests_profile_id_fkey', sourceColumns: ['profile_id'], targetColumns: ['id'],
+    targetKey: 'profiles_pkey', match: 's', onDelete: 'r', onUpdate: 'a', validated: true,
+    deferrable: false, initiallyDeferred: false });
+  assert.equal(catalog.triggers.filter(trigger => trigger.relation === DEFERRED_TEST_PUSH).length, 0);
+}
+
 function syntheticFixture(catalog, binding) {
   const relations = [...catalog.relations, ...catalog.boundaryRelations].map(table => table.name);
   const token = name => sha(`final-catalog-synthetic-row:${name}`);
@@ -85,13 +112,15 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
     const { catalog: fullCatalog, catalogFingerprint } = validateResetCatalog(input);
     const fullRelations = [...fullCatalog.relations, ...fullCatalog.boundaryRelations].map(table => table.name);
     const reviewedNames = [...Object.values(resetRelationGroups).flat(), 'auth.users'].sort();
-    const deferred = fullCatalog.relations.some(table => table.name === DEFERRED_RESET_RELATION);
-    assert.deepEqual([...fullRelations].sort(), [...reviewedNames, ...(deferred ? [DEFERRED_RESET_RELATION] : [])].sort());
+    const deferredNames = new Set([DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH].filter(name => fullRelations.includes(name)));
+    const deferred = deferredNames.size > 0;
+    assert.deepEqual([...fullRelations].sort(), [...reviewedNames, ...deferredNames].sort());
     const fullBinding = { projectRef: 'a'.repeat(20), sourceCommit, catalogFingerprint,
       classificationFingerprint: RESET_ROW_RULE_FINGERPRINT };
     if (deferred) {
       phase = 'DEFERRED_STRUCTURE';
-      assertDeferredStructure(fullCatalog);
+      if (deferredNames.has(DEFERRED_RESET_RELATION)) assertDeferredStructure(fullCatalog);
+      if (deferredNames.has(DEFERRED_TEST_PUSH)) assertTestPushStructure(fullCatalog);
       phase = 'FULL_CATALOG_BLOCK';
       assert.throws(() => createResetReadPlan(fullCatalog, fullBinding), /^Error: RESET_READ_PLAN_REJECTED$/u);
       const blocked = inspectResetProtectionPlan(syntheticFixture(fullCatalog, fullBinding));
@@ -102,13 +131,13 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
     }
 
     // The full source catalog remains bound above and MUST remain blocked for
-    // #551. This separately bound projection exercises only previously reviewed
+    // #551 and #622. This separately bound projection exercises only previously reviewed
     // relations, never pretends that the deferred ledger was compiled or cleared.
     phase = 'REVIEWED_PLAN';
     const { catalog, catalogFingerprint: reviewedCatalogFingerprint } = validateResetCatalog({ ...fullCatalog,
-      relations: fullCatalog.relations.filter(table => table.name !== DEFERRED_RESET_RELATION),
-      foreignKeys: fullCatalog.foreignKeys.filter(fk => fk.source !== DEFERRED_RESET_RELATION),
-      triggers: fullCatalog.triggers.filter(trigger => trigger.relation !== DEFERRED_RESET_RELATION) });
+      relations: fullCatalog.relations.filter(table => !deferredNames.has(table.name)),
+      foreignKeys: fullCatalog.foreignKeys.filter(fk => !deferredNames.has(fk.source)),
+      triggers: fullCatalog.triggers.filter(trigger => !deferredNames.has(trigger.relation)) });
     assert.equal(catalogFingerprint === reviewedCatalogFingerprint, !deferred);
     const binding = { projectRef: 'a'.repeat(20), sourceCommit, catalogFingerprint: reviewedCatalogFingerprint,
       classificationFingerprint: RESET_ROW_RULE_FINGERPRINT };
@@ -166,8 +195,9 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
     return { format: 'reset-final-catalog-exercise-v1', sourceCommit, catalogFingerprint,
       relationCount: fullRelations.length, foreignKeyCount: fullCatalog.foreignKeys.length,
       reviewedCatalogFingerprint, reviewedRelationCount: relations.length, reviewedForeignKeyCount: catalog.foreignKeys.length,
-      deferredRelationCount: Number(deferred), compiledScope: 'REVIEWED_RESET_RELATIONS_ONLY',
-      fullCatalogReadPlan: deferred ? 'BLOCKED_UNCLASSIFIED_551' : 'COMPILED_NOT_EXECUTED',
+      deferredRelationCount: deferredNames.size, compiledScope: 'REVIEWED_RESET_RELATIONS_ONLY',
+      fullCatalogReadPlan: deferredNames.has(DEFERRED_TEST_PUSH) ? 'BLOCKED_UNCLASSIFIED_TEST_PUSH'
+        : deferred ? 'BLOCKED_UNCLASSIFIED_551' : 'COMPILED_NOT_EXECUTED',
       fullCatalogProtectionPlan: deferred ? 'BLOCKED_RELATION_COVERAGE' : 'SYNTHETIC_ONLY',
       triggerSemantics: 'NOT_PROVEN_BY_CATALOG',
       compiledStatements: plan.statements.length, compiledPlanSha256: sha(JSON.stringify(plan)), cases: 6,
@@ -197,9 +227,9 @@ export function runFinalResetCatalog({ env = process.env, args = process.argv.sl
     phase = 'CATALOG_READ';
     const result = inspectFinalResetCatalog(readCatalog({ env, args: [] }), head);
     phase = 'CATALOG_STRUCTURE';
-    // This final source includes #551. The pure historical reviewed-only fixture
+    // This final source includes #551 and #622. The pure historical reviewed-only fixture
     // remains testable, but cannot stand in for the installed current source.
-    assert.equal(result.deferredRelationCount, 1);
+    assert.equal(result.deferredRelationCount, 2);
     phase = 'SOURCE_RECHECK';
     assert(git('rev-parse', 'HEAD').trim() === head && git('diff', '--name-only', 'HEAD').trim() === '');
     return { ...result, liveCatalogObserved: true, inputFingerprint: gate.inputFingerprint,

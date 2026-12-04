@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { RoomPinRecovery } from '../src/modules/rooms/room-pin-recovery.js';
 import { type AppServices, buildApp } from '../src/app.js';
 import type { AppEnv } from '../src/config/env.js';
 import { AppError } from '../src/lib/app-error.js';
@@ -14,6 +15,47 @@ import { flatTemplateRequest, flatTemplateSlotPermutations, historicalTemplateRe
 import type { PostApprovalRoomIssueModuleServices } from '../src/modules/post-approval-room-issues/post-approval-room-issue.module.js';
 import { SupabaseResetPreviewService } from '../src/modules/developer-reset/reset-preview.routes.js';
 import { resetRelationGroups } from '../src/modules/developer-reset/reset-preview-groups.js';
+
+describe('#625 PIN recovery HTTP', () => {
+  const room = '10000000-0000-4000-8000-000000000625';
+  const url = '/v1/rooms/' + room + '/pin-recovery';
+  const sessionId = '20000000-0000-4000-8000-000000000625';
+  const token = 'header.' + Buffer.from(JSON.stringify({session_id:sessionId})).toString('base64url') + '.sig';
+  const state = {roomId:room,pinVersion:2,pinSyncStatus:'mismatch',recoveryState:'sheet_pending',allowedActions:['confirm_sheet']};
+  const observedPin = 'synthetic-physical-canary-625';
+  const headers = {authorization:'Bearer '+token,'idempotency-key':'synthetic-625-key'};
+
+  it('serves no-store status, denies other roles and sanitizes malformed inputs with no RPC', async () => {
+    const rpc = vi.fn(async () => ({data:{...state,internalField:observedPin},error:null}));
+    const appServices = services();
+    appServices.roomPinRecovery = new RoomPinRecovery(rpc, () => { throw new Error(); }, () => undefined);
+    const actor = {authUserId:room,profileId:room,displayName:'Synthetic',accessToken:token,role:'admin' as const,mustChangePassword:false};
+    vi.mocked(appServices.auth.authenticate).mockResolvedValue(actor);
+    const app = await buildApp({env,services:appServices,logger:false});
+    try {
+      const success = await app.inject({method:'GET',url,headers});
+      expect(success.statusCode).toBe(200);
+      expect(success.json()).toEqual({recovery:state});
+      expect(success.headers['cache-control']).toBe('no-store');
+      for (const [method,path,payload] of [
+        ['GET',url+'?unexpected='+observedPin,undefined],
+        ['POST',url+'/confirm-sheet', JSON.stringify({expectedPinVersion:1,observedPin, [observedPin]:true})],
+        ['POST',url+'/confirm-sheet','{"'+observedPin+'":'],
+      ] as const) {
+        const response = await app.inject({method,url:path,headers:{...headers,'content-type':'application/json'},
+          ...(payload === undefined ? {} : {payload})});
+        expect(response.statusCode).toBe(400);
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(response.body).not.toContain(observedPin);
+      }
+      vi.mocked(appServices.auth.authenticate).mockResolvedValue({...actor,role:'maid'});
+      const denied = await app.inject({method:'GET',url,headers});
+      expect(denied.statusCode).toBe(403);
+      expect(denied.headers['cache-control']).toBe('no-store');
+      expect(rpc).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+});
 
 describe('room READY correction error responses', () => {
   const roomId = '11111111-1111-4111-8111-111111111111';

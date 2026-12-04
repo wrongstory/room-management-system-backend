@@ -55,13 +55,13 @@ export function canonicalWebPushUuid(value: string): string {
   return value.toLowerCase();
 }
 
-export function validateWebPushSubscription(value: WebPushSubscriptionInput): WebPushSubscriptionInput {
+export function validateWebPushSubscription(value: WebPushSubscriptionInput, allowExpired = false): WebPushSubscriptionInput {
   if (!value.endpoint || Buffer.byteLength(value.endpoint, 'utf8') > 4096) invalid();
   let endpoint: URL;
   try { endpoint = new URL(value.endpoint); } catch { invalid(); }
   if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash
     || value.endpoint.includes('#') || /^https:\/\/[^/?#]*@/i.test(value.endpoint)) invalid();
-  if (value.expirationTime !== null && (!Number.isSafeInteger(value.expirationTime) || value.expirationTime <= Date.now())) invalid();
+  if (value.expirationTime !== null && (!Number.isSafeInteger(value.expirationTime) || value.expirationTime < 0 || (!allowExpired && value.expirationTime <= Date.now()))) invalid();
   const point = canonicalBase64Url(value.keys.p256dh, 65);
   if (point[0] !== 4) invalid();
   try {
@@ -91,6 +91,15 @@ function hmac(secret: string, domain: string, value: string): string {
   return createHmac('sha256', secret).update(`${domain}\0`, 'utf8').update(value, 'utf8').digest('hex');
 }
 
+export function currentDeviceDigests(subscription: WebPushSubscriptionInput, sessionId: string, bindingSecret: string) {
+  const plaintext = canonical(subscription, sessionId);
+  return {
+    endpointDigest: hmac(bindingSecret, 'web-push-endpoint:v1', subscription.endpoint),
+    sessionDigest: hmac(bindingSecret, 'web-push-session:v1', sessionId),
+    materialDigest: hmac(bindingSecret, 'web-push-material:v1', plaintext)
+  };
+}
+
 function decodeKey(encoded: string): Buffer {
   const key = Buffer.from(encoded, 'base64');
   if (key.length !== 32 || key.toString('base64') !== encoded) {
@@ -116,9 +125,8 @@ export function createWebPushEnvelope(
   const canonicalRequestSubscriptionId = requestSubscriptionId === null ? null : canonicalWebPushUuid(requestSubscriptionId);
   if (!Number.isInteger(revisionNo) || revisionNo < 1) invalid();
   const plaintext = canonical(subscription, canonicalSessionId);
-  const endpointDigest = hmac(config.bindingSecret, 'web-push-endpoint:v1', subscription.endpoint);
-  const sessionDigest = hmac(config.bindingSecret, 'web-push-session:v1', canonicalSessionId);
-  const materialDigest = hmac(config.bindingSecret, 'web-push-material:v1', plaintext);
+  const {endpointDigest, sessionDigest, materialDigest} =
+    currentDeviceDigests(subscription, canonicalSessionId, config.bindingSecret);
   const aad = Buffer.from(
     `web-push-envelope:v1\0${canonicalActorProfileId}\0${sessionDigest}\0${endpointDigest}\0${canonicalSubscriptionId}\0${revisionNo}`,
     'utf8'

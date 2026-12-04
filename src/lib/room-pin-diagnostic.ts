@@ -3,8 +3,14 @@ export function roomPinOperation(
   method: string,
   rawPath: string,
 ): string | null {
-  if (method !== "POST") return null;
   const path = rawPath.split("?")[0];
+  if (
+    method === "GET" && /^\/v1\/rooms\/[^/]+\/pin-recovery$/.test(path ?? "")
+  ) return "recovery-state";
+  if (method !== "POST") return null;
+  if (/^\/v1\/rooms\/[^/]+\/pin-recovery\/confirm-sheet$/.test(path ?? "")) {
+    return "confirm-sheet";
+  }
   if (path === "/v1/rooms/pins/bootstrap") return "bootstrap";
   const match =
     /^\/v1\/rooms\/[^/]+\/(pin\/reveal|pin\/generated\/confirm|pin-changes\/prepare|pin-changes\/[^/]+\/(?:confirm|rollback))$/
@@ -18,6 +24,8 @@ export function roomPinOperation(
 
 const codes = new Set([
   "ROOM_PIN_COMMAND_FAILED",
+  "ROOM_PIN_RECOVERY_FAILED",
+  "ROOM_PIN_RECOVERY_NOT_CONFIGURED",
   "ROOM_COMMAND_FAILED",
   "ROOM_PIN_BOOTSTRAP_FAILED",
   "ROOM_PIN_NOT_CONFIGURED",
@@ -33,6 +41,8 @@ const operations = new Set([
   "prepare",
   "bootstrap",
   "generated-confirm",
+  "recovery-state",
+  "confirm-sheet",
   "confirm",
   "rollback",
 ]);

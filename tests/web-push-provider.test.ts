@@ -17,6 +17,16 @@ describe('RFC Web Push provider',()=>{
     const body=await encryptWebPushAes128Gcm('When I grow up, I want to be a watermelon',receiver,auth,{salt:decode('DGv6ra1nlYgDCS1FRnbzlw'),senderPrivateKey:decode(senderPrivate),senderPublicKey:decode(senderPublic)});
     expect(Buffer.from(body).toString('base64url')).toBe('DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
   });
+  it('uses a short-lived encrypted device test without a business notification or caller-supplied content', async () => {
+    const fetcher=vi.fn(async(_url:string|URL|Request,_init?:RequestInit)=>new Response(null,{status:201}));
+    const provider = new RfcWebPushProvider(config,fetcher,()=>1000);
+    const input = {kind:'device_test',testId:notificationId};
+    expect(await provider.send(subscription,JSON.stringify(input),notificationId,5000,'v1')).toEqual({outcome:'accepted'});
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('ttl')).toBe('60');
+    expect(await provider.send(subscription,JSON.stringify({...input,body:'override'}),notificationId,5000,'v1')).toEqual({outcome:'payload_rejected'});
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it('validates that each configured VAPID public/private key pair matches',async()=>{
     await expect(validateWebPushProviderConfig(config)).resolves.toBeUndefined();
     const other=createECDH('prime256v1');other.generateKeys();

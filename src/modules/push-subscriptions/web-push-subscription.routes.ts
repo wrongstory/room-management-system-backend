@@ -33,6 +33,13 @@ export function createWebPushSubscriptionRoutes(service:WebPushSubscriptionServi
       exactQuery(request); const result=await service.register(request.actor,registerSchema.parse(request.body),key(request));
       return reply.code(201).send({subscription:result});
     });
+    app.post('/:subscriptionId/test',{preHandler:authenticated},async(request,reply)=>{
+      exactQuery(request);
+      const {subscriptionId}=paramSchema.parse(request.params);
+      const body=retireSchema.extend({expectedVersion:z.number().int().min(1).max(2147483647),subscription:subscriptionSchema}).parse(request.body);
+      const testPush=await service.test(request.actor,subscriptionId,body.expectedVersion,body.subscription,key(request));
+      return reply.code(202).send({testPush});
+    });
     app.post('/:subscriptionId/retire',{preHandler:authenticated},async(request)=>{
       exactQuery(request); const params=paramSchema.parse(request.params); const body=retireSchema.parse(request.body);
       return {subscription:await service.retire(request.actor,{subscriptionId:params.subscriptionId,expectedVersion:body.expectedVersion},key(request))};

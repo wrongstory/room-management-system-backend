@@ -1,3 +1,4 @@
+import { openApiDocument } from '../supabase/functions/_shared/openapi.js';
 import { createECDH } from 'node:crypto';
 import Fastify from 'fastify';
 import { describe,expect,it,vi } from 'vitest';
@@ -149,8 +150,55 @@ describe('Web Push service and routes',()=>{
     instance.setErrorHandler((error,request,reply)=>error instanceof AppError?reply.code(error.statusCode).send({error:{code:error.code,message:error.message},requestId:request.id}):reply.code(400).send({error:{code:'VALIDATION_ERROR'}}));
     await instance.register(createWebPushSubscriptionRoutes(service),{prefix:'/v1/push-subscriptions'});return instance;
   }
+  it('binds one test push to the material registered by this device and only returns the receipt', async () => {
+    const queued = {id:ids.subscription,status:'queued',requestedAt:'2026-12-04T02:00:00Z'};
+    const rpc = vi.fn(async (_name:string,_args:Record<string,unknown>) => ({data:queued,error:null}));
+    const svc = new SupabaseWebPushSubscriptionService({admin:{rpc}} as never,config);
+    const instance = await app(svc);
+    const route = {method:'POST' as const,url:`/v1/push-subscriptions/${ids.subscription}/test`,
+      headers:{'idempotency-key':'device-test-0001'},payload:{subscription,expectedVersion:1}};
+    const first=await instance.inject(route);
+    expect(first.statusCode).toBe(202);
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect(first.json()).toEqual({testPush:queued});
+    await instance.inject(route);
+    const call=rpc.mock.calls[0];
+    if (!call) throw new Error('expected current-device test push RPC');
+    const [name,args]=call;
+    const registration = createWebPushEnvelope(subscription,ids.profile,ids.session,ids.subscription,1,config);
+    expect(name).toBe('request_current_device_test_push');
+    expect(args).toMatchObject({p_endpoint_digest:registration.endpointDigest,p_material_digest:registration.materialDigest,
+      p_session_digest:registration.sessionDigest,p_session_id:ids.session,p_expected_version:1,p_actor_profile_id:ids.profile});
+    expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
+    for(const secret of [subscription.endpoint,subscription.keys.p256dh,subscription.keys.auth]) {
+      expect(JSON.stringify(args)).not.toContain(secret); expect(first.body).not.toContain(secret);
+    }
+    for (const invalid of [{...route,payload:{expectedVersion:1}}, {...route,url:route.url+'?target=another'},
+      {...route,payload:{...route.payload,target:ids.profile}}, {...route,headers:{}},
+      {...route,payload:{...route.payload,expectedVersion:2147483648}}]) expect((await instance.inject(invalid)).statusCode).toBe(400);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    await expect(svc.test({...actor,role:'admin'},ids.subscription,1,subscription,'device-test-0001')).rejects.toMatchObject({statusCode:403});
+    await instance.close();
+  });
+
+  it('bounds rate-limit headers and rejects unknown fields or invented delivery success from the RPC',async()=>{
+    for (const [details,expected] of [['14','14'],['secret string','60']]) {
+      const rpc=vi.fn(async()=>({error:{message:'WEB_PUSH_TEST_RATE_LIMITED',details},data:null}));
+      const svc=new SupabaseWebPushSubscriptionService({admin:{rpc}} as never,config);
+      await expect(svc.test(actor,ids.subscription,1,subscription,'device-test-0001')).rejects.toMatchObject({
+        statusCode:429,headers:{'Retry-After':expected}
+      });
+    }
+    for(const data of [{id:ids.subscription,requestedAt:'2026-12-04T02:00:00Z',status:'delivered'},
+      {id:ids.subscription,requestedAt:'2026-02-31T02:00:00Z',status:'queued'},
+      {id:ids.subscription,requestedAt:'2026-12-04T02:00:00Z',status:'queued',endpoint:subscription.endpoint}]) {
+      const svc=new SupabaseWebPushSubscriptionService({admin:{rpc:vi.fn(async()=>({data,error:null}))}} as never,config);
+      await expect(svc.test(actor,ids.subscription,1,subscription,'device-test-0001')).rejects.toMatchObject({code:'WEB_PUSH_COMMAND_FAILED'});
+    }
+  });
+
   it('supports only exact register/retire routes, strict bodies, idempotency and no-store',async()=>{
-    const service:WebPushSubscriptionService={config:vi.fn(async()=>({keyVersion:'vapid-v2',publicKey:subscription.keys.p256dh,bindingProof:'opaque-proof',proofExpiresAt:'2026-09-12T01:00:00.000Z'})),register:vi.fn(async()=>({id:ids.subscription})),retire:vi.fn(async()=>({id:ids.subscription}))};const instance=await app(service);
+    const service:WebPushSubscriptionService={test:vi.fn(),config:vi.fn(async()=>({keyVersion:'vapid-v2',publicKey:subscription.keys.p256dh,bindingProof:'opaque-proof',proofExpiresAt:'2026-09-12T01:00:00.000Z'})),register:vi.fn(async()=>({id:ids.subscription})),retire:vi.fn(async()=>({id:ids.subscription}))};const instance=await app(service);
     const configured=await instance.inject({method:'GET',url:'/v1/push-subscriptions/config'});
     expect(configured.statusCode).toBe(200);expect(configured.json()).toEqual({keyVersion:'vapid-v2',publicKey:subscription.keys.p256dh,bindingProof:'opaque-proof',proofExpiresAt:'2026-09-12T01:00:00.000Z'});expect(configured.headers['cache-control']).toBe('no-store');
     const registered=await instance.inject({method:'POST',url:'/v1/push-subscriptions',headers:{'idempotency-key':'push-route-0001'},payload:{bindingProof:'opaque-proof',subscription}});
@@ -166,4 +214,17 @@ describe('Web Push service and routes',()=>{
     ])expect((await instance.inject(request)).statusCode).toBeGreaterThanOrEqual(400);
     await instance.close();
   });
+});
+
+it('documents single-device proof, idempotent acceptance, expiry and device cooldown', () => {
+  const endpoint = openApiDocument.paths['/v1/push-subscriptions/{subscriptionId}/test'].post;
+  expect(endpoint['x-required-roles']).toEqual(['maid']);
+  expect(endpoint.parameters).toContainEqual(expect.objectContaining({ name: 'Idempotency-Key', required: true }));
+  const schemas = openApiDocument.components.schemas;
+  expect(schemas.CurrentDeviceTestPushRequest.required).toEqual(['expectedVersion', 'subscription']);
+  expect(schemas.CurrentDeviceTestPushRequest.properties.expectedVersion.maximum).toBe(2147483647);
+  expect(schemas.CurrentDeviceTestPushEnvelope.properties.testPush.required).toEqual(['id', 'status', 'requestedAt']);
+  expect(endpoint.responses['202'].headers['Cache-Control'].schema.const).toBe('no-store');
+  expect(endpoint.responses['410']).toBeDefined();
+  expect(endpoint.responses['429'].headers['Retry-After'].schema.minimum).toBe(1);
 });

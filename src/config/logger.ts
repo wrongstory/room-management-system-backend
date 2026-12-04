@@ -18,6 +18,8 @@ const sensitiveLogPaths = [
   '*.bindingProof',
   '*.pin',
   '*.pinDigits',
+  '*.observedPin',
+  'req.body.observedPin',
   '*.credential',
   '*.guestName',
   '*.guest_name_encrypted',

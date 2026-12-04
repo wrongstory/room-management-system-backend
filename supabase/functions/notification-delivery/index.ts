@@ -1,3 +1,4 @@
+import { runCurrentDeviceTestPush } from "../_shared/current-device-test-worker.ts";
 import { createEdgeClients, requestId } from "../_shared/runtime.ts";
 import {
   operationWorkerConfig,
@@ -9,6 +10,7 @@ import {
 } from "../_shared/scheduled-invocation.ts";
 import {
   type EdgeDeliveryCryptoConfig,
+  type EdgeDeliveryRunResult,
   EdgeNotificationDeliveryWorker,
   NOTIFICATION_DELIVERY_RUN_BUDGET_MS,
 } from "../_shared/notification-delivery-worker.ts";
@@ -269,6 +271,7 @@ export interface NotificationDeliveryHandlerDependencies {
     config: ReturnType<typeof notificationDeliveryConfig>,
   ) => Promise<void>;
   recordConfigurationFailure?: () => Promise<void>;
+  runDeviceTests?: () => Promise<void>;
 }
 async function recordConfigurationFailure(): Promise<void> {
   await recordNotificationOperationConfigurationFailure({
@@ -366,15 +369,37 @@ export async function handleNotificationDelivery(
         },
       });
     }
-    const result = dependencies.run
-      ? await dependencies.run(config)
-      : await new EdgeNotificationDeliveryWorker(
-        createEdgeClients().admin,
-        new RfcWebPushProvider(config.vapid),
+    let result: EdgeDeliveryRunResult | Record<string, number>;
+    let testDevices = dependencies.runDeviceTests;
+    if (dependencies.run) {
+      result = await dependencies.run(config);
+    } else {
+      const db = createEdgeClients().admin;
+      const provider = new RfcWebPushProvider(config.vapid);
+      const admission = loadOperationAdmission();
+      const deadline = Date.now() + NOTIFICATION_DELIVERY_RUN_BUDGET_MS;
+      result = await new EdgeNotificationDeliveryWorker(
+        db,
+        provider,
         config.envelope,
         Date.now,
-        loadOperationAdmission(),
+        admission,
       ).run();
+      testDevices ??= () =>
+        runCurrentDeviceTestPush(
+          db,
+          provider,
+          config.envelope,
+          admission?.target ?? null,
+          deadline,
+        );
+    }
+    try {
+      await testDevices?.();
+    } catch {
+      // The business batch and heartbeat have already settled. Diagnose this queue separately.
+      return response(200, id, { ...result, testPushStatus: "unavailable" });
+    }
     return response(200, id, result);
   } catch {
     return response(503, id, {

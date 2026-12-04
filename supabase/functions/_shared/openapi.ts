@@ -784,6 +784,11 @@ const photoRetentionProperties = {
   },
 } as const;
 
+const pinRecoveryErrorResponse = {
+  ...errorResponse,
+  headers: { "Cache-Control": noStoreHeader },
+};
+
 const complaintErrorResponse = {
   ...errorResponse,
   headers: { "Cache-Control": noStoreHeader },
@@ -4425,6 +4430,66 @@ export const openApiDocument = {
         },
       },
     },
+    "/v1/push-subscriptions/{subscriptionId}/test": {
+      post: {
+        tags: ["Push Subscriptions"],
+        operationId: "requestCurrentDeviceTestPush",
+        summary: "현재 등록한 메이드 기기에 테스트 알림 발송 요청",
+        description:
+          "현재 브라우저 구독과 최신 로그인 세션의 등록 버전을 확인해 한 기기에만 발송합니다. 응답 유실 후 같은 키와 본문으로 현재 처리 상태를 다시 확인할 수 있습니다. 공급자 수락 후 실제 잠금 화면 수신은 기기에서 확인합니다. 업무 알림과 읽지 않은 수는 유지됩니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["maid"],
+        parameters: [
+          {
+            name: "subscriptionId",
+            in: "path",
+            required: true,
+            schema: { type: "string", format: "uuid" },
+          },
+          idempotencyHeader,
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/CurrentDeviceTestPushRequest",
+              },
+            },
+          },
+        },
+        responses: {
+          "202": {
+            description: "발송 요청의 현재 상태",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/CurrentDeviceTestPushEnvelope",
+                },
+              },
+            },
+          },
+          "400": errorResponse,
+          "401": errorResponse,
+          "403": errorResponse,
+          "404": errorResponse,
+          "409": errorResponse,
+          "410": errorResponse,
+          "429": {
+            ...errorResponse,
+            headers: {
+              "Retry-After": {
+                description: "기기별 재시도 대기 시간(초)",
+                schema: { type: "integer", minimum: 1 },
+              },
+            },
+          },
+          "500": errorResponse,
+          "503": errorResponse,
+        },
+      },
+    },
     "/v1/push-subscriptions/{subscriptionId}/retire": {
       post: {
         tags: ["Push Subscriptions"],
@@ -6412,6 +6477,91 @@ export const openApiDocument = {
           "404": errorResponse,
           "409": errorResponse,
           "500": errorResponse,
+        },
+      },
+    },
+    "/v1/rooms/{roomId}/pin-recovery": {
+      get: {
+        tags: ["Rooms"],
+        operationId: "getRoomPinRecovery",
+        summary: "객실 PIN 현장 확인 상태 조회",
+        description:
+          "활성 관리자가 현재 PIN 버전, 동기화 상태와 가능한 다음 절차를 확인합니다. 비밀번호와 암호화 자료는 응답에 포함하지 않습니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        parameters: [roomIdParameter()],
+        responses: {
+          "200": {
+            description: "현재 객실의 복구 상태",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/RoomPinRecoveryEnvelope",
+                },
+              },
+            },
+          },
+          "400": pinRecoveryErrorResponse,
+          "401": pinRecoveryErrorResponse,
+          "403": pinRecoveryErrorResponse,
+          "404": pinRecoveryErrorResponse,
+          "500": pinRecoveryErrorResponse,
+          "503": pinRecoveryErrorResponse,
+        },
+      },
+    },
+    "/v1/rooms/{roomId}/pin-recovery/confirm-sheet": {
+      post: {
+        tags: ["Rooms"],
+        operationId: "confirmSheetRoomPin",
+        summary: "시트에서 가져온 객실 PIN의 현장 일치 확인",
+        description:
+          "상태 조회의 confirm_sheet 동작이 허용될 때만 현장에서 확인한 값을 입력합니다. 일치하면 해당 PIN 버전의 확인 이력을 남깁니다. 값이 다르면 불일치를 유지합니다. 응답 유실은 동일 입력과 요청 키로 확인하고 버전 충돌 시 상태와 현장을 다시 확인합니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        parameters: [roomIdParameter(), idempotencyHeader],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/ConfirmSheetRoomPinRequest",
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "요청한 PIN 버전의 확인 기록",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/SheetRoomPinConfirmationEnvelope",
+                },
+              },
+            },
+          },
+          "400": pinRecoveryErrorResponse,
+          "401": pinRecoveryErrorResponse,
+          "403": pinRecoveryErrorResponse,
+          "404": pinRecoveryErrorResponse,
+          "409": pinRecoveryErrorResponse,
+          "413": pinRecoveryErrorResponse,
+          "415": pinRecoveryErrorResponse,
+          "429": {
+            ...pinRecoveryErrorResponse,
+            headers: {
+              ...pinRecoveryErrorResponse.headers,
+              "Retry-After": {
+                description: "다시 확인할 수 있을 때까지 기다릴 초",
+                schema: { type: "integer", minimum: 1 },
+              },
+            },
+          },
+          "500": pinRecoveryErrorResponse,
+          "503": pinRecoveryErrorResponse,
         },
       },
     },
@@ -8804,6 +8954,17 @@ export const openApiDocument = {
             "ROOM_NUMBER_CHANGED",
             "ROOM_PIN_REISSUE_REQUIRED",
             "ROOM_PIN_MISMATCH_UNRESOLVED",
+            "SHEET_PIN_CONFIRMATION_NOT_ALLOWED",
+            "SHEET_PIN_CONFIRMATION_RATE_LIMITED",
+            "SHEET_PIN_NOT_MATCHED",
+            "ROOM_PIN_RECOVERY_NOT_CONFIGURED",
+            "ROOM_PIN_RECOVERY_FAILED",
+            "WEB_PUSH_TEST_RATE_LIMITED",
+            "WEB_PUSH_TEST_RESULT_EXPIRED",
+            "WEB_PUSH_SUBSCRIPTION_NOT_FOUND",
+            "WEB_PUSH_ACCESS_REQUIRED",
+            "WEB_PUSH_STALE_VERSION",
+            "WEB_PUSH_REGISTRATION_EXPIRED",
             "INVALID_PIN_CHANGE_REASON",
             "PIN_CHANGE_IN_PROGRESS_REQUIRED",
             "PIN_CHANGE_IN_PROGRESS",
@@ -14444,6 +14605,184 @@ export const openApiDocument = {
           decidedAt: { type: "string", format: "date-time" },
         },
       },
+      RoomPinRecoveryEnvelope: {
+        type: "object",
+        additionalProperties: false,
+        required: ["recovery"],
+        properties: {
+          recovery: {
+            type: "object",
+            additionalProperties: false,
+            required: [
+              "roomId",
+              "pinVersion",
+              "pinSyncStatus",
+              "recoveryState",
+              "allowedActions",
+            ],
+            properties: {
+              roomId: { type: "string", format: "uuid" },
+              pinVersion: {
+                type: "integer",
+                minimum: 0,
+                maximum: 9007199254740991,
+              },
+              pinSyncStatus: {
+                type: "string",
+                enum: ["verified", "mismatch", "unconfigured"],
+              },
+              recoveryState: {
+                type: "string",
+                enum: [
+                  "unconfigured",
+                  "generated_pending",
+                  "change_pending",
+                  "change_expired",
+                  "sheet_pending",
+                  "verified",
+                  "unresolved",
+                ],
+              },
+              allowedActions: {
+                type: "array",
+                maxItems: 1,
+                items: {
+                  type: "string",
+                  enum: [
+                    "initial_register",
+                    "confirm_generated",
+                    "resume_change",
+                    "resolve_expired",
+                    "confirm_sheet",
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+      ConfirmSheetRoomPinRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expectedPinVersion", "observedPin"],
+        properties: {
+          expectedPinVersion: {
+            type: "integer",
+            minimum: 1,
+            maximum: 9007199254740991,
+          },
+          observedPin: {
+            type: "string",
+            minLength: 1,
+            maxLength: 128,
+            writeOnly: true,
+            description:
+              "현장에서 확인한 PIN 부분만 입력합니다. 앞자리 0과 공백을 보존하며, 공백만 있는 값과 제어문자는 거부합니다. UTF-8 최대 128바이트입니다.",
+          },
+        },
+      },
+      SheetRoomPinConfirmationEnvelope: {
+        type: "object",
+        additionalProperties: false,
+        required: ["confirmation"],
+        properties: {
+          confirmation: {
+            type: "object",
+            additionalProperties: false,
+            required: ["roomId", "pinVersion", "pinSyncStatus"],
+            properties: {
+              roomId: { type: "string", format: "uuid" },
+              pinVersion: {
+                type: "integer",
+                minimum: 1,
+                maximum: 9007199254740991,
+              },
+              pinSyncStatus: { type: "string", const: "verified" },
+            },
+          },
+        },
+      },
+      CurrentBrowserPushSubscription: {
+        type: "object",
+        additionalProperties: false,
+        required: ["endpoint", "expirationTime", "keys"],
+        properties: {
+          endpoint: {
+            type: "string",
+            format: "uri",
+            minLength: 1,
+            maxLength: 4096,
+            pattern: "^https://",
+            description:
+              "브라우저가 발급한 opaque capability URL. 저장·로그·응답에서는 원문이 노출되지 않습니다.",
+          },
+          expirationTime: {
+            type: ["integer", "null"],
+            minimum: 0,
+            description:
+              "PushSubscription expirationTime epoch milliseconds. null 또는 서버 현재보다 미래만 허용합니다.",
+          },
+          keys: {
+            type: "object",
+            additionalProperties: false,
+            required: ["p256dh", "auth"],
+            properties: {
+              p256dh: {
+                type: "string",
+                minLength: 1,
+                maxLength: 256,
+                description:
+                  "padding 없는 canonical base64url 65-byte uncompressed P-256 public point",
+              },
+              auth: {
+                type: "string",
+                minLength: 1,
+                maxLength: 128,
+                description:
+                  "padding 없는 canonical base64url 16-byte auth secret",
+              },
+            },
+          },
+        },
+      },
+      CurrentDeviceTestPushRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expectedVersion", "subscription"],
+        properties: {
+          expectedVersion: { type: "integer", minimum: 1, maximum: 2147483647 },
+          subscription: {
+            $ref: "#/components/schemas/CurrentBrowserPushSubscription",
+          },
+        },
+      },
+      CurrentDeviceTestPushEnvelope: {
+        type: "object",
+        additionalProperties: false,
+        required: ["testPush"],
+        properties: {
+          testPush: {
+            type: "object",
+            additionalProperties: false,
+            required: ["id", "status", "requestedAt"],
+            properties: {
+              id: { type: "string", format: "uuid" },
+              status: {
+                type: "string",
+                enum: [
+                  "queued",
+                  "processing",
+                  "provider_accepted",
+                  "registration_expired",
+                  "provider_failed",
+                  "outcome_unknown",
+                ],
+              },
+              requestedAt: { type: "string", format: "date-time" },
+            },
+          },
+        },
+      },
       WebPushSubscriptionRegisterRequest: {
         type: "object",
         additionalProperties: false,
@@ -14457,47 +14796,7 @@ export const openApiDocument = {
               "동일 session에서 config endpoint가 발급한 opaque proof. 만료·변조·타 actor/session·removed version은 거부됩니다.",
           },
           subscription: {
-            type: "object",
-            additionalProperties: false,
-            required: ["endpoint", "expirationTime", "keys"],
-            properties: {
-              endpoint: {
-                type: "string",
-                format: "uri",
-                minLength: 1,
-                maxLength: 4096,
-                pattern: "^https://",
-                description:
-                  "브라우저가 발급한 opaque capability URL. 저장·로그·응답에서는 원문이 노출되지 않습니다.",
-              },
-              expirationTime: {
-                type: ["integer", "null"],
-                minimum: 0,
-                description:
-                  "PushSubscription expirationTime epoch milliseconds. null 또는 서버 현재보다 미래만 허용합니다.",
-              },
-              keys: {
-                type: "object",
-                additionalProperties: false,
-                required: ["p256dh", "auth"],
-                properties: {
-                  p256dh: {
-                    type: "string",
-                    minLength: 1,
-                    maxLength: 256,
-                    description:
-                      "padding 없는 canonical base64url 65-byte uncompressed P-256 public point",
-                  },
-                  auth: {
-                    type: "string",
-                    minLength: 1,
-                    maxLength: 128,
-                    description:
-                      "padding 없는 canonical base64url 16-byte auth secret",
-                  },
-                },
-              },
-            },
+            $ref: "#/components/schemas/CurrentBrowserPushSubscription",
           },
           expectedCurrent: {
             type: "object",

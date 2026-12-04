@@ -75,7 +75,7 @@ Google 호출은 DB transaction 밖에서 실행한다. private nonce reservatio
 current pointer, entitlement rotation/reveal 폐기, 상태 version, 안전한 감사와 멱등 receipt를 재사용한다.
 
 변경한 객실은 SHEET_PIN_AWAITING_PHYSICAL_CONFIRMATION mismatch다. 실제 도어락을 변경하거나
-확인했다고 주장하지 않는다. 기존 ACTUAL_PIN_REENTRY prepare/confirm 절차로 현장 확인을 완료한다.
+확인했다고 주장하지 않는다. 시트에서 적용한 현재 버전의 현장 확인은 [#625 관리자 확인 API](./ROOM_PIN_SHEET_CONFIRMATION_625.md)를 사용한다. ACTUAL_PIN_REENTRY는 관리자 변경 절차에서 만료된 요청을 복구할 때 사용한다. #625는 운영 반영 뒤 연결한다.
 기존 담당 메이드의 current PIN entitlement 정책은 유지한다. 관리자 일반 reveal은 기존대로 mismatch에서
 차단되지만, 명시적 Excel 반출은 저장값을 내보내는 별도 경로이며 객실별 sensitive.read 감사를 기록한다.
 동일 값은 revision을 만들지 않고 기존 상태를 보존한다. import 자체는 Sheet outbox를 만들지 않는다.

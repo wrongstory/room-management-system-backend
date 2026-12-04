@@ -1,8 +1,9 @@
+import { parseCurrentDeviceTest, testPushRetryAfter, type CurrentDeviceTestResult } from './current-device-test.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Actor } from '../../domain/actor.js';
 import { AppError } from '../../lib/app-error.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
-import { canonicalWebPushUuid, createWebPushEnvelope, type WebPushCryptoConfig, type WebPushSubscriptionInput } from './web-push-crypto.js';
+import { canonicalWebPushUuid, createWebPushEnvelope, currentDeviceDigests, validateWebPushSubscription, type WebPushCryptoConfig, type WebPushSubscriptionInput } from './web-push-crypto.js';
 import { issueWebPushBindingProof, verifyWebPushBindingProof, WebPushBindingProofError } from './web-push-binding-proof.js';
 
 export interface WebPushExpectedCurrent { subscriptionId: string; version: number }
@@ -11,6 +12,7 @@ export interface RetireWebPushInput { subscriptionId: string; expectedVersion: n
 export interface WebPushSubscriptionService {
   config(actor: Actor): Promise<{ keyVersion: string; publicKey: string; bindingProof:string; proofExpiresAt:string }>;
   register(actor: Actor, input: RegisterWebPushInput, idempotencyKey: string): Promise<unknown>;
+  test(actor: Actor, id: string, version: number, subscription: WebPushSubscriptionInput, key: string): Promise<CurrentDeviceTestResult>;
   retire(actor: Actor, input: RetireWebPushInput, idempotencyKey: string): Promise<unknown>;
 }
 
@@ -38,9 +40,14 @@ function sessionId(actor: Actor): string {
   } catch { throw new AppError(401, 'INVALID_ACCESS_TOKEN', '로그인이 필요합니다.'); }
 }
 
-function databaseError(error: { message?: string } | null): AppError {
+function databaseError(error: { message?: string; details?: string } | null): AppError {
   const message = error?.message ?? '';
+  if (message === 'WEB_PUSH_TEST_RATE_LIMITED') return new AppError(429, message, '테스트 알림을 잠시 후 다시 보내 주세요.', {
+    'Retry-After': testPushRetryAfter(error?.details), 'Access-Control-Expose-Headers':'Retry-After'
+  });
   const mappings: Array<[string, number, string, string]> = [
+    ['WEB_PUSH_TEST_RESULT_EXPIRED',410,'WEB_PUSH_TEST_RESULT_EXPIRED','테스트 결과 보관 기간이 지났습니다.'],
+    ['WEB_PUSH_REGISTRATION_EXPIRED',409,'WEB_PUSH_REGISTRATION_EXPIRED','이 기기의 알림을 다시 등록해 주세요.'],
     ['WEB_PUSH_SESSION_REVOKED',401,'SESSION_REVOKED','로그인이 만료되었습니다. 다시 로그인해 주세요.'],
     ['WEB_PUSH_ACCESS_REQUIRED',403,'WEB_PUSH_ACCESS_REQUIRED','Web Push 구독 권한이 필요합니다.'],
     ['WEB_PUSH_SUBSCRIPTION_NOT_FOUND',404,'WEB_PUSH_SUBSCRIPTION_NOT_FOUND','Web Push 구독을 찾을 수 없습니다.'],
@@ -110,6 +117,23 @@ export class SupabaseWebPushSubscriptionService implements WebPushSubscriptionSe
       p_request_hash:envelope.requestHash,p_vapid_key_version:binding.keyVersion
     })); assertWebPushResponseSize(result); return result;
   }
+  async test(actor: Actor, id: string, version: number, input: WebPushSubscriptionInput, key: string) {
+    if (actor.role !== 'maid') throw databaseError({message:'WEB_PUSH_ACCESS_REQUIRED'});
+    const sid = sessionId(actor);
+    const subscription = validateWebPushSubscription(input, true);
+    const {endpointDigest, sessionDigest, materialDigest} = currentDeviceDigests(subscription, sid, this.cryptoConfig.bindingSecret);
+    const subscriptionId = canonicalWebPushUuid(id);
+    const requestHash = createHash('sha256').update(JSON.stringify([subscriptionId,version,materialDigest])).digest('hex');
+    const row = await this.rpc('request_current_device_test_push', {
+      p_actor_profile_id: actor.profileId, p_session_id:sid, p_subscription_id:subscriptionId,
+      p_expected_version:version, p_session_digest:sessionDigest, p_endpoint_digest:endpointDigest,
+      p_material_digest:materialDigest, p_idempotency_key:key, p_request_hash:requestHash
+    });
+    const result = parseCurrentDeviceTest(row, strictRfc3339);
+    if (!result) throw databaseError(null);
+    return result;
+  }
+
   async retire(actor:Actor,input:RetireWebPushInput,idempotencyKey:string):Promise<unknown>{
     if(actor.role!=='admin'&&actor.role!=='maid') throw databaseError({message:'WEB_PUSH_ACCESS_REQUIRED'});
     const actorProfileId=canonicalWebPushUuid(actor.profileId);
