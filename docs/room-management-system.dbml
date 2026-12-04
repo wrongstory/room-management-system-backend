@@ -707,6 +707,7 @@ Table public.cleaning_template_versions {
   id uuid [pk]
   room_type_id uuid [not null]
   cleaning_kind cleaning_kind [not null]
+  reclean_instructions text [note: '#633 Operator-authored instructions on a reclean version. Older versions may have no text.']
   version int [not null]
   status text [not null]
   duration_minutes int [note: '#165 checkout은 선택값이며 제공 시 1..10080. 비-checkout은 DB constraint로 non-null 유지. 실제 수행시간과 assignment preview 시간의 정본이 아님.']

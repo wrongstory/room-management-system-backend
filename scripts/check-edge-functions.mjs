@@ -43,6 +43,8 @@ const sourcePaths = [
   'supabase/functions/_shared/checkout-incident-api.ts',
   'supabase/functions/_shared/checkout-incident-cursor.ts',
   'supabase/functions/_shared/cleaning-template-api.ts',
+  'src/modules/cleaning-templates/reclean-templates.ts',
+  'supabase/functions/_shared/reclean-template-api.ts',
   'supabase/functions/_shared/cleaning-history-api.ts',
   'supabase/functions/_shared/work-history-api.ts',
   'supabase/functions/_shared/photo-submission-contract.ts',

@@ -18,6 +18,7 @@ import { ZodError } from 'zod';
 import type { AppEnv } from './config/env.js';
 import { loggerOptions, safeRequestLog } from './config/logger.js';
 import { type Actor, canManageAccounts } from './domain/actor.js';
+import { requestHash } from './lib/command.js';
 import { AppError } from './lib/app-error.js';
 import { apiTimingEligible, apiTimingHeaders } from './lib/api-timing.js';
 import { createSupabaseClients, type SupabaseClients } from './lib/supabase.js';
@@ -42,6 +43,8 @@ import {
 } from './modules/assignments/assignment-preview.service.js';
 import { checkoutIncidentCollectionGuard, createCheckoutIncidentRoutes } from './modules/checkout-incidents/checkout-incident.routes.js';
 import { type CheckoutIncidentService, SupabaseCheckoutIncidentService } from './modules/checkout-incidents/checkout-incident.service.js';
+import { RecleanTemplates } from './modules/cleaning-templates/reclean-templates.js';
+import { createRecleanTemplateRoutes } from './modules/cleaning-templates/reclean-template.routes.js';
 import { createCleaningTemplateRoutes } from './modules/cleaning-templates/cleaning-template.routes.js';
 import {
   type CleaningTemplateService,
@@ -105,6 +108,7 @@ export interface AppServices {
   webPushSubscriptions?: WebPushSubscriptionService;
   checkoutIncidents?: CheckoutIncidentService;
   cleaningTemplates?: CleaningTemplateService;
+  recleanTemplates?: RecleanTemplates;
   cleaningHistory?: CleaningHistoryService;
   workHistory?: WorkHistoryService;
 }
@@ -259,6 +263,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       }),
       checkoutIncidents: new SupabaseCheckoutIncidentService(clients, options.env.INSPECTION_CURSOR_HMAC_SECRET),
       cleaningTemplates: new SupabaseCleaningTemplateService(clients),
+      recleanTemplates: new RecleanTemplates((name, args) => clients.admin.rpc(name, args), requestHash,
+        (status, code, message) => new AppError(status, code, message)),
       cleaningHistory: new SupabaseCleaningHistoryService(clients),
       workHistory: new SupabaseWorkHistoryService(clients)
     };
@@ -454,6 +460,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     await app.register(createCleaningTemplateRoutes(services.cleaningTemplates), {
       prefix: '/v1/cleaning-templates'
     });
+  }
+  if (services.recleanTemplates) {
+    await app.register(createRecleanTemplateRoutes(services.recleanTemplates), { prefix: '/v1/admin/reclean-templates' });
   }
   if (services.cleaningHistory) {
     await app.register(createCleaningHistoryRoutes(services.cleaningHistory), {

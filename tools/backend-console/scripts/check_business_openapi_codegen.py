@@ -166,18 +166,19 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 367
-        or len(set(codes)) != 367
+        len(codes) != 372
+        or len(set(codes)) != 372
         or "POST_APPROVAL_ROOM_ISSUE_EVIDENCE_RETRY_REQUIRED" not in codes
         or "AUTH_CONTEXT_UNAVAILABLE" not in codes
         or "AVAILABILITY_APPROVAL_REQUIRED" not in codes
         or "ASSIGNMENT_INSTRUCTION_INVALID" not in codes
+        or "CLEANING_TEMPLATE_VERSION_EXHAUSTED" not in codes
         or "ROOM_TYPE_CLEANING_FEE_INVALID" not in codes
         or "ROOM_TYPE_CLEANING_FEE_RESPONSE_INVALID" not in codes
     ):
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
-            "인증·객실 정정·배정 메모·가능일 승인 오류를 포함한 정확356개여야 합니다."
+            "인증·객실 정정·배정 메모·가능일 승인 오류를 포함한 372개여야 합니다."
         )
 
 
@@ -670,8 +671,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 166:
-        raise RuntimeError("전체 source OpenAPI path 수가 166개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 167:
+        raise RuntimeError("전체 source OpenAPI path 수가 167개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -680,8 +681,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 180:
-        raise RuntimeError("전체 source OpenAPI operation 수가 180개와 다릅니다.")
+    if operation_count != 182:
+        raise RuntimeError("전체 source OpenAPI operation 수가 182개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     check_post_approval_contract(document)
     check_room_ready_contract(document)
@@ -1383,6 +1384,11 @@ print('Python remittance batch codegen CSV serialization PASS')
         for field in ("base_occupancy: int", "max_occupancy: int", "version: int"):
             if field not in developer_room_type:
                 raise RuntimeError(f"개발자 객실 유형 codegen 필드가 누락됐습니다: {field}")
+        reclean_publish = (
+            package / "api" / "cleaning_templates" / "publish_reclean_template.py"
+        ).read_text(encoding="utf-8")
+        if "status_code == 201" not in reclean_publish:
+            raise RuntimeError("재청소 게시 성공 응답이 생성된 클라이언트에서 누락됐습니다.")
         generated_audit_type = package / "models" / "developer_audit_event_type.py"
         checked_in_package = console_root / "src" / "room_management_console" / "generated"
         checked_in_audit_type = checked_in_package / "models" / "developer_audit_event_type.py"

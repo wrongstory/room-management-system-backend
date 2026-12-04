@@ -1,3 +1,4 @@
+import { assignmentRecleanInstructions } from '../cleaning-templates/reclean-templates.js';
 import { forceRecallArgs, recallProjection, recallFailure } from './force-recall.js';
 import { requestHash } from '../../lib/command.js';
 import { AssignmentHydrationError, loadAssignmentHydration } from './assignment-hydration.js';
@@ -272,6 +273,9 @@ export class SupabaseAssignmentService implements AssignmentService {
       catch { throw databaseError(null); }
       const template = object(target.template_snapshot);
       const duration = template.durationMinutes;
+      let recleanInstructions: ReturnType<typeof assignmentRecleanInstructions>;
+      try { recleanInstructions = assignmentRecleanInstructions(target.cleaning_kind, template); }
+      catch { throw databaseError(null); }
       if (!Number.isSafeInteger(target.fee_snapshot) || target.fee_snapshot < 0 ||
         (duration !== null && duration !== undefined && (!Number.isSafeInteger(duration) || (duration as number) <= 0))) {
         throw databaseError(null);
@@ -295,7 +299,7 @@ export class SupabaseAssignmentService implements AssignmentService {
         maidProfileId: row.maid_profile_id,
         maidDisplayName: actor.role === 'maid' ? actor.displayName : profile.display_name,
         serviceDate: row.service_date, sequenceNumber: row.sequence_number, revision: row.revision,
-        instructionMemo,
+        instructionMemo, ...recleanInstructions,
         isCurrent: row.is_current,
         targetAssignmentVersion: actor.role === 'maid' ? row.revision : target.assignment_version,
         cleaningKind: target.cleaning_kind, sourceKind: target.source ?? null,

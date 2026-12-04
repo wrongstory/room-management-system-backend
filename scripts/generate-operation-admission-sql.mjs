@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const roomReadyExtension = {
+  publishRecleanTemplate: { path: '/v1/admin/reclean-templates', hashMode: 'CALLER', rpc: 'publish_reclean_cleaning_template', commandName: 'cleaning_template.publish_reclean' },
   confirmSheetRoomPin: { path: '/v1/rooms/{roomId}/pin-recovery/confirm-sheet', hashMode: 'NONE', rpc: null, commandName: null },
   requestCurrentDeviceTestPush: { path: '/v1/push-subscriptions/{subscriptionId}/test', hashMode: 'CALLER', rpc: 'request_current_device_test_push', commandName: 'web_push.test' },
   forceRecallCleaningAssignment: {path:'/v1/assignments/{cleaningTargetId}/force-recall',hashMode:'CALLER',rpc:'force_recall_cleaning_assignment',commandName:'assignment.force_recall'},
@@ -30,6 +31,7 @@ export function admissionRouteRows(routes) {
     if (route.sqlExtension !== undefined) {
       const expected = roomReadyExtension[route.routeId];
       const extensionName = {
+        publishRecleanTemplate: 'RECLEAN_TEMPLATE_PUBLICATION_633',
         requestCurrentDeviceTestPush: 'CURRENT_DEVICE_TEST_PUSH_622',
         confirmSheetRoomPin: 'ROOM_PIN_RECOVERY_625',
         forceRecallCleaningAssignment: 'ASSIGNMENT_FORCE_RECALL_607',

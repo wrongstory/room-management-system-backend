@@ -596,3 +596,97 @@ Deno.test("cleaning template errors preserve stable status and redact raw databa
     "raw DB error redacted",
   );
 });
+
+Deno.test("#633 reclean routes use their own RPCs, accept pending configuration, and protect publication", async () => {
+  const url = "http://localhost/functions/v1/api/v1/admin/reclean-templates";
+  const headers = {
+    authorization: "Bearer " + token,
+    "content-type": "application/json",
+    "idempotency-key": "reclean-edge-01",
+  };
+  const input = {
+    roomTypeCode: "premium",
+    instructions: "  싱크대를 확인합니다.  ",
+    durationMinutes: 25,
+    expectedVersion: 0,
+  };
+  const template = {
+    id: "11000000-0000-4000-8000-000000000001",
+    version: 9,
+    status: "published",
+    instructions: input.instructions.trim(),
+    durationMinutes: 25,
+    createdAt: "2030-01-01T00:00:00Z",
+    publishedAt: "2030-01-01T00:00:00Z",
+  };
+  const templateList = {
+    cleaningKind: "reclean",
+    roomTypes: [{
+      cleaningKind: "reclean",
+      roomTypeCode: "premium",
+      roomTypeName: "프리미어",
+      configured: false,
+      expectedVersion: 0,
+      currentPublished: null,
+    }],
+  };
+  const read = clients(templateList);
+  const listed = await handleApiRequest(new Request(url, { headers }), {
+    authenticateRequest: () => Promise.resolve(admin),
+    createClients: () => read.value,
+  });
+  assert(
+    listed.status === 200 &&
+      (await listed.json()).templates.roomTypes[0].currentPublished === null,
+    "unconfigured state",
+  );
+  assert(
+    read.calls[0]?.name === "list_reclean_cleaning_templates",
+    "dedicated catalog",
+  );
+  const write = clients(template);
+  const send = (actor: EdgeActor, payload: unknown) =>
+    handleApiRequest(
+      new Request(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      }),
+      {
+        authenticateRequest: () => Promise.resolve(actor),
+        createClients: () => write.value,
+      },
+    );
+  for (const role of ["maid", "developer"] as const) {
+    assert(
+      (await send({ ...admin, role }, input)).status === 403,
+      "active admin required",
+    );
+  }
+  assert(
+    (await send(admin, { ...input, durationMinutes: null })).status === 400,
+    "duration required",
+  );
+  assert(
+    (await send(admin, { ...input, instructions: " " })).status === 400,
+    "authored instructions required",
+  );
+  assert(write.calls.length === 0, "invalid requests do not reach storage");
+  const saved = await send(admin, input);
+  assert(
+    saved.status === 201 && saved.headers.get("cache-control") === "no-store",
+    "published",
+  );
+  assert(
+    (await saved.json()).template.instructions === input.instructions.trim(),
+    "only normalized instructions returned",
+  );
+  assert(
+    write.calls[0]?.name === "publish_reclean_cleaning_template" &&
+      write.calls[0]?.args.p_session_id === sessionId &&
+      write.calls[0]?.args.p_idempotency_key === "reclean-edge-01" &&
+      write.calls[0]?.args.p_expected_version === 0 &&
+      write.calls[0]?.args.p_duration_minutes === 25,
+    "separate publish command",
+  );
+});
