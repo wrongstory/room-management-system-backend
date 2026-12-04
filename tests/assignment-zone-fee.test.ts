@@ -189,4 +189,3 @@ describe("balanced zone and fee recommendation", () => {
     expect(result.blockedTargets.map(r => r.reason)).toEqual(["ASSIGNMENT_ROOM_CONFLICT", "ASSIGNMENT_ROOM_CONFLICT"]);
   });
 });
-
