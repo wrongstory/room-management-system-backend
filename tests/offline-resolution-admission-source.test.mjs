@@ -9,12 +9,12 @@ const migration = 'supabase/migrations/20261030174256_operation_offline_resoluti
 const routes = JSON.parse(read('src/modules/developer-reset/http-admission-routes.json'));
 
 describe('source141 offline resolution terminal observation', () => {
-  it('preserves historical route SQL and keeps the other 25 opaque protocols unresolved', () => {
+  it('preserves historical route SQL and keeps the other 26 opaque protocols unresolved', () => {
     const original = read('supabase/migrations/20261025032719_operation_admission_authority.sql');
     expect(createHash('sha256').update(original).digest('hex')).toBe('03d67e06609adad00d72805332c53dc550000145368f428e21f2168bc6ca2b43');
     expect(generateAdmissionSql(routes, read('scripts/operation-admission.sql.in'))).toBe(original);
     expect(routes.filter(r => r.completionAdapter === 'OFFLINE_RESOLUTION_V141')).toHaveLength(1);
-    expect(routes.filter(r => r.hashMode === 'NONE' && !r.completionAdapter)).toHaveLength(25);
+    expect(routes.filter(r => r.hashMode === 'NONE' && !r.completionAdapter)).toHaveLength(26);
     expect(routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.hashMode))).toHaveLength(69);
   });
   it.each(['tag', 'route', 'rpc', 'aliases', 'binding', 'hash', 'authority', 'command'])('rejects %s adapter substitution', field => {

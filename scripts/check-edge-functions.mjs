@@ -92,6 +92,8 @@ const sourcePaths = [
   'supabase/functions/_shared/room-pin-api.ts',
   'supabase/functions/_shared/room-pin-transfer.ts',
   'supabase/functions/_shared/room-pin-transfer-api.ts',
+  'supabase/functions/_shared/room-pin-recovery.ts',
+  'supabase/functions/_shared/room-pin-recovery-api.ts',
   'supabase/functions/_shared/room-pin-transfer-http.ts',
   'supabase/functions/_shared/room-pin-xlsx.ts',
   'supabase/functions/_shared/google-sheets-pin-import.ts',
