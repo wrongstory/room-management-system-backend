@@ -490,3 +490,19 @@ Deno.test("inspection cursor rejects secrets reused by Edge keyrings and workers
     }
   }
 });
+
+Deno.test("#633 separates missing reclean standard from stale submission", () => {
+  const missing = submissionDatabaseError({
+    message: "RECLEAN_TEMPLATE_NOT_CONFIGURED",
+  });
+  assert(
+    missing.status === 409 &&
+      missing.message.includes("반려가 저장되지 않았습니다"),
+    "not recorded",
+  );
+  assert(
+    submissionDatabaseError({ message: "STALE_VERSION" }).message !==
+      missing.message,
+    "different cause",
+  );
+});

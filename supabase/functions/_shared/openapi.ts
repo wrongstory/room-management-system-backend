@@ -1759,7 +1759,7 @@ export const openApiDocument = {
           "InspectionDecisionEnvelope",
         ),
         description:
-          "current pointer와 다른 제출은 STALE_VERSION(409)로 거부합니다. 원 attempt/maid/submission/decision에 묶인 0원 inspection_reclean target을 정확히 하나 만듭니다. 다른 메이드 이관과 earning 생성은 금지합니다.",
+          "현재 제출이 교체됐으면 STALE_VERSION(409)입니다. 해당 객실 타입의 재청소 기준이 미게시이면 RECLEAN_TEMPLATE_NOT_CONFIGURED(409)이며 반려와 배정 모두 저장되지 않습니다. 기준 게시 후에도 제출이 검수 대기라면 다시 반려할 수 있습니다. 원 attempt/maid/submission/decision에 묶인 0원 inspection_reclean target을 정확히 하나 만듭니다. 다른 메이드 이관과 earning 생성은 금지합니다.",
         parameters: [photoPathId("submissionId"), idempotencyHeader],
         requestBody: {
           required: true,
@@ -4042,6 +4042,50 @@ export const openApiDocument = {
           "401": errorResponse,
           "403": errorResponse,
           "410": errorResponse,
+          "500": errorResponse,
+        },
+      },
+    },
+    "/v1/admin/reclean-templates": {
+      get: {
+        tags: ["Cleaning Templates"],
+        operationId: "listRecleanTemplates",
+        summary: "객실 타입별 재청소 기준 게시 상태 조회",
+        description:
+          "활성 업무 관리자가 각 타입의 현재 기준을 확인합니다. 첫 게시 전에는 configured=false, expectedVersion=0, currentPublished=null입니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        responses: {
+          "200": developerResponse("타입별 재청소 기준", "templates", {
+            $ref: "#/components/schemas/RecleanTemplateCatalog",
+          }),
+          "400": errorResponse,
+          "401": errorResponse,
+          "403": errorResponse,
+          "500": errorResponse,
+        },
+      },
+      post: {
+        tags: ["Cleaning Templates"],
+        operationId: "publishRecleanTemplate",
+        summary: "한 객실 타입의 재청소 작업 지시와 소요 시간 게시",
+        description:
+          "게시 이후 검수 반려 시 새 재청소 배정에 이 기준을 사용합니다. 이미 검수 대기 중인 제출에도 적용됩니다. 기존 결정과 이미 생성된 재청소에는 영향을 주지 않습니다. 같은 요청 키와 내용은 같은 결과를 반환합니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        parameters: [idempotencyHeader],
+        requestBody: reservationRequestBody("PublishRecleanTemplateRequest"),
+        responses: {
+          "201": developerResponse("게시한 재청소 기준", "template", {
+            $ref: "#/components/schemas/NewlyPublishedRecleanTemplate",
+          }),
+          "400": errorResponse,
+          "401": errorResponse,
+          "403": errorResponse,
+          "404": errorResponse,
+          "409": errorResponse,
+          "413": errorResponse,
+          "415": errorResponse,
           "500": errorResponse,
         },
       },
@@ -8034,6 +8078,80 @@ export const openApiDocument = {
           },
         },
       },
+      PublishRecleanTemplateRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "roomTypeCode",
+          "expectedVersion",
+          "instructions",
+          "durationMinutes",
+        ],
+        properties: {
+          roomTypeCode: {
+            $ref: "#/components/schemas/CleaningTemplateRoomTypeCode",
+          },
+          expectedVersion: {
+            type: "integer",
+            minimum: 0,
+            maximum: 2147483647,
+            description: "조회한 게시 버전. 최초 게시 시 0.",
+          },
+          instructions: {
+            type: "string",
+            minLength: 1,
+            maxLength: 2000,
+            pattern: "\\S",
+            description:
+              "메이드에게 전달할 재청소 지시문. 앞뒤 공백을 정리합니다.",
+          },
+          durationMinutes: { type: "integer", minimum: 1, maximum: 10080 },
+        },
+      },
+      PublishedRecleanTemplate: publishedRecleanSchema(true),
+      NewlyPublishedRecleanTemplate: publishedRecleanSchema(false),
+      RecleanTemplateCatalog: {
+        type: "object",
+        additionalProperties: false,
+        required: ["cleaningKind", "roomTypes"],
+        properties: {
+          cleaningKind: { const: "reclean" },
+          roomTypes: {
+            type: "array",
+            maxItems: 4,
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: [
+                "roomTypeCode",
+                "roomTypeName",
+                "cleaningKind",
+                "configured",
+                "expectedVersion",
+                "currentPublished",
+              ],
+              properties: {
+                roomTypeCode: {
+                  $ref: "#/components/schemas/CleaningTemplateRoomTypeCode",
+                },
+                roomTypeName: { type: "string", minLength: 1 },
+                cleaningKind: { const: "reclean" },
+                configured: { type: "boolean" },
+                expectedVersion: {
+                  type: "integer",
+                  minimum: 0,
+                  maximum: 2147483647,
+                },
+                currentPublished: {
+                  anyOf: [{
+                    $ref: "#/components/schemas/PublishedRecleanTemplate",
+                  }, { type: "null" }],
+                },
+              },
+            },
+          },
+        },
+      },
       CleaningTemplateRoomTypeCode: {
         type: "string",
         enum: ["standard", "premium", "oceanPremium", "oceanFamily"],
@@ -8824,6 +8942,11 @@ export const openApiDocument = {
             "INVALID_CLEANING_TEMPLATE",
             "INVALID_CLEANING_TEMPLATE_SLOTS",
             "CLEANING_TEMPLATE_VERSION_CONFLICT",
+            "ACTIVE_ACCOUNT_REQUIRED",
+            "UNSUPPORTED_MEDIA_TYPE",
+            "IDEMPOTENCY_CONFLICT",
+            "IDEMPOTENCY_KEY_CONFLICT",
+            "CLEANING_TEMPLATE_VERSION_EXHAUSTED",
             "CLEANING_TEMPLATE_COMMAND_FAILED",
             "INVALID_MANUAL_CLEANING_REQUEST",
             "ACTIVE_STAY_RESERVATION_REQUIRED",
@@ -11317,6 +11440,13 @@ export const openApiDocument = {
         ]),
         properties: {
           ...assignmentTargetReadProperties,
+          recleanInstructions: {
+            type: "string",
+            minLength: 1,
+            maxLength: 2000,
+            description:
+              "재청소 배정 생성 당시의 지시문. 일반 청소 및 지시문이 없는 과거 배정에서는 생략합니다.",
+          },
           instructionMemo: assignmentInstructionMemoSchema(),
           assignmentId: { type: "string", format: "uuid" },
           cleaningTargetId: { type: "string", format: "uuid" },
@@ -16148,6 +16278,42 @@ function reservationIdParameter(): Record<string, unknown> {
     required: true,
     schema: { type: "string", format: "uuid" },
     description: "불변 예약 ID",
+  };
+}
+
+function publishedRecleanSchema(includeHistorical: boolean) {
+  const text = includeHistorical ? ["string", "null"] : "string";
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: [
+      "id",
+      "version",
+      "status",
+      "instructions",
+      "durationMinutes",
+      "createdAt",
+      "publishedAt",
+    ],
+    properties: {
+      id: { type: "string", format: "uuid" },
+      version: {
+        type: "integer",
+        minimum: includeHistorical ? 1 : 9,
+        maximum: 2147483647,
+      },
+      status: { const: "published" },
+      instructions: { type: text, minLength: 1, maxLength: 2000 },
+      durationMinutes: {
+        type: "integer",
+        minimum: 1,
+        maximum: includeHistorical ? 2147483647 : 10080,
+        description:
+          "새로 작성한 기준은 최대 10,080분입니다. 지시문을 도입하기 전 게시본은 저장된 기존 시간을 표시합니다.",
+      },
+      createdAt: { type: "string", format: "date-time" },
+      publishedAt: { type: text, format: "date-time" },
+    },
   };
 }
 

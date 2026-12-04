@@ -212,7 +212,7 @@ function ensureAdmin(actor: Actor): void {
   }
 }
 
-function sessionId(accessToken: string): string {
+export function templateSessionId(accessToken: string): string {
   try {
     const encoded = accessToken.split('.')[1];
     if (!encoded) throw new Error('missing JWT payload');
@@ -276,7 +276,7 @@ export class SupabaseCleaningTemplateService implements CleaningTemplateService 
     ensureAdmin(actor);
     const { data, error } = await this.clients.admin.rpc('list_checkout_cleaning_templates', {
       p_actor_profile_id: actor.profileId,
-      p_session_id: sessionId(actor.accessToken)
+      p_session_id: templateSessionId(actor.accessToken)
     });
     if (error || !data) throw templateError(error);
     return parseDatabaseResponse(catalogSchema, data);
@@ -299,7 +299,7 @@ export class SupabaseCleaningTemplateService implements CleaningTemplateService 
     };
     const { data, error } = await this.clients.admin.rpc('publish_checkout_cleaning_template', {
       p_actor_profile_id: actor.profileId,
-      p_session_id: sessionId(actor.accessToken),
+      p_session_id: templateSessionId(actor.accessToken),
       p_room_type_code: input.roomTypeCode,
       p_expected_version: input.expectedVersion,
       p_duration_minutes: durationMinutes,

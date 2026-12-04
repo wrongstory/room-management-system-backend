@@ -596,6 +596,142 @@ select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),(sele
 select is((select count(*) from public.inspection_decisions where submission_id=(select (value->>'id')::uuid from submission_results where label='missing-template-submission')),0::bigint,'missing template rolls back inspection decision');
 select is((select status::text from public.cleaning_submissions where id=(select (value->>'id')::uuid from submission_results where label='missing-template-submission')),'submitted','missing template preserves current submission');
 
+-- #633: an administrator can recover the original pending submission without
+-- another upload or a change to the existing checkout template.
+select is((select item->'currentPublished' from jsonb_array_elements(
+  public.list_reclean_cleaning_templates(pg_temp.pid(1),pg_temp.pid(201))->'roomTypes') item
+  where item->>'roomTypeCode'='standard'),'null'::jsonb,'unconfigured reclean type has no current version');
+select throws_ok($$select public.publish_reclean_cleaning_template(pg_temp.pid(2),pg_temp.pid(202),
+  'standard',0,'Recheck the sink',15,'publish-reclean-maid',repeat('7',64))$$,
+  '42501','ADMIN_REQUIRED','maid cannot publish reclean criteria');
+select throws_ok($$select public.publish_reclean_cleaning_template(pg_temp.pid(1),pg_temp.pid(202),
+  'standard',0,'Recheck the sink',15,'publish-reclean-wrong-session',repeat('7',64))$$,
+  '42501','SESSION_REVOKED','another user session cannot publish reclean criteria');
+select throws_ok($$select public.publish_reclean_cleaning_template(pg_temp.pid(1),pg_temp.pid(201),
+  'standard',0,E' \n\t ',15,'publish-reclean-blank',repeat('7',64))$$,
+  '22023','INVALID_CLEANING_TEMPLATE','blank instructions cannot be published');
+select throws_ok($$select public.publish_reclean_cleaning_template(pg_temp.pid(1),pg_temp.pid(201),
+  'standard',0,'Recheck the sink',null,'publish-reclean-no-duration',repeat('7',64))$$,
+  '22023','INVALID_CLEANING_TEMPLATE','publication must provide a real scheduling duration');
+insert into public.cleaning_template_versions(room_type_id,cleaning_kind,version,status,duration_minutes,created_by)
+  select id,'reclean',10,'draft',20,pg_temp.pid(1) from public.room_types where code='standard';
+insert into submission_results values ('published-reclean',
+  public.publish_reclean_cleaning_template(pg_temp.pid(1),pg_temp.pid(201),'standard',0,
+    'Recheck the sink',15,'publish-reclean-standard',repeat('7',64)));
+select is((select (value->>'version')::integer from submission_results where label='published-reclean'),
+  11,'publication advances past existing retired and draft versions');
+select is((select item->'currentPublished' from jsonb_array_elements(
+  public.list_reclean_cleaning_templates(pg_temp.pid(1),pg_temp.pid(201))->'roomTypes') item
+  where item->>'roomTypeCode'='standard'),(select value from submission_results where label='published-reclean'),
+  'configured type returns its exact published criteria');
+select is(public.publish_reclean_cleaning_template(pg_temp.pid(1),pg_temp.pid(201),'standard',0,
+  'Recheck the sink',15,'publish-reclean-standard',repeat('7',64)),
+  (select value from submission_results where label='published-reclean'),'same publication receipt replays');
+select throws_ok($$select public.publish_reclean_cleaning_template(pg_temp.pid(1),pg_temp.pid(201),
+  'standard',0,'Different instructions',15,'publish-reclean-standard',repeat('8',64))$$,
+  '23505','IDEMPOTENCY_KEY_REUSED','reused publication key cannot change the criteria');
+select throws_ok($$select public.publish_reclean_cleaning_template(pg_temp.pid(1),pg_temp.pid(201),
+  'standard',0,'Different instructions',15,'publish-reclean-stale',repeat('8',64))$$,
+  '40001','CLEANING_TEMPLATE_VERSION_CONFLICT','a stale editor cannot replace the fresh version');
+
+create function pg_temp.reject_pending_after_publish() returns jsonb language sql as $$
+  select public.reject_cleaning_submission(pg_temp.pid(1),
+    (select (value->>'id')::uuid from submission_results where label='missing-template-submission'),
+    'QUALITY_REWORK','missing-template-key',repeat('6',64))
+$$;
+insert into submission_results values ('recovered-rejection',pg_temp.reject_pending_after_publish());
+select is(pg_temp.reject_pending_after_publish(),(select value from submission_results where label='recovered-rejection'),
+  'retrying the original rejection returns the same decision and notified assignment');
+select is((select count(*) from public.inspection_decisions
+  where submission_id=(select (value->>'id')::uuid from submission_results where label='missing-template-submission')
+    and decision='rejected'),1::bigint,'the previously pending submission is rejected exactly once');
+select is((select count(*) from public.cleaning_targets t join public.cleaning_assignments a on a.cleaning_target_id=t.id
+  join private.target_photo_snapshot_contracts snap on snap.cleaning_target_id=t.id
+  where t.reclean_of_submission_id=(select (value->>'id')::uuid from submission_results where label='missing-template-submission')
+    and t.fee_snapshot=0 and t.status='notified' and a.is_current and a.maid_profile_id=pg_temp.pid(2)
+    and a.notified_at is not null and snap.ready and snap.frozen_snapshot->'slots'=private.flat_cleaning_photo_slots()
+    and t.template_snapshot->>'id'=(select value->>'id' from submission_results where label='published-reclean')
+    and t.template_snapshot->>'recleanInstructions'='Recheck the sink'),1::bigint,
+  'original maid receives a single zero-fee reclean with the new criteria and a usable photo snapshot');
+insert into submission_results values ('republished-reclean',public.publish_reclean_cleaning_template(
+  pg_temp.pid(1),pg_temp.pid(201),'standard',11,'Check the window instead',25,'publish-reclean-newer',repeat('9',64)));
+select ok((select t.template_snapshot->>'recleanInstructions'='Recheck the sink' and v.status='retired'
+  from public.cleaning_targets t join public.cleaning_template_versions v on v.id=(t.template_snapshot->>'id')::uuid
+  where t.id=(select (value->>'recleanTargetId')::uuid from submission_results where label='recovered-rejection')),
+  'republishing does not replace an assigned target snapshot or mutate the old authored version');
+select is((select status from public.cleaning_template_versions where id=pg_temp.pid(202)),'published',
+  'reclean publications keep the independent checkout version published');
+select is(private.operation_http_route('publishRecleanTemplate')->>'commandName','cleaning_template.publish_reclean',
+  'maintenance admission uses the same command name as the durable publication receipt');
+select ok(not has_function_privilege('authenticated','public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)','EXECUTE')
+  and has_function_privilege('service_role','public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)','EXECUTE'),
+  'publication is exposed only through the server-owned RPC');
+
+-- Exercise a real scheduled checkout and its outstanding checkout obligation
+-- for a second type, separately from the standard/additional fixture above.
+insert into public.cleaning_template_versions(room_type_id,cleaning_kind,version,status,duration_minutes,photo_slots,published_at,created_by)
+  select id,'checkout',6,'published',30,pg_temp.slots(),clock_timestamp(),pg_temp.pid(1)
+  from public.room_types where code='premium';
+do $fixture$
+declare room_row public.rooms; target public.cleaning_targets; submitted jsonb;
+  checkout_at timestamptz := date_trunc('minute',clock_timestamp())-interval '2 days';
+begin
+  select r.* into strict room_row from public.rooms r join public.room_types rt on rt.id=r.room_type_id
+    where rt.code='premium' and not exists(select from public.cleaning_targets t where t.room_id=r.id)
+    order by r.room_number limit 1;
+  insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at)
+    values(room_row.id,'verified',1,'TEST',pg_temp.pid(1),clock_timestamp());
+  perform pg_temp.install_room_pin_fixture(room_row.id,pg_temp.pid(1),1);
+  perform public.create_reservation(pg_temp.pid(1),pg_temp.pid(861),room_row.id,checkout_at-interval '1 day',
+    checkout_at,2,null,room_row.state_version,'reclean-scheduled-create',repeat('1',64));
+  update public.reservations set actual_check_in_at=check_in_at where id=pg_temp.pid(861);
+  perform public.process_due_reservation_transitions(pg_temp.pid(1),checkout_at+interval '1 minute',
+    'reclean-scheduled-checkout',repeat('2',64));
+  select t.* into strict target from public.checkout_cleaning_obligations o
+    join public.cleaning_targets t on t.id=o.current_cleaning_target_id
+    where o.reservation_id=pg_temp.pid(861) and t.source='scheduled_checkout' and o.status='materialized';
+  insert into public.cleaning_assignments(id,cleaning_target_id,maid_profile_id,service_date,sequence_number,revision,is_current,notified_at,changed_by)
+    values(pg_temp.pid(862),target.id,pg_temp.pid(2),target.effective_service_date,91,target.assignment_version,true,checkout_at,pg_temp.pid(1));
+  update public.cleaning_targets set status='notified' where id=target.id;
+  insert into public.cleaning_attempts(id,cleaning_target_id,assignment_id,maid_profile_id,attempt_number,status,assignment_revision,
+    started_at,field_completed_at,ended_at,template_snapshot,room_snapshot)
+    values(pg_temp.pid(863),target.id,pg_temp.pid(862),pg_temp.pid(2),1,'field_completed',target.assignment_version,
+      clock_timestamp()-interval '20 minutes',clock_timestamp()-interval '10 minutes',clock_timestamp()-interval '10 minutes',
+      target.template_snapshot,target.room_type_snapshot);
+  perform private.record_validated_attempt_photo(pg_temp.pid(2),pg_temp.pid(863),
+    (select id from private.target_photo_slot_snapshots where cleaning_target_id=target.id and slot_key='proof'),
+    0,repeat('b',64),'image/jpeg',100,clock_timestamp()-interval '5 minutes');
+  submitted:=public.create_cleaning_submission(pg_temp.pid(2),pg_temp.pid(863),gen_random_uuid(),0,0,
+    'reclean-scheduled-submit',repeat('3',64));
+  insert into submission_results values('scheduled-pending',submitted);
+end $fixture$;
+create function pg_temp.reject_scheduled() returns jsonb language sql as $$
+  select public.reject_cleaning_submission(pg_temp.pid(1),
+    (select (value->>'id')::uuid from submission_results where label='scheduled-pending'),
+    'QUALITY_REWORK','reclean-scheduled-reject',repeat('4',64))
+$$;
+select throws_ok($$select pg_temp.reject_scheduled()$$,'23514','RECLEAN_TEMPLATE_NOT_CONFIGURED',
+  'a published standard reclean does not satisfy the pending premium scheduled checkout');
+insert into submission_results values('scheduled-template',public.publish_reclean_cleaning_template(
+  pg_temp.pid(1),pg_temp.pid(201),'premium',0,'Check the sink and tap',20,'publish-premium-reclean',repeat('5',64)));
+insert into submission_results values('scheduled-rejection',pg_temp.reject_scheduled());
+select is(pg_temp.reject_scheduled(),(select value from submission_results where label='scheduled-rejection'),
+  'repeated rejection of the same premium checkout reuses its decision');
+select is((select count(*) from public.checkout_cleaning_obligations o
+  join public.cleaning_targets original on original.id=o.current_cleaning_target_id
+  join public.cleaning_attempts a on a.cleaning_target_id=original.id
+  join public.cleaning_submissions s on s.cleaning_attempt_id=a.id
+  join public.inspection_decisions d on d.submission_id=s.id
+  join public.cleaning_targets child on child.reclean_of_inspection_decision_id=d.id
+  join public.cleaning_assignments assigned on assigned.cleaning_target_id=child.id and assigned.is_current
+  where o.reservation_id=pg_temp.pid(861) and o.status='materialized' and o.completion_submission_id is null
+    and original.source='scheduled_checkout' and original.status='rejected' and s.status='rejected'
+    and d.decision='rejected' and child.source='inspection_reclean' and child.fee_snapshot=0 and child.status='notified'
+    and assigned.maid_profile_id=a.maid_profile_id and assigned.notified_at is not null
+    and child.template_snapshot->>'id'=(select value->>'id' from submission_results where label='scheduled-template')
+    and child.template_snapshot->>'recleanInstructions'='Check the sink and tap'),1::bigint,
+  'existing premium checkout has one rejected decision and notified original-maid reclean; checkout obligation remains open');
+
 select throws_ok($$update private.bomb_room_reports set memo='변조'$$,'55000','SUBMISSION_INSPECTION_IMMUTABLE','bomb report is immutable');
 select throws_ok($$delete from private.bomb_room_report_evidence$$,'55000','SUBMISSION_INSPECTION_IMMUTABLE','bomb evidence selection is immutable');
 select throws_ok($$update public.earnings set base_amount=0$$,'55000','APPEND_ONLY_LEDGER','earning is append-only');

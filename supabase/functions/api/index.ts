@@ -80,6 +80,7 @@ import {
   listCheckoutIncidents,
   reportCheckoutIncident,
 } from "../_shared/checkout-incident-api.ts";
+import { recleanTemplates } from "../_shared/reclean-template-api.ts";
 import { cleaningTemplates } from "../_shared/cleaning-template-api.ts";
 import {
   getCleaningHistorySubmission,
@@ -1002,6 +1003,16 @@ async function handleApiRequestCore(
       const result = await cleaningTemplates(request, clients, actor);
       return jsonResponse(
         request.method === "GET" ? { templates: result } : { template: result },
+        request.method === "GET" ? 200 : 201,
+        corsHeaders,
+      );
+    }
+    if (
+      (request.method === "GET" || request.method === "POST") &&
+      path === "/v1/admin/reclean-templates"
+    ) {
+      return jsonResponse(
+        await recleanTemplates(request, clients, actor),
         request.method === "GET" ? 200 : 201,
         corsHeaders,
       );

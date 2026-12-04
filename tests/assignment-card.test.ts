@@ -689,3 +689,15 @@ describe('#616 planned date history', () => {
     expect(await subject.list({...maid,profileId:otherMaidId},{serviceDate:'2026-11-07',includeHistory:true})).toEqual([]);
   });
 });
+
+it('exposes frozen reclean instructions only on authorized reclean assignment cards', async () => {
+  const subject = service({ cleaning_targets: targets.map(target => ({
+    ...target, template_snapshot: { ...target.template_snapshot, recleanInstructions: '해당 부분을 다시 확인합니다.' }
+  })) });
+  for (const actor of [admin, maid]) {
+    const reclean = await subject.history(actor, targetIds[3] as string);
+    expect(reclean[0]).toHaveProperty('recleanInstructions', '해당 부분을 다시 확인합니다.');
+    const ordinary = await subject.history(actor, targetIds[0] as string);
+    expect(ordinary[0]).not.toHaveProperty('recleanInstructions');
+  }
+});
