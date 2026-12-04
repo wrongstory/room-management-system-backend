@@ -132,7 +132,7 @@ export async function newEdgeDeliveryClaim(): Promise<string> {
     .join("");
 }
 
-async function decryptEnvelope(
+export async function decryptEnvelope(
   row: Record<string, unknown>,
   config: EdgeDeliveryCryptoConfig,
 ) {

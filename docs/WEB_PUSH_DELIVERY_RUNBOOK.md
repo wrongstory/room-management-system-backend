@@ -89,3 +89,7 @@ heartbeat가 5분 이상 오래됐거나 Cron configured/active가 아니거나 
 있으면 health는 degraded다. 먼저 Cron을 중지해 새 invoke를 차단하고, 승인된 이전 Edge bundle로 되돌린다.
 원장 row나 migration을 삭제·rollback하지 않는다. credential 문제를 고친 뒤 negative smoke, bounded resume,
 5회 연속 success를 다시 확인하고 Cron을 재개한다.
+
+## 현재 기기 테스트 알림 후보
+
+기존 전달 처리기가 API에서 접수한 현재 기기 테스트를 처리한다. 적용 순서와 프런트 검수 기준은 [#622 인계](./CURRENT_DEVICE_TEST_PUSH_622.md)를 따른다. 독립 테스트 발송 실패는 업무 알림의 처리 결과에 영향을 주지 않는다.

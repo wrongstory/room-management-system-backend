@@ -348,6 +348,20 @@ function safePayload(raw: string, notificationId: string): string {
   }
   const row = value as Record<string, unknown>, deep = row.deepLink;
   if (
+    row.kind === "device_test" && row.testId === notificationId &&
+    Object.keys(row).sort().join(",") === "kind,testId" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      .test(notificationId)
+  ) {
+    return JSON.stringify({
+      payloadVersion: 1,
+      kind: "device_test",
+      testId: notificationId,
+      title: "기기 테스트 알림",
+      body: "이 기기에서 알림을 받았습니다.",
+    });
+  }
+  if (
     row.notificationId !== notificationId || !deep ||
     typeof deep !== "object" || Array.isArray(deep)
   ) throw new Error("WEB_PUSH_PAYLOAD_REJECTED");
@@ -453,7 +467,7 @@ export class RfcWebPushProvider {
           Authorization: authorization,
           "Content-Encoding": "aes128gcm",
           "Content-Type": "application/octet-stream",
-          TTL: "86400",
+          TTL: JSON.parse(payload).kind === "device_test" ? "60" : "86400",
           Urgency: "normal",
           Topic: await topic(notificationId),
         },

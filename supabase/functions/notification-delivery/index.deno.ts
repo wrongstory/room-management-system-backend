@@ -471,3 +471,30 @@ Deno.test("notification delivery config requires exact bounded public/private VA
   assert(response.status === 503 && recorded === 1);
   assert(!body.includes(malformedPriorKey) && !body.includes(secret));
 });
+
+Deno.test("a failed diagnostic queue preserves the completed business batch", async () => {
+  const order: string[] = [];
+  const result = await handleNotificationDelivery(request(), {
+    loadInvokeSecret: () => secret,
+    loadInvokeMode: () => "legacy",
+    loadConfig: () => config,
+    validateConfig: () => Promise.resolve(),
+    run: async () => {
+      order.push("business");
+      return { claimed: 2, delivered: 2 };
+    },
+    runDeviceTests: async () => {
+      order.push("test");
+      throw Error("private endpoint detail");
+    },
+  });
+  const payload = await result.json();
+  assert(
+    result.status === 200 && payload.claimed === 2 && payload.delivered === 2 &&
+      payload.testPushStatus === "unavailable",
+  );
+  assert(
+    order.join(",") === "business,test" &&
+      !JSON.stringify(payload).includes("private endpoint"),
+  );
+});

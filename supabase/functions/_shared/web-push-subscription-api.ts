@@ -1,3 +1,7 @@
+import {
+  parseCurrentDeviceTest,
+  testPushRetryAfter,
+} from "../../../src/modules/push-subscriptions/current-device-test.ts";
 import { idempotencyKey } from "./account-api.ts";
 import {
   type EdgeActor,
@@ -306,7 +310,10 @@ function queryless(request: Request): void {
     invalid("query 항목은 허용되지 않습니다.");
   }
 }
-async function parseSubscription(value: unknown): Promise<SubscriptionInput> {
+async function parseSubscription(
+  value: unknown,
+  allowExpired = false,
+): Promise<SubscriptionInput> {
   const input = object(value);
   exactKeys(input, ["endpoint", "expirationTime", "keys"]);
   if (
@@ -328,7 +335,8 @@ async function parseSubscription(value: unknown): Promise<SubscriptionInput> {
   if (
     input.expirationTime !== null &&
     (!Number.isSafeInteger(input.expirationTime) ||
-      Number(input.expirationTime) <= Date.now())
+      Number(input.expirationTime) < 0 ||
+      (!allowExpired && Number(input.expirationTime) <= Date.now()))
   ) invalid();
   const keys = object(input.keys);
   exactKeys(keys, ["p256dh", "auth"]);
@@ -364,7 +372,34 @@ function webPushActor(actor: EdgeActor): void {
     );
   }
 }
-function dbError(error: { message?: string } | null): EdgeError {
+function dbError(
+  error: { message?: string; details?: string } | null,
+): EdgeError {
+  if (error?.message === "WEB_PUSH_TEST_RATE_LIMITED") {
+    return new EdgeError(
+      429,
+      error.message,
+      "테스트 알림을 잠시 후 다시 보내 주세요.",
+      {
+        "Retry-After": testPushRetryAfter(error.details),
+        "Access-Control-Expose-Headers": "Retry-After",
+      },
+    );
+  }
+  if (error?.message === "WEB_PUSH_TEST_RESULT_EXPIRED") {
+    return new EdgeError(
+      410,
+      error.message,
+      "테스트 결과 보관 기간이 지났습니다.",
+    );
+  }
+  if (error?.message === "WEB_PUSH_REGISTRATION_EXPIRED") {
+    return new EdgeError(
+      409,
+      error.message,
+      "이 기기의 알림을 다시 등록해 주세요.",
+    );
+  }
   const mappings: Array<[string, number, string, string]> = [
     [
       "WEB_PUSH_SESSION_REVOKED",
@@ -516,6 +551,84 @@ export function webPushRetirePath(path: string): string | null {
   return (match[1] ?? "").toLowerCase();
 }
 
+async function deviceDigests(
+  subscription: SubscriptionInput,
+  sessionId: string,
+  secret: string,
+) {
+  const canonical = JSON.stringify({
+    auth: subscription.keys.auth,
+    endpoint: subscription.endpoint,
+    expirationTime: subscription.expirationTime,
+    p256dh: subscription.keys.p256dh,
+    sessionId,
+  });
+  const [endpointDigest, sessionDigest, materialDigest] = await Promise.all([
+    hmac(secret, "web-push-endpoint:v1", subscription.endpoint),
+    hmac(secret, "web-push-session:v1", sessionId),
+    hmac(secret, "web-push-material:v1", canonical),
+  ]);
+  return { canonical, endpointDigest, sessionDigest, materialDigest };
+}
+
+export function webPushTestPath(path: string): string | null {
+  const match = path.match(/^\/v1\/push-subscriptions\/([^/]+)\/test$/);
+  if (!match) return null;
+  return canonicalUuid(match[1]);
+}
+
+export async function requestCurrentDeviceTestPush(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+  subscriptionId: string,
+  cryptoConfig: WebPushCryptoConfig = config(),
+) {
+  webPushActor(actor);
+  if (actor.role !== "maid") {
+    throw dbError({ message: "WEB_PUSH_ACCESS_REQUIRED" });
+  }
+  queryless(request);
+  const body = await parseBody(request);
+  exactKeys(body, ["expectedVersion", "subscription"]);
+  if (
+    !Number.isSafeInteger(body.expectedVersion) ||
+    Number(body.expectedVersion) < 1 ||
+    Number(body.expectedVersion) > 2147483647
+  ) invalid();
+  const subscription = await parseSubscription(body.subscription, true);
+  const sessionId = canonicalUuid(verifiedRequestSessionId(request));
+  const { endpointDigest, sessionDigest, materialDigest } = await deviceDigests(
+    subscription,
+    sessionId,
+    cryptoConfig.secret,
+  );
+  const requestHash = hex(
+    await crypto.subtle.digest(
+      "SHA-256",
+      utf8(
+        JSON.stringify([subscriptionId, body.expectedVersion, materialDigest]),
+      ),
+    ),
+  );
+  const result = parseCurrentDeviceTest(
+    await rpc(clients, "request_current_device_test_push", {
+      p_actor_profile_id: actor.profileId,
+      p_session_id: sessionId,
+      p_subscription_id: subscriptionId,
+      p_expected_version: body.expectedVersion,
+      p_session_digest: sessionDigest,
+      p_endpoint_digest: endpointDigest,
+      p_material_digest: materialDigest,
+      p_idempotency_key: idempotencyKey(request),
+      p_request_hash: requestHash,
+    }),
+    strictRfc3339,
+  );
+  if (!result) throw dbError(null);
+  return { testPush: result };
+}
+
 export async function registerWebPushSubscription(
   request: Request,
   clients: EdgeClients,
@@ -564,18 +677,8 @@ export async function registerWebPushSubscription(
   ).catch((error: unknown) => {
     throw proofError(error);
   });
-  const canonical = JSON.stringify({
-    auth: subscription.keys.auth,
-    endpoint: subscription.endpoint,
-    expirationTime: subscription.expirationTime,
-    p256dh: subscription.keys.p256dh,
-    sessionId,
-  });
-  const [endpointDigest, sessionDigest, materialDigest] = await Promise.all([
-    hmac(cfg.secret, "web-push-endpoint:v1", subscription.endpoint),
-    hmac(cfg.secret, "web-push-session:v1", sessionId),
-    hmac(cfg.secret, "web-push-material:v1", canonical),
-  ]);
+  const { canonical, endpointDigest, sessionDigest, materialDigest } =
+    await deviceDigests(subscription, sessionId, cfg.secret);
   const aad = utf8(
     `web-push-envelope:v1\0${actorProfileId}\0${sessionDigest}\0${endpointDigest}\0${proposed}\0${revision}`,
   );

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFERRED_RESET_RELATION, formatFinalResetCatalogFailure, inspectFinalResetCatalog, runFinalResetCatalog } from '../scripts/test-reset-final-catalog.mjs';
+import { DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, formatFinalResetCatalogFailure, inspectFinalResetCatalog, runFinalResetCatalog } from '../scripts/test-reset-final-catalog.mjs';
 import { fingerprint } from '../scripts/db-validation-gate.mjs';
 import { RESET_RELATION_NAMES } from '../scripts/reset-relation-classification.mjs';
 import { RESET_ROW_RULE_FINGERPRINT, resetRowDispositionExpression } from '../scripts/reset-row-policy.mjs';
@@ -49,6 +49,22 @@ function currentCatalog() {
     definitionHash: 'a'.repeat(32), functionHash: 'b'.repeat(32) });
   return c;
 }
+function catalogWithTestPush() {
+  const c = currentCatalog();
+  c.relations.push({ name: DEFERRED_TEST_PUSH, kind: 'r', rls: true, forceRls: true,
+    columns: ['id','profile_id','subscription_id','revision_id','endpoint_digest','requested_at','status',
+      'claim_digest','claimed_at','permitted_at','admission_id'].map((name,i) => ({
+        name, position: i + 1, nullable: i >= 7,
+        type: 'pg_catalog.' + (name.endsWith('_at') ? 'timestamptz' : name === 'id' || name.endsWith('_id') ? 'uuid' : 'text'),
+      })),
+    keys: [{ name: 'web_push_test_requests_pkey', columns: ['id'], primary: true, valid: true,
+      immediate: true, partial: false, expressions: false }] });
+  c.foreignKeys.push({ source: DEFERRED_TEST_PUSH, target: 'public.profiles', name: 'web_push_test_requests_profile_id_fkey',
+    definition: 'FOREIGN KEY (profile_id) REFERENCES public.profiles(id) ON DELETE RESTRICT',
+    sourceColumns: ['profile_id'], targetColumns: ['id'], targetKey: 'profiles_pkey', match: 's',
+    onDelete: 'r', onUpdate: 'a', validated: true, deferrable: false, initiallyDeferred: false });
+  return c;
+}
 const head = 'a'.repeat(40);
 function runner() {
   const tree = `100644 blob ${'b'.repeat(40)}\tpackage.json\0`, repository = 'wrongstory/room-management-system-backend';
@@ -59,7 +75,7 @@ function runner() {
     head: { ref: 'release/v1.0.0', repo: { full_name: repository } } } };
   const baseline = { format: 'baseline122-local-oracle-v1', head, inputFingerprint: fingerprint(tree),
     runId: '123', runAttempt: '1', exactFinalHistoryIdentitiesObserved: true };
-  const readCatalog = vi.fn(() => currentCatalog()), execute = vi.fn((_program, args) => args[0] === 'rev-parse' ? head : args[0] === 'ls-tree' ? tree : '');
+  const readCatalog = vi.fn(() => catalogWithTestPush()), execute = vi.fn((_program, args) => args[0] === 'rev-parse' ? head : args[0] === 'ls-tree' ? tree : '');
   const read = vi.fn(path => JSON.stringify(path === env.GITHUB_EVENT_PATH ? event : baseline));
   return { env, event, baseline, deps: { env, args: [], platform: 'linux', read, list: () => [], execute, readCatalog } };
 }
@@ -106,6 +122,14 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
     expect(result.catalogFingerprint).not.toBe(result.reviewedCatalogFingerprint);
     expect(result.compiledPlanSha256).toBe(prior.compiledPlanSha256);
     expect(JSON.stringify(result)).not.toContain('room_fixed_memo');
+  });
+  it('keeps the #622 queue outside the reviewed reset graph and rejects shape changes', () => {
+    const c = catalogWithTestPush();
+    expect(resetRowDispositionExpression(DEFERRED_TEST_PUSH, 'r')).toBeNull();
+    expect(inspectFinalResetCatalog(c, head)).toMatchObject({ deferredRelationCount: 2, executionEnabled: false,
+      fullCatalogReadPlan: 'BLOCKED_UNCLASSIFIED_TEST_PUSH', fullCatalogProtectionPlan: 'BLOCKED_RELATION_COVERAGE' });
+    c.relations.find(row => row.name === DEFERRED_TEST_PUSH).forceRls = false;
+    expect(() => inspectFinalResetCatalog(c, head)).toThrow(/^RESET_FINAL_CATALOG_REJECTED$/);
   });
   it('binds observed trigger digests without pretending that opaque digests prove immutability', () => {
     const c = currentCatalog(), before = inspectFinalResetCatalog(c, head);
@@ -174,7 +198,7 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
       }
     }
     expect(new Set(names).size).toBe(names.length);
-    expect(names.sort()).toEqual([...RESET_RELATION_NAMES, DEFERRED_RESET_RELATION].sort());
+    expect(names.sort()).toEqual([...RESET_RELATION_NAMES, DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH].sort());
   }, 30_000);
   it('only labels catalog observation after the exact final CI gate and current-run checkpoint', () => {
     const f = runner(), result = runFinalResetCatalog(f.deps);

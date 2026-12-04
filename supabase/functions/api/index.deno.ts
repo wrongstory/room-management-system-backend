@@ -3079,6 +3079,16 @@ Deno.test("Web Push router keeps exact register/retire, no-store and secret-free
       admin: {
         rpc(name: string) {
           calls.push(name);
+          if (name === "request_current_device_test_push") {
+            return Promise.resolve({
+              error: null,
+              data: {
+                id: subscriptionId,
+                status: "queued",
+                requestedAt: "2026-12-04T02:00:00Z",
+              },
+            });
+          }
           return Promise.resolve({
             error: null,
             data: {
@@ -3154,6 +3164,18 @@ Deno.test("Web Push router keeps exact register/retire, no-store and secret-free
       !responseText.includes(subscription.keys.p256dh),
     "response excludes raw subscription",
   );
+  const probe = await handleApiRequest(
+    pushRequest(`/v1/push-subscriptions/${subscriptionId}/test`, {
+      expectedVersion: 1,
+      subscription,
+    }, "push-router-test"),
+    dependencies,
+  );
+  assert(
+    probe.status === 202 && probe.headers.get("cache-control") === "no-store" &&
+      (await probe.json()).testPush.status === "queued",
+    "device-only test request accepted",
+  );
   const retire = await handleApiRequest(
     pushRequest(`/v1/push-subscriptions/${subscriptionId}/retire`, {
       expectedVersion: 1,
@@ -3166,7 +3188,7 @@ Deno.test("Web Push router keeps exact register/retire, no-store and secret-free
   );
   assert(
     calls.join(",") ===
-      "register_web_push_subscription,retire_web_push_subscription",
+      "register_web_push_subscription,request_current_device_test_push,retire_web_push_subscription",
     "router calls only app-owned RPCs",
   );
   for (
