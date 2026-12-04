@@ -4,10 +4,12 @@ import { AppError } from '../../lib/app-error.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
 import {
   AssignmentPreviewError,
+  eligibleZoneHistoryMaidIds,
   optimizeAssignmentPreview,
   type PreviewStrategy,
   type AssignmentPreviewResult
 } from './assignment-preview-core.js';
+import { readAssignmentZoneHistory } from './assignment-zone-history.js';
 
 export interface AssignmentPreviewInput {
   serviceDate: string;
@@ -98,7 +100,11 @@ export class SupabaseAssignmentPreviewService implements AssignmentPreviewServic
     });
     if (error || !data) throw previewError(error);
     try {
-      return await optimizeAssignmentPreview(data, previewSeed, input.strategy);
+      const history = input.strategy === 'balanced_zone_fee'
+        ? await readAssignmentZoneHistory(this.clients.forAccessToken(actor.accessToken),
+          eligibleZoneHistoryMaidIds(data), serviceDate, data.planningAt)
+        : undefined;
+      return await optimizeAssignmentPreview(data, previewSeed, input.strategy, history);
     } catch (error) {
       if (error instanceof AssignmentPreviewError) {
         throw previewError({ message: error.code });

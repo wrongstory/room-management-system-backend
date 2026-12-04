@@ -1,5 +1,6 @@
 import type { openApiDocument } from "./openapi.ts";
 import { openApiResponse, swaggerUiResponse } from "./openapi.ts";
+import { previewStrategies } from "./assignment-preview-core.ts";
 
 Deno.test("payroll adjustment book has an exact admin-only global CAS read contract", async () => {
   const document = await openApiResponse({}).json() as typeof openApiDocument;
@@ -1525,6 +1526,13 @@ Deno.test("preview OpenAPI documents retired duration policy", async () => {
     doc.components.schemas.AssignmentPreviewRequest.additionalProperties ===
       false,
     "strict preview body",
+  );
+  const strategy =
+    doc.components.schemas.AssignmentPreviewRequest.properties.strategy;
+  assert(
+    strategy.default === "proximity" &&
+      JSON.stringify(strategy.enum) === JSON.stringify(previewStrategies),
+    "Swagger exposes the strategies accepted by both servers and preserves the default",
   );
   assert(
     doc.components.schemas.AssignmentPreviewResult.properties.durationPolicy
