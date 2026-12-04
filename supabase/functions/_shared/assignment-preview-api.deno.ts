@@ -11,6 +11,11 @@ import {
   zeroPreviewSnapshot,
 } from "../../../tests/fixtures/assignment-preview.ts";
 import { optimizeAssignmentPreview } from "./assignment-preview-core.ts";
+import {
+  historyTestClient,
+  historyTestPage,
+  zoneHistoryRow,
+} from "../../../tests/fixtures/assignment-zone-history.ts";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -383,4 +388,66 @@ Deno.test("selected preview strategies reach the shared planner and unknown valu
     rejected = error instanceof EdgeError && error.status === 400;
   }
   assert(rejected && mock.calls.length === 2, "unknown strategy rejected");
+});
+
+Deno.test("balanced preview reads eligible history with the admin session and fails closed", async () => {
+  const serviceDate = today(), data = mixedDatePreviewSnapshot(serviceDate);
+  const first = data.maids[0].maidProfileId;
+  const second = "20000000-0000-4000-8000-000000000003";
+  data.maids.push({ ...data.maids[0], maidProfileId: second });
+  const at = new Date(Date.parse(`${serviceDate}T00:00:00+09:00`) - 1000)
+    .toISOString();
+  const db = clients(null, data);
+  let reads = 0;
+  let unavailable = false;
+  db.client.forAccessToken = (token) => {
+    assert(token === "test-admin", "uses authenticated admin bearer");
+    return historyTestClient((url) => {
+      reads++;
+      assert(
+        url.searchParams.get("maid_profile_id") === `in.(${first},${second})`,
+        "batch contains only the two eligible maids",
+      );
+      if (unavailable) return new Response(null, { status: 403 });
+      return historyTestPage([
+        zoneHistoryRow("1", first, at, "A"),
+        zoneHistoryRow("2", first, at, "B"),
+      ], 2);
+    });
+  };
+  const preview = (actor = admin) => {
+    const req = request({
+      serviceDate,
+      previewSeed: "zones",
+      strategy: "balanced_zone_fee",
+    });
+    req.headers.set("Authorization", "Bearer test-admin");
+    return previewAssignments(req, db.client, actor);
+  };
+  const actual = await preview();
+  const expected = await optimizeAssignmentPreview(
+    data,
+    "zones",
+    "balanced_zone_fee",
+    new Map([[first, 1], [second, 0]]),
+  );
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    "full parity with shared planner",
+  );
+  await failure(() => preview({ ...admin, role: "maid" }), "ADMIN_REQUIRED");
+  await failure(
+    () => preview({ ...admin, role: "developer" }),
+    "ADMIN_REQUIRED",
+  );
+  await failure(
+    () => preview({ ...admin, mustChangePassword: true }),
+    "PASSWORD_CHANGE_REQUIRED",
+  );
+  assert(
+    reads === 1 && db.calls.length === 1,
+    "guards precede database access",
+  );
+  unavailable = true;
+  await failure(() => preview(), "ASSIGNMENT_PREVIEW_FAILED");
 });

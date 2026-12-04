@@ -320,6 +320,8 @@ export interface PreviewSnapshot {
 }
 const MAX_SEQUENCE_NUMBER = 2147483647;
 interface Score {
+  // One entry per new crossing, sorted from most to least recent burden.
+  crossingHistory: number[];
   count: number;
   balanceExcess: number;
   countSpread: number;
@@ -641,7 +643,7 @@ function parseSnapshot(input: unknown): PreviewSnapshot {
 }
 
 /** 금액 편차는 평균의 부동소수점 오차 없이 Σ(n*fee - Σfee)^2 정수로 비교한다. */
-export const previewStrategies = ["proximity", "fee_balance", "room_count_balance"] as const;
+export const previewStrategies = ["proximity", "fee_balance", "room_count_balance", "balanced_zone_fee"] as const;
 export type PreviewStrategy = typeof previewStrategies[number];
 
 function compare(a: Score, b: Score, strategy: PreviewStrategy): number {
@@ -663,6 +665,52 @@ function compare(a: Score, b: Score, strategy: PreviewStrategy): number {
   if (a.deviation !== b.deviation) return a.deviation < b.deviation ? -1 : 1;
   return 0;
 }
+interface CrossingThreshold {
+  minimumCount: number;
+  maximumSpread: number;
+}
+function meetsCrossingThreshold(score: Score, threshold: CrossingThreshold): boolean {
+  return score.crossingHistory.length > 0 && score.count >= threshold.minimumCount &&
+    score.spread <= threshold.maximumSpread;
+}
+
+function compareZoneFee(
+  a: Score,
+  b: Score,
+  feeGapLimit: number,
+  threshold: CrossingThreshold | null,
+): number {
+  if (threshold) {
+    const acceptedA = meetsCrossingThreshold(a, threshold);
+    const acceptedB = meetsCrossingThreshold(b, threshold);
+    if (acceptedA !== acceptedB) return acceptedA ? -1 : 1;
+    if (a.count !== b.count) return b.count - a.count;
+    if (acceptedA && a.crossingHistory.length !== b.crossingHistory.length) {
+      return a.crossingHistory.length - b.crossingHistory.length;
+    }
+    // Partial boards still need a direction toward the minimum improvement.
+    if (!acceptedA) {
+      const gap = Math.max(0, a.spread - threshold.maximumSpread) -
+        Math.max(0, b.spread - threshold.maximumSpread);
+      if (gap) return gap;
+    }
+  }
+  if (a.count !== b.count) return b.count - a.count;
+  if (a.balanceExcess !== b.balanceExcess) return a.balanceExcess - b.balanceExcess;
+  const weightDifference = 8n * BigInt(a.spread - b.spread) +
+    BigInt(feeGapLimit) * (BigInt(a.floorDistance) - BigInt(b.floorDistance));
+  if (weightDifference !== 0n) return weightDifference < 0n ? -1 : 1;
+  if (a.spread !== b.spread) return a.spread - b.spread;
+  if (a.floorDistance !== b.floorDistance) return a.floorDistance - b.floorDistance;
+  if (a.crossingHistory.length !== b.crossingHistory.length) {
+    return a.crossingHistory.length - b.crossingHistory.length;
+  }
+  for (const [i, days] of a.crossingHistory.entries()) {
+    const difference = days - required(b.crossingHistory[i]);
+    if (difference) return difference;
+  }
+  return 0;
+}
 function boardKey(board: Board): string {
   return JSON.stringify(
     board.map((rows) => rows.map((t) => t.cleaningTargetId)),
@@ -671,16 +719,7 @@ function boardKey(board: Board): string {
 function clone(board: Board): Board {
   return board.map((rows) => [...rows]);
 }
-/** 有界 heuristic: deterministic 4-start greedy + 3 improvement passes. 전역 최적성 보증은 하지 않는다. */
-export async function optimizeAssignmentPreview(
-  input: unknown,
-  previewSeed: string,
-  strategy: PreviewStrategy = "proximity",
-): Promise<AssignmentPreviewResult> {
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(previewSeed)) {
-    throw new AssignmentPreviewError("INVALID_PREVIEW_SEED");
-  }
-  const snapshot = parseSnapshot(input);
+function fixedWork(snapshot: PreviewSnapshot) {
   // Planning availability belongs to the requested day, not to the immutable
   // service date of an overdue target. Both planning boards accept unfinished backlog.
   const today = new Date(Date.parse(snapshot.planningAt) + 9 * 60 * 60 * 1000)
@@ -710,7 +749,6 @@ export async function optimizeAssignmentPreview(
     !(t.serviceDate > snapshot.serviceDate &&
       t.activeAttempt?.status === "scheduled")
   );
-  const blocked: AssignmentPreviewResult["blockedTargets"] = [];
   const fixedByMaid = maids.map((m) =>
     fixed.filter((t) =>
       (t.currentAssignment?.maidProfileId ?? t.activeAttempt?.maidProfileId) ===
@@ -776,6 +814,34 @@ export async function optimizeAssignmentPreview(
       seen.add(slot);
     }
   }
+  return { maids, fixed, fixedByMaid, unavailable, fixedExclusions, candidateDateAllowed };
+}
+
+/** Only these maids' actual completion history can affect a preview. */
+export function eligibleZoneHistoryMaidIds(input: unknown): string[] {
+  const { maids, unavailable } = fixedWork(parseSnapshot(input));
+  return maids.filter((_, i) => !unavailable.has(i)).map((maid) => maid.maidProfileId);
+}
+
+/** 有界 heuristic: deterministic 4-start greedy + 3 improvement passes. 전역 최적성 보증은 하지 않는다. */
+export async function optimizeAssignmentPreview(
+  input: unknown,
+  previewSeed: string,
+  strategy: PreviewStrategy = "proximity",
+  recentMultiZoneDays?: ReadonlyMap<string, number>,
+): Promise<AssignmentPreviewResult> {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(previewSeed)) {
+    throw new AssignmentPreviewError("INVALID_PREVIEW_SEED");
+  }
+  const snapshot = parseSnapshot(input);
+  const { maids, fixed, fixedByMaid, unavailable, fixedExclusions, candidateDateAllowed } =
+    fixedWork(snapshot);
+  const daysByMaid = maids.map((m, i) =>
+    strategy === "balanced_zone_fee" && !unavailable.has(i)
+      ? integer(recentMultiZoneDays?.get(m.maidProfileId), 0, 7)
+      : 0
+  );
+  const blocked: AssignmentPreviewResult["blockedTargets"] = [];
   const eligibleTargets = snapshot.targets.filter((t) => {
     if (t.currentAssignment || t.activeAttempt) return false;
     const reason = t.blockedReason ??
@@ -899,10 +965,13 @@ export async function optimizeAssignmentPreview(
       };
     }, { zones: 0, floorDistance: 0, distance: 0 })
   );
+  // A threshold exists only after completing the no-new-crossing search.
+  let threshold: CrossingThreshold | null = null;
   function evaluate(board: Board): Score | null {
     if (++evaluations > PREVIEW_LIMITS.evaluations) limited();
     const rooms = new Set(fixedRooms);
     const fees: number[] = [];
+    const crossingHistory: number[] = [];
     let minRooms = Infinity, maxRooms = 0;
     let count = 0, zones = 0, floorDistance = 0, distance = 0;
     for (let i = 0; i < maids.length; i++) {
@@ -920,12 +989,24 @@ export async function optimizeAssignmentPreview(
       zones += required(fixedRoute[i]).zones;
       floorDistance += required(fixedRoute[i]).floorDistance;
       distance += required(fixedRoute[i]).distance;
+      let crossed = false;
       for (const t of newRows) {
         if (rooms.has(t.roomId)) return null;
         rooms.add(t.roomId);
         fee += t.feeSnapshot;
         if (prev) {
           const delta = routeDelta(prev, t);
+          if (strategy === "balanced_zone_fee" && delta.zones) {
+            const adjacent = (prev.elevatorZone === "B" && ["A", "C"].includes(t.elevatorZone)) ||
+              (t.elevatorZone === "B" && ["A", "C"].includes(prev.elevatorZone));
+            if (
+              !threshold || !adjacent || crossed || required(fixedRoute[i]).zones > 0 ||
+              Number(prev.roomNumber) < 100 || Number(t.roomNumber) < 100 ||
+              delta.floorDistance > 1
+            ) return null;
+            crossed = true;
+            crossingHistory.push(required(daysByMaid[i]));
+          }
           zones += delta.zones;
           floorDistance += delta.floorDistance;
           distance += delta.distance;
@@ -940,11 +1021,13 @@ export async function optimizeAssignmentPreview(
       }
       count += newRows.length;
     }
+    if (strategy === "balanced_zone_fee" && !Number.isSafeInteger(floorDistance)) invalid();
     const total = fees.reduce((sum, x) => sum + BigInt(x), 0n),
       n = BigInt(fees.length);
     const spread = fees.length ? Math.max(...fees) - Math.min(...fees) : 0;
     return {
       count,
+      crossingHistory: crossingHistory.sort((a, b) => b - a),
       countSpread: fees.length ? maxRooms - minRooms : 0,
       balanceExcess: Math.max(0, spread - feeGapLimit),
       spread,
@@ -959,9 +1042,28 @@ export async function optimizeAssignmentPreview(
   }
   const empty = (): Board => maids.map(() => []);
   let best = empty(), bestScore = required(evaluate(best));
+  function compareScores(a: Score, b: Score): number {
+    return strategy === "balanced_zone_fee"
+      ? compareZoneFee(a, b, feeGapLimit, threshold)
+      : compare(a, b, strategy);
+  }
+  function earlierBoard(a: Board, b: Board): boolean {
+    if (strategy !== "balanced_zone_fee") return boardKey(a) < boardKey(b);
+    // Equal fees and travel: stable elevator, room and target order. This
+    // also keeps a lone maid's 601(A)/611(B) example independent of UUIDs.
+    for (const [i, route] of a.entries()) {
+      const other = required(b[i]);
+      for (let j = 0; j < Math.min(route.length, other.length); j++) {
+        const order = compareLocation(required(route[j]), required(other[j]));
+        if (order) return order < 0;
+      }
+      if (route.length !== other.length) return route.length > other.length;
+    }
+    return false;
+  }
   function remember(board: Board, score: Score) {
-    const c = compare(score, bestScore, strategy);
-    if (c < 0 || (c === 0 && boardKey(board) < boardKey(best))) {
+    const c = compareScores(score, bestScore);
+    if (c < 0 || (c === 0 && earlierBoard(board, best))) {
       best = board;
       bestScore = score;
     }
@@ -1006,23 +1108,26 @@ export async function optimizeAssignmentPreview(
       a.cleaningTargetId.localeCompare(b.cleaningTargetId)
     ),
   ];
-  for (const order of orders) {
-    let board = empty();
-    for (const t of order) {
-      let next = board, score = required(evaluate(board));
-      for (let i = 0; i < maids.length; i++) {
-        const proposal = clone(board);
-        required(proposal[i]).push(t);
-        const s = evaluate(proposal);
-        if (s && compare(s, score, strategy) < 0) {
-          next = proposal;
-          score = s;
+  function seedGreedy() {
+    for (const order of orders) {
+      let board = empty();
+      for (const t of order) {
+        let next = board, score = required(evaluate(board));
+        for (let i = 0; i < maids.length; i++) {
+          const proposal = clone(board);
+          required(proposal[i]).push(t);
+          const s = evaluate(proposal);
+          if (s && compareScores(s, score) < 0) {
+            next = proposal;
+            score = s;
+          }
         }
+        board = next;
       }
-      board = next;
+      remember(board, required(evaluate(board)));
     }
-    remember(board, required(evaluate(board)));
   }
+  seedGreedy();
   // Also start with contiguous elevator/floor ranges. Balancing every partial greedy
   // board can interleave neighboring rooms; shifting complete boundaries
   // gives the improvement search a balanced, spatially coherent starting point.
@@ -1126,52 +1231,79 @@ export async function optimizeAssignmentPreview(
     };
     allocate(0, Math.min(maidOrder.length, candidates.length));
   }
-  for (let pass = 0; pass < PREVIEW_LIMITS.passes; pass++) {
-    const before = boardKey(best),
-      base = best,
-      used = new Set(base.flat().map((t) => t.cleaningTargetId));
-    const tryBoard = (b: Board) => {
-      const score = evaluate(b);
-      if (score) remember(b, score);
-    };
-    for (const t of candidates.filter((t) => !used.has(t.cleaningTargetId))) {
-      for (let i = 0; i < maids.length; i++) {
-        const b = clone(base);
-        required(b[i]).push(t);
-        tryBoard(b);
-      }
-    }
-    for (let i = 0; i < maids.length; i++) {
-      for (let j = 0; j < required(base[i]).length; j++) {
-        for (let k = 0; k < maids.length; k++) {
-          const b = clone(base), t = required(required(b[i]).splice(j, 1)[0]);
-          required(b[k]).push(t);
-          tryBoard(b);
-        }
-        if (j + 1 < required(base[i]).length) {
-          const b = clone(base);
-          const rows = required(b[i]);
-          [rows[j], rows[j + 1]] = [required(rows[j + 1]), required(rows[j])];
-          tryBoard(b);
-        }
-        for (let k = i + 1; k < maids.length; k++) {
-          for (let l = 0; l < required(base[k]).length; l++) {
+  function improve() {
+    for (let pass = 0; pass < PREVIEW_LIMITS.passes; pass++) {
+      const before = boardKey(best),
+        base = best,
+        used = new Set(base.flat().map((t) => t.cleaningTargetId));
+      const tryBoard = (b: Board) => {
+        const score = evaluate(b);
+        if (score) remember(b, score);
+      };
+      if (threshold) {
+        for (let i = 0; i < maids.length; i++) {
+          for (let j = i + 1; j < maids.length; j++) {
             const b = clone(base);
-            const left = required(b[i]), right = required(b[k]);
-            [left[j], right[l]] = [required(right[l]), required(left[j])];
+            [b[i], b[j]] = [required(b[j]), required(b[i])];
             tryBoard(b);
           }
         }
-        for (
-          const t of candidates.filter((t) => !used.has(t.cleaningTargetId))
-        ) {
+      }
+      for (const t of candidates.filter((t) => !used.has(t.cleaningTargetId))) {
+        for (let i = 0; i < maids.length; i++) {
           const b = clone(base);
-          required(b[i])[j] = t;
+          required(b[i]).push(t);
           tryBoard(b);
         }
       }
+      for (let i = 0; i < maids.length; i++) {
+        for (let j = 0; j < required(base[i]).length; j++) {
+          for (let k = 0; k < maids.length; k++) {
+            const b = clone(base), t = required(required(b[i]).splice(j, 1)[0]);
+            required(b[k]).push(t);
+            tryBoard(b);
+          }
+          if (j + 1 < required(base[i]).length) {
+            const b = clone(base);
+            const rows = required(b[i]);
+            [rows[j], rows[j + 1]] = [required(rows[j + 1]), required(rows[j])];
+            tryBoard(b);
+          }
+          for (let k = i + 1; k < maids.length; k++) {
+            for (let l = 0; l < required(base[k]).length; l++) {
+              const b = clone(base);
+              const left = required(b[i]), right = required(b[k]);
+              [left[j], right[l]] = [required(right[l]), required(left[j])];
+              tryBoard(b);
+            }
+          }
+          for (
+            const t of candidates.filter((t) => !used.has(t.cleaningTargetId))
+          ) {
+            const b = clone(base);
+            required(b[i])[j] = t;
+            tryBoard(b);
+          }
+        }
+      }
+      if (boardKey(best) === before) break;
     }
-    if (boardKey(best) === before) break;
+  }
+  improve();
+  if (strategy === "balanced_zone_fee" && bestScore.spread > feeGapLimit) {
+    const baseline = best, baselineScore = bestScore;
+    threshold = {
+      minimumCount: baselineScore.count,
+      maximumSpread: baselineScore.spread - Math.max(1, Math.ceil(feeGapLimit / 4)),
+    };
+    // Search from both the fixed-zone winner and independent starts. Both
+    // phases share the same evaluation counter and the same validity checks.
+    seedGreedy();
+    improve();
+    if (!meetsCrossingThreshold(bestScore, threshold)) {
+      best = baseline;
+      bestScore = baselineScore;
+    }
   }
   // previewSeed는 응답 상관관계 호환 필드일 뿐 결정 입력이 아니다.
   function targetMetadata(t: PreviewTarget): PreviewTargetMetadata {
@@ -1253,6 +1385,11 @@ export async function optimizeAssignmentPreview(
     // Display-only additions do not change the established planning fingerprint.
     inputFingerprint: await sha(canonical({
       ...(strategy === "proximity" ? {} : { strategy }),
+      ...(strategy === "balanced_zone_fee" ? {
+        recentMultiZoneDays: maids.flatMap((m, i) =>
+          unavailable.has(i) ? [] : [[m.maidProfileId, daysByMaid[i]]]
+        ),
+      } : {}),
       ...snapshot,
       targets: snapshot.targets.map(({ readMetadata: _metadata, ...target }) =>
         target
