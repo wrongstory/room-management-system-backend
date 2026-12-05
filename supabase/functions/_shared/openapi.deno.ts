@@ -417,12 +417,12 @@ Deno.test("photo OpenAPI collection operations retain raw body boundary, CAS and
     "limited cannot read original ID",
   );
   assert(
-    Object.keys(document.paths).length === 167 &&
+    Object.keys(document.paths).length === 170 &&
       Object.values(document.paths).flatMap((item) =>
           Object.keys(item).filter((method) =>
             ["get", "post", "put", "patch", "delete"].includes(method)
           )
-        ).length === 182,
+        ).length === 185,
     "combined source contract 166/180 (not hosted deployment)",
   );
 });
@@ -1613,7 +1613,7 @@ Deno.test("cleaning template OpenAPI exposes strict checkout-only admin publicat
           ["cleaning-proof", "bomb-proof", "issue-proof"][index]
       ) &&
       schemas.PublishCleaningTemplateRequest.properties.slots.oneOf.length ===
-        3 &&
+        4 &&
       schemas.CheckoutCleaningTemplateV8Slot.allOf[1].required.includes(
         "maxPhotos",
       ) && schemas.CleaningTemplateSlot.properties.maxPhotos.maximum === 20,
@@ -1647,7 +1647,7 @@ Deno.test("cleaning template OpenAPI exposes strict checkout-only admin publicat
   );
   assert(
     schemas.CleaningTemplateCatalog.properties.roomTypes.minItems === 4 &&
-      schemas.CleaningTemplateCatalog.properties.roomTypes.maxItems === 4,
+      !("maxItems" in schemas.CleaningTemplateCatalog.properties.roomTypes),
     "all room types returned",
   );
   assert(
@@ -1926,7 +1926,8 @@ Deno.test("room PIN OpenAPI keeps exact sensitive request and response contracts
   );
   assert(
     bootstrap.properties.initializedRoomIds.maxItems === 25 &&
-      bootstrap.properties.remainingCount.maximum === 121 &&
+      bootstrap.properties.remainingCount.minimum === 0 &&
+      !Object.hasOwn(bootstrap.properties.remainingCount, "maximum") &&
       bootstrap.properties.generatedPins.items.$ref ===
         "#/components/schemas/RoomPinReveal" &&
       !Object.hasOwn(bootstrap.properties, "credential") &&
@@ -2109,9 +2110,12 @@ Deno.test("room PIN Sheet operator OpenAPI exposes only bounded status and fence
     "reviewed safe status fields only",
   );
   assert(
-    doc.components.schemas.RoomPinSheetFullResyncAccepted.properties.roomCount
-      .const === 121,
-    "exact room count",
+    JSON.stringify(
+      doc.components.schemas.RoomPinSheetFullResyncAccepted.properties
+        .roomCount,
+    ) ===
+      JSON.stringify({ type: "integer", minimum: 1 }),
+    "a positive snapshot count without a fixed catalog size",
   );
   const auditTypes = doc.components.schemas.DeveloperAuditEventType.enum;
   assert(

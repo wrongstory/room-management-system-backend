@@ -173,13 +173,14 @@ select is(public.authorize_room_pin_sheet_full_resync_write(
   (select run_id from full_ids),pg_temp.fid(401),(select fence from full_ids)
 )->>'status','authorized','full-board write receives a final snapshot/fence permit');
 
--- A newer PIN committed after the full-board permit must remain incremental work.
+-- A newer version committed after the permit remains incremental work, even
+-- when its transaction assigned the outbox timestamp before the permit.
 select pg_temp.install_pin(pg_temp.room_id(1),pg_temp.fid(1),3);
 insert into private.room_pin_sheet_sync_outbox(
   id,room_id,pin_version,sync_status,reason_code,status,created_at
 ) values(
   pg_temp.fid(302),pg_temp.room_id(1),3,'verified','PIN_CHANGE_CONFIRMED','pending',
-  clock_timestamp()+interval '1 millisecond'
+  clock_timestamp()-interval '1 minute'
 );
 select is(public.settle_room_pin_sheet_full_resync(
   (select run_id from full_ids),pg_temp.fid(401),(select fence from full_ids),'succeeded',null

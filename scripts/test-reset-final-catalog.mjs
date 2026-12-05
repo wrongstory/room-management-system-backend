@@ -20,6 +20,8 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const root = fileURLToPath(new URL('..', import.meta.url));
 export const DEFERRED_RESET_RELATION = 'private.room_fixed_memo_revisions';
 export const DEFERRED_TEST_PUSH = 'private.web_push_test_requests';
+export const DEFERRED_ROOM_IMPORT_KEY = 'private.room_import_signing_key';
+const deferredRelations = [DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY];
 const phases = new Set(['INPUT', 'CATALOG_STRUCTURE', 'DEFERRED_STRUCTURE', 'FULL_CATALOG_BLOCK',
   'REVIEWED_PLAN', 'PHOTO_HOLD', 'NEGATIVE_FIXTURES', 'ENVIRONMENT', 'CHECKPOINT', 'CATALOG_READ', 'SOURCE_RECHECK']);
 class FinalCatalogError extends Error {
@@ -86,6 +88,20 @@ function assertTestPushStructure(catalog) {
   assert.equal(catalog.triggers.filter(trigger => trigger.relation === DEFERRED_TEST_PUSH).length, 0);
 }
 
+// Inspect relation metadata only. No signing value enters the row classification or read plan.
+function assertRoomImportKeyStructure(catalog) {
+  const table = catalog.relations.find(row => row.name === DEFERRED_ROOM_IMPORT_KEY);
+  assert.deepEqual(table, { name: DEFERRED_ROOM_IMPORT_KEY, kind: 'r', rls: true, forceRls: true,
+    columns: [
+      { name: 'singleton', position: 1, type: 'pg_catalog.bool', nullable: false },
+      { name: 'key_bytes', position: 2, type: 'pg_catalog.bytea', nullable: false },
+    ],
+    keys: [{ name: 'room_import_signing_key_pkey', columns: ['singleton'], primary: true, valid: true,
+      immediate: true, partial: false, expressions: false }] });
+  assert(!catalog.foreignKeys.some(fk => fk.source === DEFERRED_ROOM_IMPORT_KEY || fk.target === DEFERRED_ROOM_IMPORT_KEY));
+  assert(!catalog.triggers.some(trigger => trigger.relation === DEFERRED_ROOM_IMPORT_KEY));
+}
+
 function syntheticFixture(catalog, binding) {
   const relations = [...catalog.relations, ...catalog.boundaryRelations].map(table => table.name);
   const token = name => sha(`final-catalog-synthetic-row:${name}`);
@@ -112,7 +128,7 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
     const { catalog: fullCatalog, catalogFingerprint } = validateResetCatalog(input);
     const fullRelations = [...fullCatalog.relations, ...fullCatalog.boundaryRelations].map(table => table.name);
     const reviewedNames = [...Object.values(resetRelationGroups).flat(), 'auth.users'].sort();
-    const deferredNames = new Set([DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH].filter(name => fullRelations.includes(name)));
+    const deferredNames = new Set(deferredRelations.filter(name => fullRelations.includes(name)));
     const deferred = deferredNames.size > 0;
     assert.deepEqual([...fullRelations].sort(), [...reviewedNames, ...deferredNames].sort());
     const fullBinding = { projectRef: 'a'.repeat(20), sourceCommit, catalogFingerprint,
@@ -121,6 +137,7 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
       phase = 'DEFERRED_STRUCTURE';
       if (deferredNames.has(DEFERRED_RESET_RELATION)) assertDeferredStructure(fullCatalog);
       if (deferredNames.has(DEFERRED_TEST_PUSH)) assertTestPushStructure(fullCatalog);
+      if (deferredNames.has(DEFERRED_ROOM_IMPORT_KEY)) assertRoomImportKeyStructure(fullCatalog);
       phase = 'FULL_CATALOG_BLOCK';
       assert.throws(() => createResetReadPlan(fullCatalog, fullBinding), /^Error: RESET_READ_PLAN_REJECTED$/u);
       const blocked = inspectResetProtectionPlan(syntheticFixture(fullCatalog, fullBinding));
@@ -131,7 +148,7 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
     }
 
     // The full source catalog remains bound above and MUST remain blocked for
-    // #551 and #622. This separately bound projection exercises only previously reviewed
+    // #551, #622 and #632. This separately bound projection exercises only previously reviewed
     // relations, never pretends that the deferred ledger was compiled or cleared.
     phase = 'REVIEWED_PLAN';
     const { catalog, catalogFingerprint: reviewedCatalogFingerprint } = validateResetCatalog({ ...fullCatalog,
@@ -196,7 +213,8 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
       relationCount: fullRelations.length, foreignKeyCount: fullCatalog.foreignKeys.length,
       reviewedCatalogFingerprint, reviewedRelationCount: relations.length, reviewedForeignKeyCount: catalog.foreignKeys.length,
       deferredRelationCount: deferredNames.size, compiledScope: 'REVIEWED_RESET_RELATIONS_ONLY',
-      fullCatalogReadPlan: deferredNames.has(DEFERRED_TEST_PUSH) ? 'BLOCKED_UNCLASSIFIED_TEST_PUSH'
+      fullCatalogReadPlan: deferredNames.has(DEFERRED_ROOM_IMPORT_KEY) ? 'BLOCKED_UNCLASSIFIED_ROOM_IMPORT_KEY'
+        : deferredNames.has(DEFERRED_TEST_PUSH) ? 'BLOCKED_UNCLASSIFIED_TEST_PUSH'
         : deferred ? 'BLOCKED_UNCLASSIFIED_551' : 'COMPILED_NOT_EXECUTED',
       fullCatalogProtectionPlan: deferred ? 'BLOCKED_RELATION_COVERAGE' : 'SYNTHETIC_ONLY',
       triggerSemantics: 'NOT_PROVEN_BY_CATALOG',
@@ -227,9 +245,9 @@ export function runFinalResetCatalog({ env = process.env, args = process.argv.sl
     phase = 'CATALOG_READ';
     const result = inspectFinalResetCatalog(readCatalog({ env, args: [] }), head);
     phase = 'CATALOG_STRUCTURE';
-    // This final source includes #551 and #622. The pure historical reviewed-only fixture
+    // This final source includes every listed deferred relation. The historical reviewed-only fixture
     // remains testable, but cannot stand in for the installed current source.
-    assert.equal(result.deferredRelationCount, 2);
+    assert.equal(result.deferredRelationCount, deferredRelations.length);
     phase = 'SOURCE_RECHECK';
     assert(git('rev-parse', 'HEAD').trim() === head && git('diff', '--name-only', 'HEAD').trim() === '');
     return { ...result, liveCatalogObserved: true, inputFingerprint: gate.inputFingerprint,

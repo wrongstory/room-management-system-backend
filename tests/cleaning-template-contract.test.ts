@@ -39,6 +39,15 @@ describe('cleaning template wire schema', () => {
     expect(read(templateProjection())).toBe(true);
   });
 
+  it("requires authored cleaning instructions for an imported type and preserves the historical contracts", () => {
+    const roomTypeCode = 'Suite_A';
+    const slots = flatTemplateRequest.slots.map((slot) => slot.slotKey === 'cleaning-proof'
+      ? { ...slot, description: '테라스 창틀을 확인해 주세요.' } : slot);
+    expect(validate({ ...flatTemplateRequest, roomTypeCode, slots: [...slots].reverse() }), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate({ ...flatTemplateRequest, roomTypeCode })).toBe(false);
+    expect(validate({ ...historicalTemplateRequest(), roomTypeCode })).toBe(false);
+    expect(validate({ ...flatTemplateRequest, roomTypeCode: 'standard', slots })).toBe(false);
+  });
   it.each(invalidFlatTemplateRequests())('rejects %s', (_name, request) => {
     expect(validate(JSON.parse(JSON.stringify(request)))).toBe(false);
   });

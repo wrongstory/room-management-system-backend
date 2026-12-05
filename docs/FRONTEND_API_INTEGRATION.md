@@ -458,6 +458,8 @@ Reveal 응답은 `Cache-Control: no-store`이며 `credential`은 화면 메모�
 
 active developer/admin만 `GET /v1/room-pin-sheet-sync/status`를 호출한다. UI는 `pending`, `failed`, `operatorBlocked`, `oldestPendingAt`, `lastSuccessAt`, `lastErrorCode`와 `version`만 표시하고 healthy를 별도로 추측하지 않는다. 전체 복구는 strict `{expectedVersion}` body와 새 `Idempotency-Key`로 `POST /v1/room-pin-sheet-sync/full-resync`를 호출한다. 409 stale/pending/busy이면 status를 다시 읽고 운영자가 판단하며 자동 반복하지 않는다. 응답과 클라이언트 상태에 PIN, spreadsheet/tab identity, credential/provider 원문을 저장하지 않는다. 두 path는 production OpenAPI에 존재하지만 hosted mapping/ACL/secret/Cron/smoke가 끝날 때까지 실제 Google 동기화 기능을 켜지 않는다.
 
+#642 개발 계약에서 접수 응답의 `roomCount`는 요청 시점의 실제 전체 객실 수다. 화면에는 응답값을 표시하고, 요청에 객실 수를 보내거나 121개 일치 여부로 성공을 판정하지 않는다. 빈 객실 목록은 기존 시트 보호를 위해 접수가 거부된다. 운영 반영 여부는 해당 릴리스에서 확인한다.
+
 백엔드 저장소에서:
 
 ```bash

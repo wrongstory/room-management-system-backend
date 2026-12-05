@@ -1,5 +1,9 @@
 begin;
 select no_plan();
+-- Additional rooms are only part of the current full test, outside the historical fixture.
+insert into public.rooms(room_number, room_type_id)
+select n, rt.id from public.room_types rt cross join (values ('0'),('0001'),('001')) as x(n)
+where rt.code='standard';
 -- BEGIN NAMED PHOTO SHARED FIXTURE
 -- Synthetic rollback-only fixture. No Google calls, real media or credentials.
 create function pg_temp.pid(n integer) returns uuid language sql immutable as $$
@@ -109,6 +113,10 @@ select is(private.photo_storage_file_name('2030-01-02','bomb-proof','350',99,'im
   '2030-01-02_폭탄방_350_99.webp','bomb-proof classification and WebP extension');
 select is(private.photo_storage_file_name('2030-01-02','issue-proof','350',100,'image/jpeg'),
   '2030-01-02_특이사항_350_100.jpg','100 is not truncated or reused as 10');
+select is(private.photo_storage_file_name('2030-01-02','issue-proof','0',1,'image/jpeg'),
+  '2030-01-02_특이사항_0_01.jpg','one-character room boundary is accepted verbatim');
+select throws_ok($$select private.photo_storage_file_name('2030-01-02','cleaning-proof','12345',1,'image/jpeg')$$,
+  '23514','PHOTO_STORAGE_NAME_INVALID','five digits cannot be silently truncated to a valid room');
 select is(private.photo_storage_file_name('2030-01-02','cleaning-proof','350',9223372036854775807,'image/jpeg'),
   '2030-01-02_일반방_350_9223372036854775807.jpg','bigint number is not a JS numeric identity');
 select throws_ok($$select private.photo_storage_file_name('2030-01-02','extra-proof','350',1,'image/jpeg')$$,
@@ -134,6 +142,19 @@ select is((select count(*) from private.photo_storage_names),0::bigint,'no autom
 select ok(context ? 'fileName' and context->'fileName'='null'::jsonb,
   'context has a nullable filename before identity reservation') from flow;
 update flow set named=pg_temp.reserve(n) where n between 1 and 3;
+select is((select named->>'roomNumber' from flow where n=1),'0001',
+  'the reserved provider identity returns the exact four-digit room key');
+select is((select named->>'roomNumber' from flow where n=2),'001',
+  'a distinct three-digit room with leading zeros remains distinct');
+select matches((select named->>'fileName' from flow where n=1),
+  '^[0-9]{4}-[0-9]{2}-[0-9]{2}_일반방_0001_[0-9]{2,}[.]jpg$',
+  'the actual ordinary provider identity uses the complete four-digit number in its filename');
+select matches((select named->>'fileName' from flow where n=2),
+  '^[0-9]{4}-[0-9]{2}-[0-9]{2}_폭탄방_001_[0-9]{2,}[.]webp$',
+  'leading zeros also survive in the named WebP identity');
+select is((select folder.scope_room_number from flow f join private.photo_drive_folder_identities folder
+  on folder.provider_folder_id=f.named->>'providerFolderId' and folder.upload_date=(f.named->>'uploadDate')::date
+  where f.n=1),'0001','the object is bound to the four-digit room folder for its own upload date');
 select is((select count(*) from private.photo_storage_names),3::bigint,'one immutable binding per new canonical identity');
 select is(named->>'fileName',private.photo_storage_file_name((named->>'uploadDate')::date,named->>'slotKey',
   named->>'roomNumber',(select naming_number from private.photo_storage_names where operation_id=(named->>'operationId')::uuid),named->>'mimeType'),

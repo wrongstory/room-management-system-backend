@@ -1,4 +1,5 @@
 import { setRoomTypeCleaningFee } from "../_shared/room-api.ts";
+import { handleRoomCatalogImport } from "../_shared/room-catalog-import-api.ts";
 import { roomFixedMemo } from "../_shared/room-api.ts";
 import {
   installAtomicHttpAdmission,
@@ -423,6 +424,11 @@ async function handleApiRequestCore(
     path = routePath(request.url);
     if (roomPinOperation(request.method, path)) id = crypto.randomUUID();
     corsHeaders = cors(request);
+    const importPrefix = "/v1/developer/room-catalog/import/";
+    const catalogImport = path.startsWith(importPrefix)
+      ? path.slice(importPrefix.length)
+      : "";
+    if (catalogImport) corsHeaders["cache-control"] = "no-store";
     const recoveryRoute = request.method === "GET"
       ? /^\/v1\/rooms\/([^/]+)\/pin-recovery$/.exec(path)
       : request.method === "POST"
@@ -1272,6 +1278,19 @@ async function handleApiRequestCore(
       return jsonResponse(
         { catalog: await developerRoomCatalog(clients, actor) },
         200,
+        corsHeaders,
+      );
+    }
+    if (
+      (request.method === "GET" && catalogImport === "template") ||
+      (request.method === "POST" &&
+        (catalogImport === "preview" || catalogImport === "apply"))
+    ) {
+      return await handleRoomCatalogImport(
+        catalogImport,
+        request,
+        clients,
+        actor,
         corsHeaders,
       );
     }

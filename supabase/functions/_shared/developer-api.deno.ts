@@ -162,7 +162,7 @@ Deno.test("developer runtime separates the bundled release from schema and engin
     const schema = openApiDocument.components.schemas.DeveloperRuntimeStatus
       .properties.source;
     assert(
-      backendReleaseVersion === "1.0.13",
+      backendReleaseVersion === "1.0.14",
       "current source release identity",
     );
     assert(source.releaseVersion === backendReleaseVersion, "bundled release");
@@ -199,7 +199,7 @@ Deno.test("developer runtime separates the bundled release from schema and engin
 
 Deno.test("developer source migration head uses a stable migration name", () => {
   assert(
-    expectedMigrationName === "inspection_reclean_without_published_template",
+    expectedMigrationName === "dynamic_room_pin_sheet_resync",
     "expected migration must not depend on a remote execution timestamp",
   );
   const get = Deno.env.get;
@@ -787,7 +787,7 @@ Deno.test("developer capacity and room creation preserve CAS and idempotency inp
       method: "POST",
       headers: { "idempotency-key": "room-create-001" },
       body: JSON.stringify({
-        roomNumber: "516",
+        roomNumber: "0001",
         roomTypeId,
         expectedRoomTypeVersion: 3,
         reasonCode: "ROOM_CATALOG_ADD",
@@ -795,6 +795,30 @@ Deno.test("developer capacity and room creation preserve CAS and idempotency inp
     }),
     clients,
     actor,
+  );
+  let invalid: unknown;
+  try {
+    await createDeveloperRoom(
+      new Request("https://example.test", {
+        method: "POST",
+        headers: { "idempotency-key": "room-create-002" },
+        body: JSON.stringify({
+          roomNumber: "12345",
+          roomTypeId,
+          expectedRoomTypeVersion: 3,
+          reasonCode: "ROOM_CATALOG_ADD",
+        }),
+      }),
+      clients,
+      actor,
+    );
+  } catch (error) {
+    invalid = error;
+  }
+  assert(
+    invalid instanceof EdgeError && invalid.status === 400 &&
+      calls.length === 3,
+    "five digits rejected before storage",
   );
   assert(calls[0].parameters.p_expected_version === 3, "preview CAS");
   assert(
@@ -806,7 +830,7 @@ Deno.test("developer capacity and room creation preserve CAS and idempotency inp
     "capacity request hash",
   );
   assert(
-    calls[2].parameters.p_room_number === "516",
+    calls[2].parameters.p_room_number === "0001",
     "room number stays a string",
   );
   assert(

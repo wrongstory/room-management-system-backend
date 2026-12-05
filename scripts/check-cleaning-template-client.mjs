@@ -10,7 +10,12 @@ import { flatTemplateRequest, flatTemplateSlotPermutations, historicalTemplateRe
 const directory = resolve('.tmp/template-client');
 await mkdir(directory, { recursive: true });
 await writeFile(resolve(directory, 'openapi.json'), JSON.stringify(openApiDocument));
-const valid = [flatTemplateRequest, ...[false, true].map((legacy) => historicalTemplateRequest('standard', legacy))];
+const catalogRequest = {
+  ...flatTemplateRequest, roomTypeCode: 'Suite_A',
+  slots: flatTemplateRequest.slots.map((slot) => slot.slotKey === 'cleaning-proof'
+    ? { ...slot, description: '테라스 창틀 확인' } : slot),
+};
+const valid = [flatTemplateRequest, catalogRequest, ...[false, true].map((legacy) => historicalTemplateRequest('standard', legacy))];
 // TS expresses length and canonical role fields, but not contains cardinality or
 // numeric bounds. Validate every shared wire case with Ajv, including type-valid
 // duplicate/missing roles, rather than treating successful codegen as parity.
@@ -21,6 +26,9 @@ const validate = ajv.compile({
   $ref: '#/components/schemas/PublishCleaningTemplateRequest', components: document.components
 });
 const permutations = flatTemplateSlotPermutations();
+if (!validate(catalogRequest) || validate({ ...catalogRequest, slots: flatTemplateRequest.slots })) {
+  throw new Error('Catalog checkout publication must carry authored instructions');
+}
 for (const { name, body } of permutations) {
   if (!validate(JSON.parse(JSON.stringify(body)))) throw new Error(`Valid permutation rejected: ${name}`);
 }

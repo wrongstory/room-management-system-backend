@@ -1,7 +1,7 @@
 import { PhotoError, type PhotoMime } from './photo-binary.js';
 
 const maximumSequence = 9223372036854775807n;
-const namePattern = /^(\d{4})-(\d{2})-(\d{2})_(일반방|폭탄방|특이사항)_(\d{3})_(\d{2,19})\.(jpg|webp)$/;
+const namePattern = /^(\d{4})-(\d{2})-(\d{2})_(일반방|폭탄방|특이사항)_(\d{1,4})_(\d{2,19})\.(jpg|webp)$/;
 const failed = (): never => { throw new PhotoError(500, 'PHOTO_UPLOAD_FAILED'); };
 
 /** Validates an immutable, server-reserved name; never accepts a client filename or creates a new number. */

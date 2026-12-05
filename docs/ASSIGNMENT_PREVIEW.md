@@ -1,5 +1,13 @@
 # 배정 Preview API — #29/#231/#320 계약
 
+## 새 객실 유형의 퇴실 청소 배정 (#632 개발 후보)
+
+업무 관리자는 `GET /v1/cleaning-templates?cleaningKind=checkout`에서 엑셀로 등록한 활성 유형도 확인할 수 있다. 첫 게시 전에는 `configured=false`, `expectedVersion=0`이다. `POST /v1/cleaning-templates`에서 그 유형의 퇴실 청소 지침을 일반 청소 사진 모음(`cleaning-proof`)의 `description`에 1~200자로 작성한다. 폭탄방·특이사항 모음의 설명은 선택이다. 기존 네 유형의 게시 방식과 과거 작업의 사진 기준은 유지된다.
+
+신규 유형은 게시 전 수동 배정 시 HTTP 409 `CLEANING_TEMPLATE_NOT_CONFIGURED`를 반환한다. 자동 배정 미리보기에도 같은 차단 사유가 표시된다. 게시 후 새 퇴실 청소는 해당 버전을 고정해 수동·자동 배정에 사용할 수 있다. 재실 청소와 추가 청소를 새로 만드는 데에는 각각 해당 종류의 기준이 별도로 필요하다. 관리자의 검수 반려는 재청소 지침 게시 여부와 관계없이 가능하다. 선택 재청소 지침의 조회·게시 API는 기존 네 유형을 지원한다.
+
+메이드 업무 목록은 `GET /v1/assignments?serviceDate=YYYY-MM-DD`, 배정 상세는 `GET /v1/assignments/{cleaningTargetId}/history`에서 본인에게 통보된 배정의 `checkoutInstructions`를 읽는다. 배열에는 작성된 사진 역할의 `slotKey`와 `description`만 정규 순서로 들어간다. 배정의 지침은 객실 유형 기준을 다시 게시해도 당시 문구를 유지한다. 지침이 없는 과거 배정에서는 이 필드를 생략한다. 객실별 배정 메모는 기존 `instructionMemo`, 재청소 지시는 `recleanInstructions`를 사용한다.
+
 ## 현재 source/dev 계약 — 2026-10-02
 
 #308의 업무 보존 계산기와 #320 진단 source 결합은 [PR #340](https://github.com/wrongstory/room-management-system-backend/pull/340)으로

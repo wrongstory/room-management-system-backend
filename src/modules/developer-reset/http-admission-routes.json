@@ -1539,5 +1539,35 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "RECLEAN_TEMPLATE_PUBLICATION_633"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/developer/room-catalog/import/preview",
+    "routeId": "previewDeveloperRoomCatalogImport",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": null,
+    "commandName": null,
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "READ_ONLY",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "ROOM_CATALOG_IMPORT_632"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/developer/room-catalog/import/apply",
+    "routeId": "applyDeveloperRoomCatalogImport",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "apply_developer_room_catalog_import",
+    "commandName": "developer.room_catalog.import",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "ROOM_CATALOG_IMPORT_632"
   }
 ]

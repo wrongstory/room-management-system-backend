@@ -243,7 +243,7 @@ Table public.room_types {
 
 Table public.rooms {
   id uuid [pk]
-  room_number text [not null, unique]
+  room_number text [not null, unique, note: 'New registrations accept 1–4 ASCII digits and preserve leading zeros.']
   room_type_id uuid [not null]
   elevator_zone text
   data_status text [not null]
@@ -259,10 +259,15 @@ Table public.rooms {
   updated_at timestamptz [not null]
 }
 
+Table private.room_import_signing_key {
+  singleton boolean [pk, note: 'Only TRUE is allowed']
+  key_bytes bytea [not null, note: '32 bytes generated inside the DB. No direct API grants.']
+}
+
 Table private.developer_catalog_previews {
   id uuid [pk]
   actor_profile_id uuid [not null]
-  preview_kind text [not null, note: 'room_type_capacity/room_deactivation']
+  preview_kind text [not null, note: 'room_type_capacity/room_deactivation/room_catalog_import (successful apply only)']
   entity_id uuid [not null]
   expected_version bigint [not null]
   request_payload jsonb [not null]
@@ -666,7 +671,7 @@ Table private.room_pin_sheet_full_resync_runs {
   aad_environment text [not null]
   aad_project_ref text [not null]
   target_identity_digest text [not null]
-  snapshot_room_count int [not null, note: 'exactly 121']
+  snapshot_room_count int [not null, note: 'Positive number of rooms in this run’s immutable catalog snapshot']
   status text [not null, note: 'pending/processing/succeeded/failed/operator_blocked/superseded']
   claim_id uuid
   claimed_at timestamptz
@@ -689,7 +694,7 @@ Table private.room_pin_sheet_full_resync_items {
   run_id uuid [not null]
   room_id uuid [not null]
   room_number_snapshot text [not null]
-  sheet_row int [not null, note: '2..122']
+  sheet_row int [not null, note: '2 through snapshot_room_count + 1; room number remains a string']
   pin_revision_id uuid
   pin_version bigint [not null]
   sync_status text [not null]
@@ -2179,7 +2184,7 @@ Table private.photo_drive_identities {
 Table private.photo_drive_folder_identities {
   id uuid [pk]
   upload_date date [not null]
-  scope_room_number text [not null, note: 'Empty=date scope, three digits=room scope']
+  scope_room_number text [not null, note: 'Empty=date scope, 1–4 ASCII digits=room scope']
   provider_folder_id text [not null, unique]
   parent_folder_id text [not null]
   parent_registry_id uuid [ref: > private.photo_drive_folder_identities.id]
@@ -2195,7 +2200,7 @@ Table private.photo_storage_names {
   operation_id uuid [not null, unique]
   naming_number bigint [not null, unique, note: 'Positive private global sequence; min two digits, gaps permitted, never truncate 100']
   upload_date date [not null]
-  room_number text [not null, note: 'Same frozen three-digit Drive identity room snapshot']
+  room_number text [not null, note: 'Frozen 1–4 digit Drive room identifier, preserving leading zeros']
   slot_key text [not null, note: 'cleaning-proof/bomb-proof/issue-proof only']
   mime_type text [not null, note: 'Stored JPEG/WebP only']
   file_name text [not null, unique]

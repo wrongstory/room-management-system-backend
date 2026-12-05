@@ -1,8 +1,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { type CleaningTemplateService, validFlatSlots } from './cleaning-template.service.js';
+import { builtinRoomTypes, type CleaningTemplateService, roomTypeCodeSchema, validCatalogCheckoutSlots, validFlatSlots } from './cleaning-template.service.js';
 
-const roomTypeCodeSchema = z.enum(['standard', 'premium', 'oceanPremium', 'oceanFamily']);
 const slotKeySchema = z.string().regex(/^[a-z][a-z0-9-]{0,79}$/);
 const boundedText = (maximum: number) => z.string().trim().min(1).max(maximum);
 const slotSchema = z.object({
@@ -24,7 +23,15 @@ const publishSchema = z.object({
   slots: z.array(slotSchema).min(1).max(100)
 }).strict().superRefine((input, context) => {
   // #382: array position is not a role. Keep the ordered DB projection validator.
-  if (validFlatSlots([...input.slots].sort((left, right) => left.displayOrder - right.displayOrder))) return;
+  const ordered = [...input.slots].sort((left, right) => left.displayOrder - right.displayOrder);
+  const builtin = builtinRoomTypes.find((code) => code === input.roomTypeCode);
+  if (!builtin) {
+    if (!validCatalogCheckoutSlots(ordered)) {
+      context.addIssue({ code: 'custom', path: ['slots'], message: '신규 객실 유형은 일반 청소 기준을 직접 작성해야 합니다.' });
+    }
+    return;
+  }
+  if (validFlatSlots(ordered)) return;
   const keys = new Set<string>();
   const orders = new Set<number>();
   for (const slot of input.slots) {
@@ -41,10 +48,10 @@ const publishSchema = z.object({
     context.addIssue({ code: 'custom', path: ['slots'], message: 'displayOrder는 0부터 연속이어야 합니다.' });
   }
   const expectedCount = { standard: 9, premium: 10, oceanPremium: 12, oceanFamily: 14 }[
-    input.roomTypeCode
+    builtin
   ];
   const legacyV7Count = { standard: 10, premium: 11, oceanPremium: 13, oceanFamily: 15 }[
-    input.roomTypeCode
+    builtin
   ];
   const legacyReplayCandidate = input.slots.length === legacyV7Count &&
     input.slots.every((slot) => slot.maxPhotos === undefined);

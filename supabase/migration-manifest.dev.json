@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 160,
+  "totalCount": 164,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 82,
+    "count": 86,
     "first": "assignment_unavailability_reassignment",
-    "head": "inspection_reclean_without_published_template"
+    "head": "dynamic_room_pin_sheet_resync"
   },
-  "head": "inspection_reclean_without_published_template",
+  "head": "dynamic_room_pin_sheet_resync",
   "migrations": [
     {
       "order": 1,
@@ -813,6 +813,26 @@
       "order": 160,
       "name": "inspection_reclean_without_published_template",
       "sha256": "187238c434b394d3657b3149df41916528db097a78e7158b6dfa2fcabcf5f1d2"
+    },
+    {
+      "order": 161,
+      "name": "developer_room_catalog_bulk_import",
+      "sha256": "709d07f78911746c908c130763ac3a021ed3a13d1e845ce35700e62f736345a9"
+    },
+    {
+      "order": 162,
+      "name": "catalog_checkout_criteria",
+      "sha256": "7a9569770c4db3bb2fcd3708ca5ddd54894f5bc11262a3f8e0158d9b9136e9e6"
+    },
+    {
+      "order": 163,
+      "name": "photo_report_room_number_width",
+      "sha256": "a099003603f45d2c09ee999752a4060db6d73c0796726f4b67ac86b6e2e3826b"
+    },
+    {
+      "order": 164,
+      "name": "dynamic_room_pin_sheet_resync",
+      "sha256": "89d5db8bff233bf28e3b0e018d325c329b90ddcd16afc61e6f3191dca1519348"
     }
   ]
 }

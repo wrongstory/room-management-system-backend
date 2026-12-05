@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { requestHash } from '../src/lib/command.js';
+import { RoomCatalogImportService } from '../src/modules/rooms/room-catalog-import.js';
 import { RecleanTemplates } from '../src/modules/cleaning-templates/reclean-templates.js';
 import { submissionDatabaseError } from '../src/modules/submissions/submission.service.js';
 import { RoomPinRecovery } from '../src/modules/rooms/room-pin-recovery.js';
@@ -2714,7 +2715,7 @@ describe('application', () => {
         lastSuccessAt: null, lastErrorCode: null, version: 4,
         checkedAt: '2026-09-13T00:00:00.000Z'
       })),
-      requestFullResync: vi.fn(async () => ({ status: 'pending' as const, roomCount: 121 as const, version: 4 }))
+      requestFullResync: vi.fn(async () => ({ status: 'pending' as const, roomCount: 137, version: 4 }))
     };
     const app = await buildApp({ env, services: appServices, logger: false });
     const status = await app.inject({ method: 'GET', url: '/v1/room-pin-sheet-sync/status',
@@ -2730,7 +2731,7 @@ describe('application', () => {
       payload: { expectedVersion: 4 } });
     expect(accepted.statusCode).toBe(202);
     expect(accepted.headers['cache-control']).toBe('no-store');
-    expect(accepted.json()).toEqual({ sync: { status: 'pending', roomCount: 121, version: 4 } });
+    expect(accepted.json()).toEqual({ sync: { status: 'pending', roomCount: 137, version: 4 } });
     expect(appServices.roomPinSheetOperations.requestFullResync).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'admin' }), 4, 'full-resync-route-0001'
     );
@@ -2798,6 +2799,118 @@ describe('fee577 pre-handler safety boundary',()=>{
    expect(response.statusCode).toBe(400);expect(response.headers['cache-control']).toBe('no-store');expect(response.json().error.code).toBe('ROOM_TYPE_CLEANING_FEE_INVALID');expect(response.body).not.toContain('PRIVATE_FEE_BODY_CANARY');expect(appServices.rooms.setTypeCleaningFee).not.toHaveBeenCalled();
   }finally{await app.close();}
  });
+});
+
+describe('#632 developer catalog import HTTP', () => {
+  const url = '/v1/developer/room-catalog/import';
+  const session = '63200000-0000-4000-8000-000000000001';
+  const token = 'e30.' + Buffer.from(JSON.stringify({session_id:session})).toString('base64url') + '.test';
+  const headers = { authorization: 'Bearer ' + token, 'idempotency-key': 'room-import-test-632' };
+  const roomTypes = [{ rowNumber: 2, code: 'special', name: '신규 타입', baseOccupancy: 1, maxOccupancy: 2,
+    defaultDurationMinutes: 35, baseCleaningFee: 15000 }];
+  const rooms = Array.from({length:105}, (_,i) => ({rowNumber:i+2,roomNumber:String(i+1).padStart(4,'0'),roomTypeCode:'special'}));
+  const input = { roomTypes, rooms };
+  const impactFingerprint = 'a'.repeat(64);
+  const applyInput = {...input,impactFingerprint};
+  const preview = { canApply:true, impactFingerprint, expiresAt:'2030-01-01T00:05:00Z',
+    rows:[...roomTypes.map(row => ({sheet:'roomTypes',rowNumber:row.rowNumber,status:'new',reasonCode:null})),
+      ...rooms.map(row => ({sheet:'rooms',rowNumber:row.rowNumber,status:'new',reasonCode:null}))],
+    counts:{newTypes:1,newRooms:105,unchanged:0,errors:0} };
+  const applied = {createdTypes:1, createdRooms:105, skippedRows:0};
+  const create = () => {
+    const rpc = vi.fn(async (name: string, _args: Record<string, unknown>): Promise<{data: unknown; error: { message: string } | null}> => ({
+      data: name === 'preview_developer_room_catalog_import' ? preview : applied, error:null,
+    }));
+    const deps = services();
+    const actor = {authUserId:'auth-id',profileId:'developer-id',role:'developer' as const,
+      displayName:'테스트 개발자', mustChangePassword:false, accessToken:token};
+    vi.mocked(deps.auth.authenticate).mockResolvedValue(actor);
+    deps.roomCatalogImport = new RoomCatalogImportService(rpc, requestHash, (s,c,m) => new AppError(s,c,m));
+    return {rpc,deps,actor};
+  };
+  it('downloads the protected workbook and binds 100+ text room numbers, the actor, session and stable apply hash', async () => {
+    const {rpc,deps,actor} = create();
+    const app = await buildApp({env,services:deps,logger:false});
+    try {
+      const template = await app.inject({method:'GET',url:url+'/template',headers});
+      expect(template.statusCode).toBe(200);
+      expect(template.headers['content-disposition']).toContain('room-catalog-template.xlsx');
+      expect(template.rawPayload.subarray(0,2).toString()).toBe('PK');
+      expect(template.headers['cache-control']).toBe('no-store');
+      expect(rpc).not.toHaveBeenCalled();
+      const response = await app.inject({method:'POST',url:url+'/preview',headers,payload:input});
+      expect(response.json()).toEqual({preview});
+      expect(rpc).toHaveBeenNthCalledWith(1,'preview_developer_room_catalog_import',{
+        p_actor_profile_id:actor.profileId,p_session_id:session,p_workbook:input,
+      });
+      const apply = () => app.inject({method:'POST',url:url+'/apply',headers,payload:applyInput});
+      expect((await apply()).json()).toEqual({result:applied});
+      expect((await apply()).json()).toEqual({result:applied});
+      const args = {p_actor_profile_id:actor.profileId,p_session_id:session,p_impact_fingerprint:impactFingerprint,p_workbook:input,
+        p_idempotency_key:headers['idempotency-key'],p_request_hash:requestHash({command:'developer.room_catalog.import',impactFingerprint,workbook:input})};
+      expect(rpc).toHaveBeenNthCalledWith(2,'apply_developer_room_catalog_import',args);
+      expect(rpc).toHaveBeenNthCalledWith(3,'apply_developer_room_catalog_import',args);
+      const changedWorkbook = {roomTypes, rooms:[...rooms].reverse()};
+      rpc.mockResolvedValueOnce({data:null,error:{message:'IDEMPOTENCY_KEY_REUSED'}});
+      const changed = await app.inject({method:'POST',url:url+'/apply',headers,payload:{impactFingerprint,...changedWorkbook}});
+      expect(changed.statusCode).toBe(409);
+      const changedArgs = rpc.mock.calls.at(-1)?.[1];
+      expect(changedArgs?.p_request_hash).not.toEqual(args.p_request_hash);
+      expect(changedArgs?.p_workbook).toEqual(changedWorkbook);
+    } finally { await app.close(); }
+  });
+  it('sends cell errors to preview and blocks unknown fields, hidden inputs and out-of-bounds requests', async () => {
+    const {rpc,deps} = create();
+    const app = await buildApp({env,services:deps,logger:false});
+    try {
+      const badRow = {rowNumber:7,roomNumber:17,roomTypeCode:'missing'};
+      const invalid = {canApply:false,impactFingerprint:null,expiresAt:null,
+        rows:[{sheet:'rooms',rowNumber:7,status:'error',reasonCode:'INVALID_ROW'}],
+        counts:{newRooms:0,newTypes:0,unchanged:0,errors:1}};
+      rpc.mockResolvedValueOnce({data:invalid,error:null});
+      const withErrors = await app.inject({method:'POST',url:url+'/preview',headers,payload:{roomTypes:[],rooms:[badRow]}});
+      expect(withErrors.json()).toEqual({preview:invalid});
+      rpc.mockClear();
+      for (const payload of [{...input,pin:'x'}, {roomTypes:[],rooms:[{...badRow,unknown:'x'}]},
+        {roomTypes:[],rooms:[{...badRow,rowNumber:1}]}, {rooms:[],roomTypes:[]}, {rooms:Array(501).fill(badRow),roomTypes:[]}]) {
+        expect((await app.inject({method:'POST',url:url+'/preview',headers,payload})).statusCode).toBe(400);
+        expect((await app.inject({method:'POST',url:url+'/apply',headers,payload:{...payload,impactFingerprint}})).statusCode).toBe(400);
+      }
+      expect((await app.inject({method:'POST',url:url+'/apply',headers,payload:{impactFingerprint}})).statusCode).toBe(400);
+      expect((await app.inject({method:'POST',url:url+'/apply',headers:{authorization:headers.authorization},payload:applyInput})).statusCode).toBe(400);
+      expect((await app.inject({method:'POST',url:url+'/apply?extra=yes',headers,payload:applyInput})).statusCode).toBe(400);
+      expect((await app.inject({method:'POST',url:url+'/preview',headers:{...headers,'content-type':'text/plain'},payload:'x'})).statusCode).toBe(415);
+      expect((await app.inject({method:'POST',url:url+'/apply',headers,payload:{impactFingerprint:'x'.repeat(262273)}})).statusCode).toBe(413);
+      expect(rpc).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+  it('denies other roles and rejects stale or corrupt receipts without exposing arbitrary RPC data', async () => {
+    const {rpc,deps,actor} = create();
+    const app = await buildApp({env,services:deps,logger:false});
+    try {
+      for (const denied of [{...actor,role:'admin' as const}, {...actor,role:'maid' as const}, {...actor,mustChangePassword:true}]) {
+        vi.mocked(deps.auth.authenticate).mockResolvedValue(denied);
+        expect((await app.inject({method:'GET',url:url+'/template',headers})).statusCode).toBe(403);
+        expect((await app.inject({method:'POST',url:url+'/preview',headers,payload:input})).statusCode).toBe(403);
+        expect((await app.inject({method:'POST',url:url+'/apply',headers,payload:applyInput})).statusCode).toBe(403);
+      }
+      expect(rpc).not.toHaveBeenCalled();
+      vi.mocked(deps.auth.authenticate).mockResolvedValue(actor);
+      rpc.mockResolvedValueOnce({data:null,error:{message:'STALE_VERSION'}});
+      expect((await app.inject({method:'POST',url:url+'/apply',headers,payload:applyInput})).json().error.code).toBe('STALE_VERSION');
+      for (const badCounts of [{createdTypes:0,createdRooms:0,skippedRows:1}, {createdTypes:2,createdRooms:104,skippedRows:0}]) {
+        rpc.mockResolvedValueOnce({data:badCounts,error:null});
+        expect((await app.inject({method:'POST',url:url+'/apply',headers,payload:applyInput})).statusCode).toBe(500);
+      }
+      for (const invalid of [{...preview, rows:[]}, {...preview,internal:'private-canary'},
+        {...preview,rows:[...preview.rows.slice(1),preview.rows[1]]}, {...preview,counts:{...preview.counts,newRooms:0}}]) {
+        rpc.mockResolvedValueOnce({data:invalid,error:null});
+        const failed = await app.inject({method:'POST',url:url+'/preview',headers,payload:input});
+        expect(failed.statusCode).toBe(500);
+        expect(failed.body).not.toContain('private-canary');
+      }
+    } finally { await app.close(); }
+  });
 });
 
 describe('#633 관리자 재청소 기준', () => {
@@ -2881,5 +2994,26 @@ describe('#633 관리자 재청소 기준', () => {
     expect(missing.message).toContain('반려가 저장되지 않았습니다');
     expect(missing.message).not.toMatch(/기준|게시/);
     expect(submissionDatabaseError({ message:'STALE_VERSION' }).message).not.toBe(missing.message);
+  });
+});
+
+describe('#632 single-room number contract', () => {
+  it('preserves each allowed room key and rejects a fifth digit before creation', async () => {
+    const deps = services();
+    const subject = '63200000-0000-4000-8000-000000000001';
+    vi.mocked(deps.auth.authenticate).mockResolvedValue({
+      authUserId:subject, profileId:subject, role:'developer', mustChangePassword:false, displayName:'개발자', accessToken:'synthetic'
+    });
+    const app = await buildApp({env,services:deps,logger:false});
+    try {
+      for (const roomNumber of ['1','001','0001','1234','12345']) {
+        const result = await app.inject({method:'POST', url:'/v1/developer/rooms',
+          headers:{authorization:'Bearer synthetic','idempotency-key':'test-room-'+roomNumber},
+          payload:{roomNumber,roomTypeId:subject,expectedRoomTypeVersion:1,reasonCode:'ROOM_CATALOG_ADD'}});
+        expect(result.statusCode).toBe(roomNumber.length <= 4 ? 201 : 400);
+      }
+      expect(vi.mocked(deps.rooms.createDeveloperRoom).mock.calls.map(([,input]) => input.roomNumber))
+        .toEqual(['1','001','0001','1234']);
+    } finally { await app.close(); }
   });
 });
