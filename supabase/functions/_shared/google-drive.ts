@@ -325,7 +325,7 @@ export class GoogleDriveProvider implements PhotoProvider {
     const folderId = id(folder.folderId),
       parent = id(folder.parentFolderId),
       name = folder.name;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(name) && !/^\d{1,8}$/.test(name)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(name) && !/^\d{1,4}$/.test(name)) {
       mismatch();
     }
     // Both GETs are read-only and independent. Never create before validating the parent.

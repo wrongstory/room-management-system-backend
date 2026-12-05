@@ -3,6 +3,11 @@ import { type PhotoMime, PhotoError } from '../src/modules/photos/photo-binary.j
 import { photoContentDisposition, photoStorageFileName } from '../src/modules/photos/photo-storage-name.js';
 
 describe('canonical server-reserved photo name boundary', () => {
+  it.each(['1', '001', '0001', '1234', '9999'])('preserves the exact room identifier %s', room => {
+    const fileName = '2026-12-05_특이사항_' + room + '_9223372036854775807.webp';
+    expect(photoStorageFileName(fileName, 'image/webp')).toBe(fileName);
+    expect(photoContentDisposition(fileName, 'image/webp')).toContain(encodeURIComponent(fileName));
+  });
   it.each(['일반방', '폭탄방', '특이사항'])('allows only the server collection kind %s with the matching output extension', kind => {
     for (const mime of ['image/jpeg', 'image/webp'] as const) {
       const fileName = `2026-10-05_${kind}_350_01.${mime === 'image/jpeg' ? 'jpg' : 'webp'}`;
@@ -15,14 +20,14 @@ describe('canonical server-reserved photo name boundary', () => {
   });
   it.each(['0001-01-01', '1900-02-28', '2000-02-29', '2024-02-29', '9999-12-31'])('validates the actual calendar date %s without a timezone conversion', date => {
     const fileName = `${date}_일반방_000_01.jpg`;
-    expect(photoStorageFileName(fileName, 'image/jpeg')).toBe(fileName); // Same three-digit room identity contract, including 000.
+    expect(photoStorageFileName(fileName, 'image/jpeg')).toBe(fileName); // Preserve the registered room text, including 000.
   });
   it.each([
     '0000-01-01_일반방_350_01.jpg', '2026-00-01_일반방_350_01.jpg', '2026-13-01_일반방_350_01.jpg',
     '2026-01-00_일반방_350_01.jpg', '2026-01-32_일반방_350_01.jpg', '2026-04-31_일반방_350_01.jpg',
     '1900-02-29_일반방_350_01.jpg', '2026-02-29_일반방_350_01.jpg', '10000-01-01_일반방_350_01.jpg',
-    '2026-1-01_일반방_350_01.jpg', '2026-01-1_일반방_350_01.jpg', '2026-01-01_일반방_35_01.jpg',
-    '2026-01-01_일반방_3500_01.jpg', '2026-01-01_일반방_350_1.jpg', '2026-01-01_일반방_350_00.jpg',
+    '2026-1-01_일반방_350_01.jpg', '2026-01-1_일반방_350_01.jpg', '2026-01-01_일반방__01.jpg',
+    '2026-01-01_일반방_12345_01.jpg', '2026-01-01_일반방_350_1.jpg', '2026-01-01_일반방_350_00.jpg',
     '2026-01-01_일반방_350_010.jpg', '2026-01-01_일반방_350_001.jpg', '2026-01-01_일반방_350_-01.jpg',
     '2026-01-01_일반방_350_1.5.jpg', '2026-01-01_일반방_350_1e2.jpg', '2026-01-01_일반방_350_9223372036854775808.jpg',
     '2026-01-01_일반방_350_10000000000000000000.jpg', '2026-01-01_일반방_350_01.jpeg',

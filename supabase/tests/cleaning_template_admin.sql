@@ -274,5 +274,55 @@ select is((select count(*) from public.notifications),0::bigint,
 select is((select count(*) from private.notification_outbox),0::bigint,
   'template publication emits no delivery outbox because no recipient action is required');
 
+-- A fifth active type is listed immediately. A frozen historical target cannot
+-- acquire a draft or enter an automatic recommendation before checkout publication.
+insert into public.room_types(id,code,name,base_cleaning_fee,default_duration_minutes,default_guest_count,max_guest_count)
+  values(pg_temp.tid(401),'Suite_A','합성 스위트',22000,40,2,4);
+insert into public.rooms(id,room_number,room_type_id,elevator_zone) values(pg_temp.tid(402),'0999',pg_temp.tid(401),'B');
+select is((select x->>'configured' from jsonb_array_elements(
+  public.list_checkout_cleaning_templates(pg_temp.tid(1),pg_temp.tid(201))->'roomTypes') x where x->>'roomTypeCode'='Suite_A'),
+  'false','a newly registered type has no copied publication');
+insert into public.cleaning_targets(id,room_id,cleaning_kind,source,source_key,original_service_date,effective_service_date,
+  available_from,due_at,status,room_type_snapshot,fee_snapshot,template_snapshot,created_by)
+values(pg_temp.tid(403),pg_temp.tid(402),'additional','manual_room_request','catalog-unpublished-632','2044-02-01','2044-02-01',
+  '2044-02-01 10:00+09','2044-02-01 16:00+09','unassigned','{"code":"Suite_A","roomNumber":"0999","elevatorZone":"B"}',
+  22000,'{}',pg_temp.tid(1));
+select is((select private.assignment_preview_source_reason(t,null,'2044-02-01 09:00+09')
+  from public.cleaning_targets t where id=pg_temp.tid(403)), 'CLEANING_TEMPLATE_NOT_CONFIGURED',
+  'automatic assignment reports the unpublished ordinary criteria');
+select throws_ok($$select public.save_cleaning_assignment_draft(pg_temp.tid(1),pg_temp.tid(403),pg_temp.tid(3),
+  1,1,'catalog-draft-before',repeat('a',64))$$,'23514','CLEANING_TEMPLATE_NOT_CONFIGURED',
+  'manual assignment is rejected atomically before publication');
+select throws_ok($$select public.publish_checkout_cleaning_template(pg_temp.tid(1),pg_temp.tid(201),'Suite_A',0,
+  null,private.flat_cleaning_photo_slots(),'catalog-empty-text',repeat('1',64))$$,'23514','INVALID_CLEANING_TEMPLATE_SLOTS',
+  'explicit type-specific instructions are required for an imported type');
+select lives_ok($$select public.publish_checkout_cleaning_template(pg_temp.tid(1),pg_temp.tid(201),'Suite_A',0,null,
+  jsonb_set(private.flat_cleaning_photo_slots(),'{0,description}',to_jsonb('테라스 창틀 점검'::text)),
+  'catalog-authored-text',repeat('2',64))$$,'current business administrator publishes the authored ordinary criteria');
+select is((select x#>>'{currentPublished,slots,0,description}' from jsonb_array_elements(
+  public.list_checkout_cleaning_templates(pg_temp.tid(1),pg_temp.tid(201))->'roomTypes') x where x->>'roomTypeCode'='Suite_A'),
+  '테라스 창틀 점검','catalog returns the actual authored criteria');
+select lives_ok(format($q$select public.create_reservation(%L,%L,%L,'2044-03-01 16:00+09','2044-03-02 11:00+09',2,null,%s,%L,%L)$q$,
+  pg_temp.tid(1),pg_temp.tid(404),pg_temp.tid(402),(select state_version from public.rooms where id=pg_temp.tid(402)),
+  'catalog-reservation',repeat('3',64)),'a real reservation produces a checkout target with the new publication');
+select is((select template_snapshot#>>'{photoSlots,0,description}' from public.cleaning_targets where reservation_id=pg_temp.tid(404)),
+  '테라스 창틀 점검','checkout target freezes the new room type criteria');
+select ok(exists(select 1 from jsonb_array_elements(private.assignment_preview_snapshot_at(
+  pg_temp.tid(1),'2044-03-02','2044-03-02 08:00+09')->'targets') candidate
+  where candidate->>'cleaningTargetId'=(select id::text from public.cleaning_targets where reservation_id=pg_temp.tid(404))
+    and candidate->>'roomTypeCode'='Suite_A' and candidate->>'blockedReason' is null),
+  'a real checkout target is eligible in the database input to the automatic preview');
+select lives_ok(format($q$select public.save_cleaning_assignment_draft(%L,%L,%L,1,%s,%L,%L)$q$,
+  pg_temp.tid(1),(select id from public.cleaning_targets where reservation_id=pg_temp.tid(404)),pg_temp.tid(3),
+  (select assignment_version from public.cleaning_targets where reservation_id=pg_temp.tid(404)),
+  'catalog-draft-published',repeat('4',64)),'manual assignment can use the same published checkout');
+select ok(exists(select 1 from private.target_photo_slot_snapshots s join public.cleaning_targets t on t.id=s.cleaning_target_id
+  where t.reservation_id=pg_temp.tid(404) and s.slot_key='cleaning-proof'
+    and private.photo_slot_max_photos(s.id,t.id)=20), 'custom criteria preserve the full cleaning photo allowance');
+select ok(private.photo_snapshot_valid(jsonb_build_object(
+  'templateVersionId',pg_temp.tid(405),'version',9,'roomTypeCode','Suite_A','cleaningKind','reclean',
+  'slots',private.inspection_decision_evidence_snapshot(pg_temp.tid(405))->'photoSlots')),
+  'a rejection for an imported type still accepts decision-bound evidence without a reclean publication');
+
 select * from finish();
 rollback;

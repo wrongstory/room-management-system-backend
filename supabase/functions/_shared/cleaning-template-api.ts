@@ -14,7 +14,8 @@ const roomTypeCodes = [
   "oceanPremium",
   "oceanFamily",
 ] as const;
-type RoomTypeCode = typeof roomTypeCodes[number];
+type RoomTypeCode = string;
+const catalogCode = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const currentSlotCounts: Record<RoomTypeCode, number> = {
   standard: 9,
   premium: 10,
@@ -203,6 +204,16 @@ function normalizeSlots(
   }
   if (usesFlatContract) {
     if (
+      !Object.hasOwn(currentSlotCounts, roomTypeCode) &&
+      (!slots[0]?.description ||
+        slots.some((slot, index) =>
+          slot.label !== ["청소 사진", "폭탄방 증빙", "특이사항 증빙"][index] ||
+          slot.section !== undefined || slot.instanceKey !== undefined
+        ))
+    ) {
+      invalid("INVALID_CLEANING_TEMPLATE_SLOTS");
+    }
+    if (
       !["cleaning-proof", "bomb-proof", "issue-proof"].every((key, index) =>
         slots[index]?.slotKey === key &&
         slots[index]?.required === (index === 0) &&
@@ -314,10 +325,11 @@ function catalogProjection(value: unknown) {
   if (
     !hasExactKeys(row, ["cleaningKind", "roomTypes"]) ||
     row.cleaningKind !== "checkout" ||
-    !Array.isArray(row.roomTypes) || row.roomTypes.length !== 4
+    !Array.isArray(row.roomTypes) || row.roomTypes.length < 4
   ) {
     throw templateDatabaseError(null);
   }
+  const seen = new Set<string>();
   return {
     cleaningKind: row.cleaningKind,
     roomTypes: row.roomTypes.map((item, index) => {
@@ -325,16 +337,20 @@ function catalogProjection(value: unknown) {
         throw templateDatabaseError(null);
       }
       const room = item as Record<string, unknown>;
-      const roomTypeCode = roomTypeCodes[index];
+      const roomTypeCode = room.roomTypeCode;
       if (
-        !roomTypeCode || !hasExactKeys(room, [
+        typeof roomTypeCode !== "string" || !catalogCode.test(roomTypeCode) ||
+        seen.has(roomTypeCode) ||
+        (index < roomTypeCodes.length &&
+          roomTypeCodes[index] !== roomTypeCode) ||
+        !hasExactKeys(room, [
           "roomTypeCode",
           "roomTypeName",
           "cleaningKind",
           "configured",
           "expectedVersion",
           "currentPublished",
-        ]) || room.roomTypeCode !== roomTypeCode ||
+        ]) ||
         typeof room.roomTypeName !== "string" ||
         room.roomTypeName.length < 1 || room.cleaningKind !== "checkout" ||
         typeof room.configured !== "boolean" ||
@@ -342,6 +358,7 @@ function catalogProjection(value: unknown) {
         (room.expectedVersion as number) < 0 ||
         (room.expectedVersion as number) > 2_147_483_647
       ) throw templateDatabaseError(null);
+      seen.add(roomTypeCode);
       const currentPublished = room.currentPublished === null
         ? null
         : publishedProjection(room.currentPublished, roomTypeCode);
@@ -401,7 +418,7 @@ export async function cleaningTemplates(
       !Object.hasOwn(body, key)
     ) ||
     typeof body.roomTypeCode !== "string" ||
-    !roomTypeCodes.includes(body.roomTypeCode as RoomTypeCode) ||
+    !catalogCode.test(body.roomTypeCode) ||
     body.cleaningKind !== "checkout" ||
     !Number.isSafeInteger(body.expectedVersion) ||
     (body.expectedVersion as number) < 0 ||
@@ -461,6 +478,7 @@ export function templateDatabaseError(
   const statuses: Record<string, number> = {
     SESSION_REVOKED: 401,
     ADMIN_REQUIRED: 403,
+    ROOM_TYPE_NOT_FOUND: 404,
     ACTIVE_ACCOUNT_REQUIRED: 403,
     PASSWORD_CHANGE_REQUIRED: 403,
     INVALID_CLEANING_TEMPLATE: 400,

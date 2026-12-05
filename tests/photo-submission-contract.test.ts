@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { flatTemplateRequest } from './fixtures/cleaning-template-contract.js';
 import {
   assessPhotoCompleteness,
   PhotoSubmissionContractError,
@@ -49,6 +50,15 @@ function fixture() {
 }
 
 describe('platform-neutral photo contract under Node', () => {
+  it('accepts imported types in v9 photo validation and refuses old per-type layouts', () => {
+    const source = { ...template(9, 3, 'Suite_A'), slots: flatTemplateRequest.slots.map((slot) =>
+      slot.slotKey === 'cleaning-proof' ? { ...slot, description: '창틀 확인' } : slot) };
+    const projection = projectPhotoTemplateForValidation(source);
+    expect(projection.roomTypeCode).toBe('Suite_A');
+    expect(projection.slots.map((slot) => slot.maxPhotos)).toEqual([20, 10, 10]);
+    expect(() => validatePhotoTemplateSnapshot(template(7, 10, 'Suite_A'))).toThrow(PhotoSubmissionContractError);
+    expect(() => validatePhotoTemplateSnapshot(v8Template(9, 'Suite_A'))).toThrow(PhotoSubmissionContractError);
+  });
   it.each([['standard', 10], ['premium', 11], ['oceanPremium', 13], ['oceanFamily', 15]] as const)(
     'validates v7 %s count without inventing slot names', (type, count) => {
       expect(validatePhotoTemplateSnapshot(template(7, count, type)).slots).toHaveLength(count);

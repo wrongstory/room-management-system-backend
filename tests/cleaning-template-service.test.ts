@@ -98,6 +98,20 @@ describe('SupabaseCleaningTemplateService', () => {
     });
   });
 
+  it('returns new active types with their own instructions alongside the legacy four', async () => {
+    const slots = flatTemplateRequest.slots.map((slot) => slot.slotKey === 'cleaning-proof'
+      ? { ...slot, description: '창틀 청소' } : slot);
+    const row = { roomTypeCode: 'Suite_A', roomTypeName: '스위트', cleaningKind: 'checkout', configured: true,
+      expectedVersion: 9, currentPublished: { ...templateProjection(), slots } };
+    const data = { ...catalog(), roomTypes: [...catalog().roomTypes, row] };
+    await expect(setup(data).service.listCheckout(actor)).resolves.toEqual(data);
+    const pending = { ...row, configured: false, expectedVersion: 0, currentPublished: null };
+    await expect(setup({ ...data, roomTypes: [...catalog().roomTypes, pending] }).service.listCheckout(actor))
+      .resolves.toMatchObject({ roomTypes: expect.arrayContaining([pending]) });
+    await expect(setup({ ...data, roomTypes: [...catalog().roomTypes, { ...row, currentPublished: templateProjection() }] })
+      .service.listCheckout(actor)).rejects.toMatchObject({ statusCode: 500 });
+  });
+
   it('binds GET to the authenticated JWT session', async () => {
     const data = catalog();
     const { calls, service } = setup(data);

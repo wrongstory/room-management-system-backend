@@ -21,11 +21,7 @@ export interface PhotoTemplateValidationSlot {
 export interface PhotoTemplateValidationSnapshot {
   readonly templateVersionId: string;
   readonly version: number;
-  readonly roomTypeCode:
-    | "standard"
-    | "premium"
-    | "oceanPremium"
-    | "oceanFamily";
+  readonly roomTypeCode: string;
   readonly cleaningKind: "checkout" | "stayover" | "additional" | "reclean";
   readonly slots: readonly PhotoTemplateValidationSlot[];
 }
@@ -138,7 +134,7 @@ export function validatePhotoTemplateSnapshot(
   // 100/80/99는 DB와 일치하는 구조적 자원 상한이며 필수 사진 개수 정책이 아니다.
   if (
     typeof row.roomTypeCode !== "string" ||
-    !Object.hasOwn(CHECKOUT_V8_COUNTS, row.roomTypeCode) ||
+    !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(row.roomTypeCode) ||
     !KINDS.includes(
       row.cleaningKind as PhotoTemplateValidationSnapshot["cleaningKind"],
     ) || !Array.isArray(row.slots) || row.slots.length === 0 ||
@@ -188,11 +184,12 @@ export function validatePhotoTemplateSnapshot(
       slots[index]?.required === (index === 0) &&
       slots[index]?.maxPhotos === (index === 0 ? 20 : 10)
     );
+  if (!flat && !Object.hasOwn(CHECKOUT_V8_COUNTS, roomTypeCode)) fail();
   if (!flat && slots.some((slot) => (slot.maxPhotos ?? 1) > 10)) fail();
   if (!flat && cleaningKind === "checkout" && version >= 7) {
     const expectedCount = usesAContract
-      ? CHECKOUT_V8_COUNTS[roomTypeCode]
-      : CHECKOUT_V7_COUNTS[roomTypeCode];
+      ? CHECKOUT_V8_COUNTS[roomTypeCode as keyof typeof CHECKOUT_V8_COUNTS]
+      : CHECKOUT_V7_COUNTS[roomTypeCode as keyof typeof CHECKOUT_V7_COUNTS];
     if (
       slots.length !== expectedCount ||
       slots.filter((slot) => slot.required).length !== slots.length - 1

@@ -2686,3 +2686,48 @@ Deno.test("#633 assigned maid sees the frozen reclean standard only on reclean w
     );
   }
 });
+
+Deno.test("#632 list and detail return only authored checkout role instructions from the notified target", async () => {
+  const instructions = [
+    { slotKey: "cleaning-proof", description: "창틀 점검" },
+    { slotKey: "issue-proof", description: "파손 부위 촬영" },
+  ];
+  const { clients } = readClients([assignmentRow()], {
+    target: {
+      cleaning_kind: "checkout",
+      source: "scheduled_checkout",
+      template_snapshot: {
+        version: 9,
+        durationMinutes: null,
+        photoSlots: [
+          { ...instructions[0], displayOrder: 0, internalId: "fixture-only" },
+          { slotKey: "bomb-proof", displayOrder: 1 },
+          { ...instructions[1], displayOrder: 2 },
+        ],
+      },
+    },
+  });
+  for (
+    const rows of [
+      await listAssignments(
+        request("/v1/assignments?serviceDate=2026-09-04"),
+        clients,
+        maid,
+      ),
+      await assignmentHistory(request("/history"), clients, maid, targetId),
+    ]
+  ) {
+    assert(
+      JSON.stringify(rows[0]?.checkoutInstructions) ===
+        JSON.stringify(instructions),
+      "frozen authored roles",
+    );
+  }
+  const error = await captureEdgeError(() =>
+    assignmentHistory(request("/history"), clients, otherMaid, targetId)
+  );
+  assert(
+    error.code === "ASSIGNMENT_ACCESS_REQUIRED",
+    "unrelated maid cannot read another target",
+  );
+});

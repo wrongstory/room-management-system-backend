@@ -26,7 +26,7 @@ const id = z.uuid().transform(value => value.toLowerCase());
 const metadataShape = { mimeType: z.enum(['image/jpeg', 'image/webp']),
   sizeBytes: z.int().min(1).max(POST_APPROVAL_ROOM_ISSUE_UPLOAD_MAX_BYTES), sha256: z.string().regex(/^[0-9a-f]{64}$/) };
 const providerSchema = z.object({ objectId: id, fileId: locator.nullable(), folderId: locator.nullable(),
-  fileName: z.string(), uploadDate: z.iso.date(), roomNumber: z.string().regex(/^\d{3}$/), ...metadataShape
+  fileName: z.string(), uploadDate: z.iso.date(), roomNumber: z.string().regex(/^[0-9]{1,4}$/), ...metadataShape
 }).refine(value => (value.fileId === null) === (value.folderId === null)).refine(value => {
   const extension = value.mimeType === 'image/jpeg' ? 'jpg' : 'webp';
   return new RegExp(`^${value.uploadDate}_특이사항_${value.roomNumber}_(?:0[1-9]|[1-9][0-9]+)\\.${extension}$`).test(value.fileName);

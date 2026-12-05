@@ -55,7 +55,7 @@ const providerSchema = z.object({
   folderId: locator.nullable(),
   fileName: z.string(),
   uploadDate: z.iso.date(),
-  roomNumber: z.string().regex(/^\d{3}$/),
+  roomNumber: z.string().regex(/^[0-9]{1,4}$/),
   ...metadataShape,
 }).refine((value) => (value.fileId === null) === (value.folderId === null))
   .refine((value) => {

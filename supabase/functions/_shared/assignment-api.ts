@@ -1,5 +1,9 @@
 import { assignmentRecleanInstructions } from "../../../src/modules/cleaning-templates/reclean-templates.ts";
 import {
+  assignmentCheckoutInstructions,
+  type CheckoutInstruction,
+} from "../../../src/modules/assignments/checkout-instructions.ts";
+import {
   forceRecallArgs,
   recallFailure,
   recallProjection,
@@ -127,6 +131,7 @@ export interface AssignmentCardProjection extends AssignmentProjection {
   feeSnapshot: number;
   durationMinutes: number | null;
   recleanInstructions?: string;
+  checkoutInstructions?: CheckoutInstruction[];
   originalServiceDate: string;
   effectiveServiceDate: string;
   rolloverCount: number;
@@ -791,6 +796,12 @@ export function assignmentDatabaseError(
   const message = error?.message ?? "";
   const mappings: Array<[string, number, string, string]> = [
     [
+      "CLEANING_TEMPLATE_NOT_CONFIGURED",
+      409,
+      "CLEANING_TEMPLATE_NOT_CONFIGURED",
+      "객실 유형의 청소 기준을 먼저 게시해 주세요.",
+    ],
+    [
       "ASSIGNMENT_INSTRUCTION_INVALID",
       400,
       "ASSIGNMENT_INSTRUCTION_INVALID",
@@ -1102,12 +1113,14 @@ function assignmentCardSnapshot(target: TargetRow) {
   }
   const template = snapshotObject(target.template_snapshot);
   const duration = template.durationMinutes;
-  let recleanInstructions: ReturnType<typeof assignmentRecleanInstructions>;
+  let instructions:
+    & ReturnType<typeof assignmentCheckoutInstructions>
+    & ReturnType<typeof assignmentRecleanInstructions>;
   try {
-    recleanInstructions = assignmentRecleanInstructions(
-      target.cleaning_kind,
-      template,
-    );
+    instructions = {
+      ...assignmentCheckoutInstructions(target.cleaning_kind, template),
+      ...assignmentRecleanInstructions(target.cleaning_kind, template),
+    };
   } catch {
     throw assignmentDatabaseError(null);
   }
@@ -1119,7 +1132,7 @@ function assignmentCardSnapshot(target: TargetRow) {
     throw assignmentDatabaseError(null);
   }
   return {
-    ...recleanInstructions,
+    ...instructions,
     cleaningKind: target.cleaning_kind,
     sourceKind: target.source ?? null,
     roomTypeCode: roomType?.code ?? null,

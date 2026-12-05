@@ -243,12 +243,7 @@ export const PREVIEW_LIMITS = {
   evaluations: 100000,
   passes: 3,
 } as const;
-type RoomType =
-  | "standard"
-  | "premium"
-  | "oceanPremium"
-  | "oceanFamily"
-  | "unknown";
+type RoomType = string;
 export interface PreviewPolicy {
   version: number;
   status: "confirmed";
@@ -527,11 +522,7 @@ function parseSnapshot(input: unknown): PreviewSnapshot {
   const targets = s.targets.map((value): PreviewTarget => {
     const t = record(value),
       suppliedType = t.roomTypeCode == null ? "unknown" : str(t.roomTypeCode),
-      rt = ["standard", "premium", "oceanPremium", "oceanFamily"].includes(
-          suppliedType,
-        )
-        ? suppliedType
-        : "unknown";
+      rt = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(suppliedType) ? suppliedType : "unknown";
     let assignment: CurrentAssignment | null = null,
       attempt: PreviewTarget["activeAttempt"] = null;
     if (t.currentAssignment != null) {
@@ -577,7 +568,7 @@ function parseSnapshot(input: unknown): PreviewSnapshot {
       cleaningTargetId: str(t.cleaningTargetId),
       roomId: str(t.roomId),
       roomNumber: str(t.roomNumber),
-      roomTypeCode: rt as RoomType,
+      roomTypeCode: rt,
       elevatorZone: str(t.elevatorZone),
       feeSnapshot: integer(t.feeSnapshot, 0, 1073741823),
       availableFrom: timestamp(t.availableFrom),
@@ -882,11 +873,14 @@ export async function optimizeAssignmentPreview(
   });
   if (candidates.length > PREVIEW_LIMITS.candidates) limited();
   let evaluations = 0;
-  const roomNumbers = new Map(
-    snapshot.targets.map(
-      (t) => [t.cleaningTargetId, Number(t.roomNumber)],
-    ),
-  );
+  // Older records can have longer identifiers. They remain readable without
+  // using their digits to infer a physical route or converting the identifier.
+  const routeNumber = (value: string) => /^\d{1,4}$/.test(value) ? Number(value) : null;
+  const routeNumbers = new Map(snapshot.targets.map((target) => [
+    target.cleaningTargetId, routeNumber(target.roomNumber),
+  ]));
+  const compareRoom = (a: string, b: string) =>
+    (routeNumber(a) ?? 10_000) - (routeNumber(b) ?? 10_000) || (a < b ? -1 : a > b ? 1 : 0);
   const fixedFees = fixedByMaid.map((rows) =>
     rows.reduce((sum, t) => sum + t.feeSnapshot, 0)
   );
@@ -929,9 +923,8 @@ export async function optimizeAssignmentPreview(
     return result;
   }
   const routeDelta = (prev: PreviewTarget, t: PreviewTarget) => {
-    const p = required(roomNumbers.get(prev.cleaningTargetId)),
-      n = required(roomNumbers.get(t.cleaningTargetId));
-    if (!Number.isSafeInteger(p) || !Number.isSafeInteger(n)) invalid();
+    const p = routeNumbers.get(prev.cleaningTargetId) ?? null,
+      n = routeNumbers.get(t.cleaningTargetId) ?? null;
     return {
       zones: ["A", "B", "C"].includes(prev.elevatorZone) &&
           prev.elevatorZone === t.elevatorZone
@@ -939,15 +932,16 @@ export async function optimizeAssignmentPreview(
         : 1,
       // The catalog encodes the floor before the last two room-number digits.
       // Legacy numbers below 100 have no encoded floor; keep their old fallback.
-      floorDistance: p >= 100 && n >= 100
+      floorKnown: p !== null && n !== null && p >= 100 && n >= 100,
+      floorDistance: p !== null && n !== null && p >= 100 && n >= 100
         ? Math.abs(Math.floor(n / 100) - Math.floor(p / 100))
         : 0,
-      distance: Math.abs(n - p),
+      distance: p !== null && n !== null ? Math.abs(n - p) : 0,
     };
   };
   const compareLocation = (a: PreviewTarget, b: PreviewTarget) =>
     a.elevatorZone.localeCompare(b.elevatorZone) ||
-    Number(a.roomNumber) - Number(b.roomNumber) ||
+    compareRoom(a.roomNumber, b.roomNumber) ||
     a.cleaningTargetId.localeCompare(b.cleaningTargetId);
   const compareLeg = (
     a: ReturnType<typeof routeDelta>,
@@ -1001,7 +995,7 @@ export async function optimizeAssignmentPreview(
               (t.elevatorZone === "B" && ["A", "C"].includes(prev.elevatorZone));
             if (
               !threshold || !adjacent || crossed || required(fixedRoute[i]).zones > 0 ||
-              Number(prev.roomNumber) < 100 || Number(t.roomNumber) < 100 ||
+              !delta.floorKnown ||
               delta.floorDistance > 1
             ) return null;
             crossed = true;
@@ -1080,7 +1074,7 @@ export async function optimizeAssignmentPreview(
         ? required(
           spatialOrder.map((seed) => routeDelta(seed, t)).sort(compareLeg)[0],
         )
-        : { zones: 0, floorDistance: 0, distance: 0 };
+        : { zones: 0, floorKnown: false, floorDistance: 0, distance: 0 };
     const gaps = new Map(spatialPending.map((t) => [t, separation(t)]));
     spatialPending.sort((a, b) =>
       compareLeg(required(gaps.get(b)), required(gaps.get(a))) ||
@@ -1135,8 +1129,7 @@ export async function optimizeAssignmentPreview(
     .sort((a, b) =>
       (fixedByMaid[a]?.at(-1)?.elevatorZone ?? "").localeCompare(
         fixedByMaid[b]?.at(-1)?.elevatorZone ?? "",
-      ) || Number(fixedByMaid[a]?.at(-1)?.roomNumber ?? 0) -
-        Number(fixedByMaid[b]?.at(-1)?.roomNumber ?? 0) ||
+      ) || compareRoom(fixedByMaid[a]?.at(-1)?.roomNumber ?? "", fixedByMaid[b]?.at(-1)?.roomNumber ?? "") ||
       a - b
     );
   if (maidOrder.length) {

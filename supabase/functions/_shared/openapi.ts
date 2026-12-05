@@ -1114,6 +1114,128 @@ const reservationProperties = {
   updatedAt: { type: "string", format: "date-time" },
 } as const;
 
+const roomImportRole = {
+  tags: ["Developer"],
+  security: [{ bearerAuth: [] }],
+  "x-required-roles": ["developer"],
+};
+const roomImportCell = {
+  type: ["string", "number", "boolean", "null"],
+  description:
+    "Excel 셀 값. 빈 셀이나 잘못된 유형은 행 오류로 표시합니다. 호실 번호는 앞자리 0을 보존하는 숫자 1~4자리 문자열이어야 합니다.",
+};
+const roomImportRowNumber = { type: "integer", minimum: 2, maximum: 1000000 };
+const roomImportCount = { type: "integer", minimum: 0, maximum: 1000 };
+const roomImportFingerprint = { type: "string", pattern: "^[a-f0-9]{64}$" };
+function roomImportRows(keys: string[]) {
+  return {
+    type: "array",
+    maxItems: 500,
+    items: {
+      type: "object",
+      additionalProperties: false,
+      required: ["rowNumber"],
+      properties: {
+        rowNumber: roomImportRowNumber,
+        ...Object.fromEntries(keys.map((key) => [key, roomImportCell])),
+      },
+    },
+  };
+}
+const roomImportSchemas = {
+  DeveloperRoomCatalogWorkbook: {
+    type: "object",
+    additionalProperties: false,
+    required: ["roomTypes", "rooms"],
+    description:
+      "객실 타입·객실 시트의 원래 행 번호와 셀만 전달합니다. 두 시트 중 하나에 최소 한 행이 필요합니다. JSON 본문 최대 256 KiB.",
+    properties: {
+      roomTypes: roomImportRows([
+        "code",
+        "name",
+        "baseOccupancy",
+        "maxOccupancy",
+        "defaultDurationMinutes",
+        "baseCleaningFee",
+      ]),
+      rooms: roomImportRows(["roomNumber", "roomTypeCode"]),
+    },
+    anyOf: [{ properties: { roomTypes: { minItems: 1 } } }, {
+      properties: { rooms: { minItems: 1 } },
+    }],
+  },
+  DeveloperRoomCatalogImportPreview: {
+    type: "object",
+    additionalProperties: false,
+    required: ["impactFingerprint", "expiresAt", "canApply", "rows", "counts"],
+    properties: {
+      impactFingerprint: { anyOf: [roomImportFingerprint, { type: "null" }] },
+      expiresAt: { type: ["string", "null"], format: "date-time" },
+      canApply: { type: "boolean" },
+      rows: {
+        type: "array",
+        maxItems: 1000,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["sheet", "rowNumber", "status", "reasonCode"],
+          properties: {
+            sheet: { enum: ["roomTypes", "rooms"] },
+            rowNumber: roomImportRowNumber,
+            status: { enum: ["new", "unchanged", "error"] },
+            reasonCode: {
+              enum: [
+                null,
+                "INVALID_ROW",
+                "DUPLICATE_ROW",
+                "DUPLICATE_TYPE_CODE",
+                "DUPLICATE_ROOM_NUMBER",
+                "TYPE_INACTIVE",
+                "TYPE_MISMATCH",
+                "TYPE_NOT_FOUND",
+                "TYPE_INVALID",
+                "ROOM_INACTIVE",
+                "ROOM_TYPE_MISMATCH",
+              ],
+            },
+          },
+        },
+      },
+      counts: {
+        type: "object",
+        additionalProperties: false,
+        required: ["newTypes", "newRooms", "unchanged", "errors"],
+        properties: {
+          newTypes: roomImportCount,
+          newRooms: roomImportCount,
+          unchanged: roomImportCount,
+          errors: roomImportCount,
+        },
+      },
+    },
+  },
+  DeveloperRoomCatalogImportResult: {
+    type: "object",
+    additionalProperties: false,
+    required: ["createdTypes", "createdRooms", "skippedRows"],
+    properties: {
+      createdTypes: roomImportCount,
+      createdRooms: roomImportCount,
+      skippedRows: roomImportCount,
+    },
+  },
+};
+const roomImportErrors = {
+  "400": errorResponse,
+  "401": errorResponse,
+  "403": errorResponse,
+  "409": errorResponse,
+  "413": errorResponse,
+  "415": errorResponse,
+  "500": errorResponse,
+  "503": errorResponse,
+};
+
 export const openApiDocument = {
   openapi: "3.1.1",
   info: {
@@ -2468,6 +2590,92 @@ export const openApiDocument = {
           "403": errorResponse,
           "429": errorResponse,
           "503": errorResponse,
+        },
+      },
+    },
+    "/v1/developer/room-catalog/import/template": {
+      get: {
+        ...roomImportRole,
+        operationId: "downloadDeveloperRoomCatalogImportTemplate",
+        summary: "객실 타입·호실 Excel 빈 양식 다운로드",
+        description:
+          "개발자 세션으로 양식을 내려받아 호실 열에 숫자 1~4자리를 텍스트로 입력합니다. 두 시트를 작성한 뒤 일괄 등록 미리보기를 요청하세요.",
+        responses: {
+          "200": {
+            description:
+              "객실 타입과 객실 두 시트. 호실 열은 텍스트 서식입니다.",
+            headers: {
+              "Cache-Control": noStoreHeader,
+              "Content-Disposition": { schema: { type: "string" } },
+            },
+            content: {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+                { schema: { type: "string", format: "binary" } },
+            },
+          },
+          "400": errorResponse,
+          "401": errorResponse,
+          "403": errorResponse,
+          "500": errorResponse,
+          "503": errorResponse,
+        },
+      },
+    },
+    "/v1/developer/room-catalog/import/preview": {
+      post: {
+        ...roomImportRole,
+        operationId: "previewDeveloperRoomCatalogImport",
+        summary: "객실 타입과 호실의 행별 일괄 등록 미리보기",
+        description:
+          "개발자 전용. 신규·동일·충돌을 분류하고 오류가 없으면 현재 세션에서 확정 가능한 5분 유효 확인값을 발급합니다.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/DeveloperRoomCatalogWorkbook",
+              },
+            },
+          },
+        },
+        responses: {
+          ...roomImportErrors,
+          "200": developerResponse("행별 결과", "preview", {
+            $ref: "#/components/schemas/DeveloperRoomCatalogImportPreview",
+          }),
+        },
+      },
+    },
+    "/v1/developer/room-catalog/import/apply": {
+      post: {
+        ...roomImportRole,
+        operationId: "applyDeveloperRoomCatalogImport",
+        summary: "검토한 객실 타입과 호실을 한 번에 등록",
+        description:
+          "미리보기에 사용한 두 시트의 행과 확인값을 다시 보냅니다. 서버는 원본 행 지문과 현재 카탈로그를 검증한 뒤 신규 항목을 함께 반영합니다. 응답 유실 시 같은 본문·키로 재시도합니다.",
+        parameters: [idempotencyHeader],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                ...roomImportSchemas.DeveloperRoomCatalogWorkbook,
+                description:
+                  "미리본 행과 행 순서를 그대로 전송합니다. JSON 본문 최대 262272바이트.",
+                required: ["impactFingerprint", "roomTypes", "rooms"],
+                properties: {
+                  ...roomImportSchemas.DeveloperRoomCatalogWorkbook.properties,
+                  impactFingerprint: roomImportFingerprint,
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          ...roomImportErrors,
+          "200": developerResponse("일괄 등록 결과", "result", {
+            $ref: "#/components/schemas/DeveloperRoomCatalogImportResult",
+          }),
         },
       },
     },
@@ -4096,7 +4304,7 @@ export const openApiDocument = {
         operationId: "listCleaningTemplates",
         summary: "객실 유형별 현재 퇴실 청소 템플릿 조회",
         description:
-          "비밀번호 변경을 완료한 active business admin의 live session 전용입니다. 네 객실 유형을 항상 반환하고 미설정 유형은 configured=false/currentPublished=null입니다. 예약 차단을 숨기는 fallback이나 운영 seed를 만들지 않습니다.",
+          "비밀번호 변경을 완료한 active business admin의 live session 전용입니다. 기존 네 유형과 활성 신규 타입을 반환하고 미설정 유형은 configured=false/currentPublished=null입니다. 예약 차단을 숨기는 fallback이나 운영 seed를 만들지 않습니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         parameters: [{
@@ -4108,7 +4316,7 @@ export const openApiDocument = {
         }],
         responses: {
           "200": {
-            description: "네 객실 유형의 현재 게시 상태",
+            description: "객실 유형별 현재 게시 상태",
             content: {
               "application/json": {
                 schema: {
@@ -4128,7 +4336,7 @@ export const openApiDocument = {
         operationId: "publishCleaningTemplate",
         summary: "퇴실 청소 템플릿의 불변 새 버전 게시",
         description:
-          "active business admin/live session 전용 command입니다. 한 객실 유형의 current published version을 expectedVersion(최초 0)으로 CAS 검증하고, 기존 published를 retired로 보존한 뒤 immutable version과 normalized slot rows를 원자 게시합니다. 기본 v9 요청은 cleaning-proof/bomb-proof/issue-proof의 정규 3개 사진 모음이며 사진 3장이나 업로드 순서를 뜻하지 않습니다. 기존 v8 A-contract 게시도 호환되고, maxPhotos 없는 pre-A 요청은 완료 receipt 재생만 허용하며 과거 snapshot은 재작성하지 않습니다. 같은 actor/command/Idempotency-Key와 canonical request hash는 replay되고 다른 payload 재사용은 409입니다. #382에 따라 역할별 정규 객체의 배열 위치만 다른 6개 순서를 모두 허용합니다. 서버는 displayOrder로 정렬해 canonical request hash·저장·응답을 유지하고 역할별 key/order/label/필수 여부/최대 수 및 중복·누락 검증은 바꾸지 않습니다. 게시 자체는 수신자의 행동을 요구하지 않아 notification/outbox를 만들지 않습니다.",
+          "active business admin/live session 전용 command입니다. 한 객실 유형의 current published version을 expectedVersion(최초 0)으로 CAS 검증하고, 기존 published를 retired로 보존한 뒤 immutable version과 normalized slot rows를 원자 게시합니다. 기본 v9 요청은 cleaning-proof/bomb-proof/issue-proof의 정규 3개 사진 모음이며 사진 3장이나 업로드 순서를 뜻하지 않습니다. 기존 v8 A-contract 게시도 호환되고, maxPhotos 없는 pre-A 요청은 완료 receipt 재생만 허용하며 과거 snapshot은 재작성하지 않습니다. 같은 actor/command/Idempotency-Key와 canonical request hash는 replay되고 다른 payload 재사용은 409입니다. #382에 따라 역할별 정규 객체의 배열 위치만 다른 6개 순서를 모두 허용합니다. 서버는 displayOrder로 정렬해 canonical request hash·저장·응답을 유지하고 역할별 key/order/label/필수 여부/최대 수 및 중복·누락 검증은 바꾸지 않습니다. 신규 타입의 일반 청소 기준은 cleaning-proof의 description에 직접 작성합니다. 게시 전에는 해당 타입을 배정할 수 없습니다. 게시 자체는 수신자의 행동을 요구하지 않아 notification/outbox를 만들지 않습니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         parameters: [idempotencyHeader],
@@ -4157,6 +4365,7 @@ export const openApiDocument = {
           "400": errorResponse,
           "401": errorResponse,
           "403": errorResponse,
+          "404": errorResponse,
           "409": errorResponse,
           "500": errorResponse,
         },
@@ -6785,6 +6994,7 @@ export const openApiDocument = {
       },
     },
     schemas: {
+      ...roomImportSchemas,
       ...roomReadyCorrectionSchemas,
       ...payrollRemittanceSchemas,
       CheckoutIncidentReportRequest: {
@@ -8152,6 +8362,10 @@ export const openApiDocument = {
           },
         },
       },
+      CatalogRoomTypeCode: {
+        type: "string",
+        pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+      },
       CleaningTemplateRoomTypeCode: {
         type: "string",
         enum: ["standard", "premium", "oceanPremium", "oceanFamily"],
@@ -8236,6 +8450,58 @@ export const openApiDocument = {
         description:
           "새 v9 일반 사진 계약. 역할별 정규 객체를 정확히 하나씩 보내며 배열 위치만 다른 6개 순서를 모두 허용합니다. 서버는 displayOrder로 정렬하며 역할/order 값, label, 필수 여부, 수량과 추가 필드 금지 계약은 바꾸지 않습니다. 중복/누락 역할은 contains의 정확히 한 번 조건으로 거부합니다.",
       },
+      CatalogCheckoutCriteriaSlot: {
+        oneOf: [
+          ["cleaning-proof", 0, true, "청소 사진", 20],
+          ["bomb-proof", 1, false, "폭탄방 증빙", 10],
+          ["issue-proof", 2, false, "특이사항 증빙", 10],
+        ].map(([slotKey, displayOrder, required, label, maxPhotos]) => ({
+          type: "object",
+          additionalProperties: false,
+          required: [
+            "slotKey",
+            "displayOrder",
+            "required",
+            "label",
+            "maxPhotos",
+            ...(displayOrder === 0 ? ["description"] : []),
+          ],
+          properties: {
+            slotKey: { const: slotKey },
+            displayOrder: { const: displayOrder },
+            required: { const: required },
+            label: { const: label },
+            maxPhotos: { const: maxPhotos },
+            description: {
+              type: "string",
+              minLength: 1,
+              maxLength: 200,
+              pattern: "\\S",
+            },
+          },
+        })),
+        description:
+          "신규 타입의 v9 고정 사진 역할. 일반 청소 사진의 description에는 관리자가 작성한 해당 타입의 청소 기준이 필요합니다.",
+      },
+      CatalogCheckoutCriteriaSlots: {
+        type: "array",
+        minItems: 3,
+        maxItems: 3,
+        items: { $ref: "#/components/schemas/CatalogCheckoutCriteriaSlot" },
+        allOf: ["cleaning-proof", "bomb-proof", "issue-proof"].map((
+          slotKey,
+        ) => ({
+          contains: {
+            type: "object",
+            required: ["slotKey"],
+            properties: { slotKey: { const: slotKey } },
+          },
+          minContains: 1,
+          maxContains: 1,
+        })),
+        description:
+          "같은 세 역할의 개수·순서값·표시는 유지되며, 역할별 작성한 설명을 보존합니다.",
+      },
       CheckoutCleaningTemplateV8Slots: {
         type: "array",
         minItems: 9,
@@ -8270,7 +8536,7 @@ export const openApiDocument = {
         ],
         properties: {
           roomTypeCode: {
-            $ref: "#/components/schemas/CleaningTemplateRoomTypeCode",
+            $ref: "#/components/schemas/CatalogRoomTypeCode",
           },
           cleaningKind: { const: "checkout" },
           expectedVersion: { type: "integer", minimum: 0, maximum: 2147483647 },
@@ -8285,6 +8551,7 @@ export const openApiDocument = {
           slots: {
             oneOf: [
               { $ref: "#/components/schemas/CheckoutCleaningTemplateV9Slots" },
+              { $ref: "#/components/schemas/CatalogCheckoutCriteriaSlots" },
               { $ref: "#/components/schemas/CheckoutCleaningTemplateV8Slots" },
               {
                 $ref:
@@ -8295,34 +8562,62 @@ export const openApiDocument = {
               "v9 신규 게시, v8 호환 게시, pre-A 완료 receipt 재생을 구별합니다. expectedVersion=0은 미설정 타입의 최초 게시이며, 기존 타입은 조회한 current version을 사용합니다. stale version과 key/hash 충돌은 409입니다.",
           },
         },
-        allOf: Object.entries({
-          standard: 9,
-          premium: 10,
-          oceanPremium: 12,
-          oceanFamily: 14,
-        }).map(([roomTypeCode, count]) => ({
-          if: { properties: { roomTypeCode: { const: roomTypeCode } } },
-          // biome-ignore lint/suspicious/noThenProperty: JSON Schema conditional keyword, not a JavaScript thenable.
-          then: {
-            properties: {
-              slots: {
-                anyOf: [
-                  { minItems: 3, maxItems: 3 },
-                  {
-                    minItems: count,
-                    maxItems: count,
-                    items: { required: ["maxPhotos"] },
+        allOf: [
+          {
+            if: {
+              properties: {
+                roomTypeCode: {
+                  enum: ["standard", "premium", "oceanPremium", "oceanFamily"],
+                },
+              },
+            },
+            // biome-ignore lint/suspicious/noThenProperty: JSON Schema conditional keyword.
+            then: {
+              properties: {
+                slots: {
+                  not: {
+                    $ref: "#/components/schemas/CatalogCheckoutCriteriaSlots",
                   },
-                  {
-                    minItems: count + 1,
-                    maxItems: count + 1,
-                    items: { not: { required: ["maxPhotos"] } },
-                  },
-                ],
+                },
+              },
+            },
+            else: {
+              properties: {
+                slots: {
+                  $ref: "#/components/schemas/CatalogCheckoutCriteriaSlots",
+                },
               },
             },
           },
-        })),
+          ...Object.entries({
+            standard: 9,
+            premium: 10,
+            oceanPremium: 12,
+            oceanFamily: 14,
+          }).map(([roomTypeCode, count]) => ({
+            if: { properties: { roomTypeCode: { const: roomTypeCode } } },
+            // biome-ignore lint/suspicious/noThenProperty: JSON Schema conditional keyword, not a JavaScript thenable.
+            then: {
+              properties: {
+                slots: {
+                  anyOf: [
+                    { minItems: 3, maxItems: 3 },
+                    {
+                      minItems: count,
+                      maxItems: count,
+                      items: { required: ["maxPhotos"] },
+                    },
+                    {
+                      minItems: count + 1,
+                      maxItems: count + 1,
+                      items: { not: { required: ["maxPhotos"] } },
+                    },
+                  ],
+                },
+              },
+            },
+          })),
+        ],
       },
       PublishedCleaningTemplate: {
         type: "object",
@@ -8373,7 +8668,7 @@ export const openApiDocument = {
         ],
         properties: {
           roomTypeCode: {
-            $ref: "#/components/schemas/CleaningTemplateRoomTypeCode",
+            $ref: "#/components/schemas/CatalogRoomTypeCode",
           },
           roomTypeName: { type: "string" },
           cleaningKind: { const: "checkout" },
@@ -8396,7 +8691,6 @@ export const openApiDocument = {
           roomTypes: {
             type: "array",
             minItems: 4,
-            maxItems: 4,
             items: {
               $ref: "#/components/schemas/CleaningTemplateRoomTypeState",
             },
@@ -8459,13 +8753,7 @@ export const openApiDocument = {
           roomNumber: { type: "string" },
           roomTypeCode: {
             type: "string",
-            enum: [
-              "standard",
-              "premium",
-              "oceanPremium",
-              "oceanFamily",
-              "unknown",
-            ],
+            pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$",
           },
           elevatorZone: { type: "string" },
           maidProfileId: { type: "string", format: "uuid" },
@@ -8791,6 +9079,8 @@ export const openApiDocument = {
           ...new Set([
             "VALIDATION_ERROR",
             "INVALID_ROOM_ISSUE_REPORT",
+            "INVALID_ROOM_IMPORT",
+            "DEVELOPER_ROOM_CATALOG_FAILED",
             "ROOM_ISSUE_EVIDENCE_INVALID",
             "ROOM_ISSUE_REPORT_ACCESS_REQUIRED",
             "INVALID_PHONE",
@@ -11440,6 +11730,24 @@ export const openApiDocument = {
         ]),
         properties: {
           ...assignmentTargetReadProperties,
+          checkoutInstructions: {
+            type: "array",
+            minItems: 1,
+            maxItems: 3,
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["slotKey", "description"],
+              properties: {
+                slotKey: {
+                  enum: ["cleaning-proof", "bomb-proof", "issue-proof"],
+                },
+                description: { type: "string", minLength: 1, maxLength: 200 },
+              },
+            },
+            description:
+              "배정의 퇴실 청소 기준에 저장된 사진 역할별 지침입니다. 작성된 역할만 displayOrder 순으로 반환합니다. 지침이 없는 과거 작업과 다른 청소 종류에서는 생략합니다.",
+          },
           recleanInstructions: {
             type: "string",
             minLength: 1,
@@ -13439,7 +13747,7 @@ export const openApiDocument = {
           "reasonCode",
         ],
         properties: {
-          roomNumber: { type: "string", pattern: "^[0-9]{1,20}$" },
+          roomNumber: { type: "string", pattern: "^[0-9]{1,4}$" },
           roomTypeId: { type: "string", format: "uuid" },
           expectedRoomTypeVersion: { type: "integer", minimum: 1 },
           reasonCode: { type: "string", const: "ROOM_CATALOG_ADD" },

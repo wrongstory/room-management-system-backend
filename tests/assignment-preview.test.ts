@@ -90,6 +90,29 @@ function fixed(
   };
 }
 describe("assignment preview pure optimizer", () => {
+  it("retains distinct imported room identifiers and published custom types without guessing floors", async () => {
+    const numbers = ["0001", "001", "1", "9999"];
+    const rooms = numbers.map((roomNumber, index) => target(String(index), { roomNumber, roomTypeCode: "suite_A" }));
+    const available = snapshot(rooms);
+    available.maids.splice(1);
+    const history = new Map([["a", 0], ["b", 0]]);
+    const sameZone = await optimizeAssignmentPreview(available, "catalog-rooms", "balanced_zone_fee", history);
+    expect(sameZone.proposedAssignments.map(row => row.roomNumber).sort()).toEqual(numbers);
+    expect(sameZone.proposedAssignments.every(row => row.roomTypeCode === "suite_A")).toBe(true);
+    const crossZone = snapshot([
+      fixed("fixed", "a", 1, { roomNumber: "10001" }),
+      target("next", { roomNumber: "10002", elevatorZone: "B" }),
+    ]);
+    crossZone.maids.splice(1);
+    const legacy = await optimizeAssignmentPreview(crossZone, "unknown-floor", "balanced_zone_fee", history);
+    expect(legacy.fixedAssignments[0]?.roomNumber).toBe("10001");
+    expect(legacy.proposedAssignments).toHaveLength(0);
+    const blocked = await optimizeAssignmentPreview(snapshot([target("unpublished", {
+      roomTypeCode: "suite_A", blockedReason: "CLEANING_TEMPLATE_NOT_CONFIGURED",
+    })]), "unpublished", "balanced_zone_fee", history);
+    expect(blocked.blockedTargets[0]?.reason).toBe("CLEANING_TEMPLATE_NOT_CONFIGURED");
+    expect(blocked.proposedAssignments).toHaveLength(0);
+  });
   it("limits fee imbalance to one cleaning fee while moving nearby group boundaries", async () => {
     const s = snapshot([101, 102, 103, 104, 105, 106, 131, 132].map((room) =>
       target(String(room), { roomNumber: String(room), feeSnapshot: 20000 })
