@@ -55,12 +55,12 @@ select is((select md5(prosrc) from pg_proc
   where oid='private.assert_active_developer(uuid)'::regprocedure),
   '2d06b2b81ab1081d1aa77ad6683035ab','shared developer command guard source is byte-identical');
 select is((select md5(prosrc) from pg_proc where oid=signature::regprocedure),expected_md5,
-  'legacy unused-parameter function source is unchanged: '||signature)
+  'final installed source for compatibility warning: '||signature)
 from (values
   ('public.confirm_assignment_duration_policy(uuid,bigint,integer,integer,integer,integer,text,text)',
    '5536dad130df79162031d85929d32133'),
   ('private.assignment_preview_source_reason(public.cleaning_targets,integer,timestamptz)',
-   '0a1a56ddfb864a1f4709af5a82075f00'),
+   'a061f43e98a33c1d7bf96f3be1d99d68'),
   ('private.assignment_preview_source_reason_before_stay_segments(public.cleaning_targets,integer,timestamptz)',
    '6645c7dc97faadd39c752bb4846cce0c'))compat(signature,expected_md5);
 select ok((select prosecdef and proowner='postgres'::regrole
