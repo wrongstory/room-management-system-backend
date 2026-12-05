@@ -10757,7 +10757,26 @@ export const openApiDocument = {
         type: "object",
         additionalProperties: false,
         required: ["attempt", "capability", "profileStatus"],
+        description:
+          "upload_submit 권한으로 submit이 가능한 상세 응답에만 submissionRevision이 있습니다. 처음 제출할 때 이 값을 expectedRevision에 그대로 전달합니다. 0은 현재 제출 포인터가 없음을 DB가 확인한 값입니다.",
+        if: {
+          properties: {
+            capability: {
+              type: "object",
+              required: ["kind"],
+              properties: { kind: { const: "upload_submit" } },
+            },
+          },
+        },
+        // biome-ignore lint/suspicious/noThenProperty: JSON Schema uses if/then/else to describe this conditional field.
+        then: { required: ["submissionRevision"] },
+        else: { not: { required: ["submissionRevision"] } },
         properties: {
+          submissionRevision: {
+            type: "integer",
+            minimum: 0,
+            maximum: Number.MAX_SAFE_INTEGER,
+          },
           attempt: { $ref: "#/components/schemas/AttemptExecution" },
           capability: {
             anyOf: [

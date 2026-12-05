@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { AppError } from '../../lib/app-error.js';
 import type { PhotoIdentity, PhotoRpc } from '../photos/photo-service.js';
-import { dtoInstant, projectLimitedAttempt, projectLimitedDiscovery } from './limited-attempt-contract.js';
+import { dtoInstant, projectLimitedAttempt, projectLimitedDetail, projectLimitedDiscovery } from './limited-attempt-contract.js';
 
 export interface LimitedCompleteInput {
   attemptId: string;
@@ -42,9 +42,7 @@ export class LimitedAttemptService {
       p_attempt_id: attemptId, p_assignment_revision: assignmentRevision,
     });
     try {
-      const result = projectLimitedAttempt(data, identity.profileId);
-      if (result.attempt.attemptId !== attemptId || result.attempt.assignmentRevision !== assignmentRevision) throw limitedDatabaseError(null);
-      return result;
+      return projectLimitedDetail(data, identity.profileId, identity.profileStatus, attemptId, assignmentRevision);
     } catch { throw limitedDatabaseError(null); }
   }
   async complete(identity: PhotoIdentity, input: LimitedCompleteInput, key: string) {

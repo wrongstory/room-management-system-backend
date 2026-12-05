@@ -163,6 +163,29 @@ describe('Fastify existing-session limited routes', () => {
     expect((await app.inject({ method: 'GET', url: `/v1/limited/attempts/${id(8)}?assignmentRevision=3` })).statusCode).toBe(500);
     await app.close();
   });
+  it('only returns an authoritative submission CAS for upload_submit, including zero', async () => {
+    const upload = { ...single(), profileStatus: 'upload_only', attempt: { ...attempt(), status: 'upload_pending' },
+      capability: { ...single().capability, kind: 'upload_submit', allowedActions: ['upload_evidence', 'validate_evidence', 'submit'] } };
+    const url = `/v1/limited/attempts/${id(1)}?assignmentRevision=3`;
+    for (const revision of [0, 4, Number.MAX_SAFE_INTEGER, undefined, null, '0', -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const { app } = await appFor({ ...upload, submissionRevision: revision }, { identity: { ...identity, profileStatus: 'upload_only' } });
+      const response = await app.inject({ method: 'GET', url });
+      if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0) {
+        expect(response.statusCode).toBe(200); expect(response.json().submissionRevision).toBe(revision);
+      } else {
+        expect(response.statusCode).toBe(500); expect(response.json()).not.toHaveProperty('submissionRevision');
+      }
+      expect(response.headers['cache-control']).toBe('no-store'); await app.close();
+    }
+    for (const dto of [single(), { ...upload, attempt: { ...attempt(), status: 'interrupted' },
+      capability: { ...single().capability, kind: 'evidence_upload', allowedActions: ['upload_evidence', 'validate_evidence'] } }]) {
+      const { app } = await appFor({ ...dto, submissionRevision: 37 }, { identity: { ...identity, profileStatus: dto.profileStatus } });
+      const response = await app.inject({ method: 'GET', url });
+      expect(response.statusCode).toBe(200); expect(response.json()).not.toHaveProperty('submissionRevision'); await app.close();
+    }
+    expect(openApiDocument.components.schemas.LimitedAttempt.then.required).toEqual(['submissionRevision']);
+    expect(openApiDocument.components.schemas.LimitedAttempt.else.not.required).toEqual(['submissionRevision']);
+  });
   it('completion uses the same Edge hash shape/order and replay does not invoke ordinary active auth', async () => {
     const result = { ...single(), attempt: { ...attempt(), executionVersion: 3, status: 'field_completed', fieldCompletedAt: '2026-10-03T01:00:00Z', endedAt: '2026-10-03T01:00:00Z' },
       capability: { ...single().capability, kind: 'upload_submit', allowedActions: ['upload_evidence', 'validate_evidence', 'submit'] },

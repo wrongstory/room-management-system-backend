@@ -1,5 +1,8 @@
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
-import { projectLimitedDiscovery } from "../../../src/modules/limited-attempts/limited-attempt-contract.ts";
+import {
+  projectLimitedDetail,
+  projectLimitedDiscovery,
+} from "../../../src/modules/limited-attempts/limited-attempt-contract.ts";
 import { attemptDatabaseError, projectAttempt } from "./attempt-api.ts";
 import {
   type EdgeActor,
@@ -394,13 +397,17 @@ export async function getLimitedAttempt(
     },
   );
   if (error) throw lifecycleDatabaseError(error);
-  const result = projection(data, identity.actor);
-  if (
-    result.attempt.attemptId !== attemptId ||
-    result.attempt.assignmentRevision !== assignmentRevision ||
-    result.capability === null
-  ) throw attemptDatabaseError(null);
-  return result;
+  try {
+    return projectLimitedDetail(
+      data,
+      identity.actor.profileId,
+      identity.profileStatus,
+      uuid(attemptId),
+      assignmentRevision,
+    );
+  } catch {
+    throw attemptDatabaseError(null);
+  }
 }
 
 export async function listLimitedAttempts(
