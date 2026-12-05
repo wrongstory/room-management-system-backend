@@ -35,6 +35,12 @@ assert(document.info.version === '0.6.0', `Unexpected source API version ${docum
 assert(Object.keys(document.paths).length === 167, 'Update the frontend contract snapshot and reviewed path inventory.');
 assert(operations.length === 182, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const reclean = document.paths['/v1/admin/reclean-templates'];
+const rejection = document.paths['/v1/inspections/{submissionId}/reject'].post;
+const rejectionBody = resolveRef(rejection.requestBody.content['application/json'].schema);
+assert(rejection.operationId === 'rejectSubmission' && rejectionBody.additionalProperties === false
+  && Object.keys(rejectionBody.properties).join(',') === 'reasonCode'
+  && rejectionBody.properties.reasonCode.enum.includes('QUALITY_REWORK'),
+  'An admin can request rework with just the inspection reason and no template input.');
 assert(reclean?.get?.operationId === 'listRecleanTemplates' && reclean?.post?.operationId === 'publishRecleanTemplate'
   && [reclean.get, reclean.post].every(op => op['x-required-roles']?.join(',') === 'admin'), 'Reclean template management must remain admin-only.');
 const recleanRequest = resolveRef(reclean.post.requestBody.content['application/json'].schema);

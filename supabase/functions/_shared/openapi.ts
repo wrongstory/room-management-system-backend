@@ -1759,7 +1759,7 @@ export const openApiDocument = {
           "InspectionDecisionEnvelope",
         ),
         description:
-          "현재 제출이 교체됐으면 STALE_VERSION(409)입니다. 해당 객실 타입의 재청소 기준이 미게시이면 RECLEAN_TEMPLATE_NOT_CONFIGURED(409)이며 반려와 배정 모두 저장되지 않습니다. 기준 게시 후에도 제출이 검수 대기라면 다시 반려할 수 있습니다. 원 attempt/maid/submission/decision에 묶인 0원 inspection_reclean target을 정확히 하나 만듭니다. 다른 메이드 이관과 earning 생성은 금지합니다.",
+          "업무 관리자가 현재 검수 대기 제출을 보고 재청소가 필요하면 반려합니다. 객실 타입별 기준을 게시하지 않아도 기존 제출을 그대로 반려할 수 있습니다. 원 담당자에게 0원 재청소 한 건을 배정합니다. 이미 교체된 제출은 STALE_VERSION(409)입니다.",
         parameters: [photoPathId("submissionId"), idempotencyHeader],
         requestBody: {
           required: true,
@@ -4052,7 +4052,7 @@ export const openApiDocument = {
         operationId: "listRecleanTemplates",
         summary: "객실 타입별 재청소 기준 게시 상태 조회",
         description:
-          "활성 업무 관리자가 각 타입의 현재 기준을 확인합니다. 첫 게시 전에는 configured=false, expectedVersion=0, currentPublished=null입니다.",
+          "활성 업무 관리자가 타입별 선택 작업 지시를 조회합니다. 첫 게시 전에는 configured=false, expectedVersion=0, currentPublished=null입니다. 검수 반려는 이 조회나 게시 여부와 관계없이 가능합니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         responses: {
@@ -4070,7 +4070,7 @@ export const openApiDocument = {
         operationId: "publishRecleanTemplate",
         summary: "한 객실 타입의 재청소 작업 지시와 소요 시간 게시",
         description:
-          "게시 이후 검수 반려 시 새 재청소 배정에 이 기준을 사용합니다. 이미 검수 대기 중인 제출에도 적용됩니다. 기존 결정과 이미 생성된 재청소에는 영향을 주지 않습니다. 같은 요청 키와 내용은 같은 결과를 반환합니다.",
+          "관리자가 공통 작업 지시와 소요 시간을 지정할 때 사용하는 선택 기능입니다. 게시 후 새로 생성되는 재청소에만 적용합니다. 이미 배정된 재청소는 당시 지시를 유지합니다. 같은 요청 키와 내용은 같은 결과를 반환합니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         parameters: [idempotencyHeader],
