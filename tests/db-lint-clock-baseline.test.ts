@@ -152,6 +152,10 @@ describe('#558 exact clock guard policy, without DB execution', () => {
     const name = 'private.assignment_preview_source_reason';
     expect(EXPECTED_CATALOG.find((row: Row) => row.function === name)?.sourceMd5).toBe(md5(historical));
     expect(FINAL_EXPECTED_CATALOG.find((row: Row) => row.function === name)?.sourceMd5).toBe(md5(active));
+    const finalPgTap = read('supabase/tests/db_static_warning_remediation.sql');
+    const signature = name + '(public.cleaning_targets,integer,timestamptz)';
+    expect(finalPgTap).toContain(`('${signature}',\n   '${md5(active)}')`);
+    expect(finalPgTap).not.toContain(md5(historical));
     expect(createHash('sha256').update(active).digest('hex'))
       .toBe('9841753fbf30a00d1b1c4861c3da13b7f80b85cf251c44394370cf6a7944a11b');
     expect(() => validateFinalInstalledCatalog(JSON.stringify([...EXPECTED_CATALOG, ...CLOCK_EXPECTED_CATALOG]))).toThrow('drift');
