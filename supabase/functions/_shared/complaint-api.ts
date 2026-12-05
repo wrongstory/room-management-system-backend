@@ -1,5 +1,9 @@
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import {
+  complaintSourcePage,
+  parseComplaintSourceQuery,
+} from "../../../src/modules/complaints/complaint-inspection-sources.ts";
+import {
   COMPLAINT_CURSOR_MAX_LENGTH,
   COMPLAINT_PAGE_DEFAULT,
   COMPLAINT_PAGE_MAX,
@@ -13,6 +17,7 @@ import {
   EdgeError,
   requireBusinessAdmin,
   requirePasswordChanged,
+  verifiedRequestSessionId,
 } from "./runtime.ts";
 const uuidRe =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
@@ -199,6 +204,9 @@ export function complaintReworkDecisionProjection(
 function projection(v: unknown) {
   const r = object(v);
   if (
+    (r.originalEarningId !== null &&
+      (typeof r.originalEarningId !== "string" ||
+        !uuidRe.test(r.originalEarningId))) ||
     !categories.includes(String(r.category)) ||
     ![
       "received",
@@ -216,7 +224,7 @@ function projection(v: unknown) {
     cleaningAttemptId: uuid(r.cleaningAttemptId),
     submissionId: uuid(r.submissionId),
     inspectionDecisionId: uuid(r.inspectionDecisionId),
-    originalEarningId: uuid(r.originalEarningId),
+    originalEarningId: nullableUuid(r.originalEarningId),
     maidProfileId: uuid(r.maidProfileId),
     category: text(r.category),
     status: text(r.status),
@@ -278,6 +286,22 @@ export function dbError(error: { message?: string } | null) {
   const message = error?.message ?? "";
   const mappings: Array<[string, number, string]> = [
     ["ADMIN_REQUIRED", 403, "관리자 권한이 필요합니다."],
+    ["SESSION_REVOKED", 401, "로그인이 만료되었습니다. 다시 로그인해 주세요."],
+    [
+      "PASSWORD_CHANGE_REQUIRED",
+      403,
+      "비밀번호를 변경한 뒤 다시 시도해 주세요.",
+    ],
+    [
+      "INVALID_COMPLAINT_SOURCE_QUERY",
+      400,
+      "청소 일자와 조회 조건을 확인해 주세요.",
+    ],
+    [
+      "COMPLAINT_SOURCE_NOT_INSPECTED",
+      409,
+      "검수가 완료된 청소를 선택해 주세요.",
+    ],
     ["COMPLAINT_ACCESS_REQUIRED", 403, "컴플레인 조회 권한이 필요합니다."],
     ["MAID_REQUIRED", 403, "메이드만 응답할 수 있습니다."],
     [
@@ -414,11 +438,13 @@ async function command(
   name: string,
   type: string,
   body: Record<string, unknown>,
+  sessionId?: string,
 ) {
   const key = idempotencyKey(request);
   const result = projection(
     await rpc(clients, name, {
       p_actor_profile_id: actor.profileId,
+      ...(sessionId ? { p_session_id: sessionId } : {}),
       ...bodyArgs(body),
       p_idempotency_key: key,
       p_request_hash: await hash({
@@ -449,11 +475,32 @@ export function complaintPath(
     | "corrections"
     | "rework";
 } | null {
+  if (path === "/v1/complaints/sources") return null;
   const m = path.match(
     /^\/v1\/complaints\/([^/]+)(?:\/(history|review|decision|response|close|corrections|rework))?$/,
   );
   if (!m) return null;
   return { complaintId: uuid(m[1]), kind: (m[2] ?? "detail") as "detail" };
+}
+export async function listComplaintInspectionSources(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+) {
+  admin(actor);
+  const query = parseComplaintSourceQuery(new URL(request.url).searchParams);
+  if (!query) invalid("청소 일자와 조회 조건을 확인해 주세요.");
+  const rows = await rpc(clients, "list_complaint_inspection_sources", {
+    p_actor_profile_id: actor.profileId,
+    p_session_id: verifiedRequestSessionId(request),
+    p_work_date: query.workDate,
+    p_room_id: query.roomId,
+    p_after_decision_id: query.afterDecisionId,
+    p_limit: query.limit,
+  });
+  const page = complaintSourcePage(rows, query);
+  if (!page) throw dbError(null);
+  return page;
 }
 export async function listComplaints(
   request: Request,
@@ -586,13 +633,17 @@ export async function createComplaint(
   admin(actor);
   noQuery(request);
   const body = await readJsonBody(request);
-  exact(body, ["originalEarningId", "category", "expectedVersion"]);
+  const inspected = Object.hasOwn(body, "inspectionDecisionId");
+  const source = inspected ? "inspectionDecisionId" : "originalEarningId";
+  exact(body, [source, "category", "expectedVersion"]);
   const parsed = {
-    originalEarningId: uuid(body.originalEarningId, "originalEarningId"),
-    category: String(body.category),
+    [source]: uuid(body[source], source),
+    category: body.category,
     expectedVersion: int(body.expectedVersion),
   };
-  if (!categories.includes(parsed.category)) {
+  if (
+    typeof parsed.category !== "string" || !categories.includes(parsed.category)
+  ) {
     invalid("category를 확인해 주세요.");
   }
   if (parsed.expectedVersion !== 0) {
@@ -602,9 +653,10 @@ export async function createComplaint(
     request,
     clients,
     actor,
-    "create_complaint_case",
+    inspected ? "create_inspected_complaint_case" : "create_complaint_case",
     "complaint.create",
     parsed,
+    inspected ? verifiedRequestSessionId(request) : undefined,
   );
 }
 export async function mutateComplaint(

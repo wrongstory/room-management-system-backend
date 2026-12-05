@@ -17,6 +17,35 @@ def generated_enum_values(path: Path) -> list[str]:
     return ENUM_VALUE_PATTERN.findall(path.read_text(encoding="utf-8"))
 
 
+def check_complaint_create_roundtrip(destination: Path) -> None:
+    source = """\
+import sys
+from typing import get_args, get_type_hints
+from uuid import UUID
+sys.path.insert(0, sys.argv[1])
+from generated.api.complaints.create_complaint import _get_kwargs
+from generated.models.complaint_create_request import ComplaintCreateRequest
+from generated.models.inspected_complaint_create_request import InspectedComplaintCreateRequest
+if set(get_args(get_type_hints(_get_kwargs)['body'])) != {
+    ComplaintCreateRequest, InspectedComplaintCreateRequest
+}:
+    raise RuntimeError('Both typed complaint sources must be accepted by the generated POST')
+identifier = '11111111-1111-4111-8111-111111111111'
+for model, selector, attribute in [
+    (ComplaintCreateRequest, 'originalEarningId', 'original_earning_id'),
+    (InspectedComplaintCreateRequest, 'inspectionDecisionId', 'inspection_decision_id'),
+]:
+    payload = {selector: identifier, 'category': 'bathroom_cleanliness', 'expectedVersion': 0}
+    body = model.from_dict(payload)
+    request = _get_kwargs(body=body, idempotency_key='complaint-mode-test')
+    if (getattr(body, attribute) != UUID(identifier) or request['json'] != payload
+            or request['headers']['Idempotency-Key'] != 'complaint-mode-test'):
+        raise RuntimeError('Generated complaint POST changed the selected source: ' + selector)
+print('Python complaint intake codegen: both typed request variants serialize correctly')
+"""
+    subprocess.run([sys.executable, "-c", source, str(destination)], check=True)  # noqa: S603
+
+
 def check_reset_preview_roundtrip(repository_root: Path, destination: Path) -> None:
     node = shutil.which("node")
     if not node:
@@ -166,8 +195,9 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 374
-        or len(set(codes)) != 374
+        len(codes) != 376
+        or len(set(codes)) != 376
+        or not {"INVALID_COMPLAINT_SOURCE_QUERY", "COMPLAINT_SOURCE_NOT_INSPECTED"}.issubset(codes)
         or not {"INVALID_ROOM_IMPORT", "DEVELOPER_ROOM_CATALOG_FAILED"}.issubset(codes)
         or "POST_APPROVAL_ROOM_ISSUE_EVIDENCE_RETRY_REQUIRED" not in codes
         or "AUTH_CONTEXT_UNAVAILABLE" not in codes
@@ -179,7 +209,8 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
     ):
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
-            "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록 오류를 포함해 374개여야 합니다."
+            "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록·"
+            "컴플레인 접수 오류를 포함해 376개여야 합니다."
         )
 
 
@@ -675,8 +706,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 170:
-        raise RuntimeError("전체 source OpenAPI path 수가 170개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 171:
+        raise RuntimeError("전체 source OpenAPI path 수가 171개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -685,8 +716,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 185:
-        raise RuntimeError("전체 source OpenAPI operation 수가 185개와 다릅니다.")
+    if operation_count != 186:
+        raise RuntimeError("전체 source OpenAPI operation 수가 186개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),
@@ -1085,6 +1116,7 @@ def main() -> None:
             if field not in template_request:
                 raise RuntimeError(f"사진 템플릿 게시 codegen 필드가 누락됐습니다: {field}")
         check_template_permutation_roundtrip(npm, repository_root, destination)
+        check_complaint_create_roundtrip(destination)
         check_reset_preview_roundtrip(repository_root, destination)
         check_room_type_fee_roundtrip(destination)
         check_room_ready_roundtrip(destination)

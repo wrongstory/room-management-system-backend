@@ -4930,9 +4930,9 @@ export const openApiDocument = {
       post: {
         tags: ["Complaints"],
         operationId: "createComplaint",
-        summary: "승인된 원 청소 컴플레인 접수",
+        summary: "검수를 마친 원청소 또는 재청소의 컴플레인 접수",
         description:
-          "active business admin이 원 수익 ID만 전달하면 서버가 room/target/attempt/submission/approved inspection/maid를 실제 FK로 확정합니다. 승인 후 경과 시간은 접수를 차단하지 않으며 자유문·고객정보·PIN·사진 locator는 입력할 수 없습니다.",
+          "관리자는 조회한 inspectionDecisionId로 해당 검수 건을 지정합니다. 승인·반려 및 수익 유무와 관계없이 접수하며 기한 제한은 없습니다. 기존 originalEarningId 방식도 지원합니다. 두 ID 중 하나만 전달합니다. 접수는 새 재청소 배정이나 금전 기록을 생성하지 않습니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         parameters: [idempotencyHeader],
@@ -4940,7 +4940,15 @@ export const openApiDocument = {
           required: true,
           content: {
             "application/json": {
-              schema: { $ref: "#/components/schemas/ComplaintCreateRequest" },
+              schema: {
+                oneOf: [
+                  { $ref: "#/components/schemas/ComplaintCreateRequest" },
+                  {
+                    $ref:
+                      "#/components/schemas/InspectedComplaintCreateRequest",
+                  },
+                ],
+              },
             },
           },
         },
@@ -4960,6 +4968,49 @@ export const openApiDocument = {
           "404": complaintErrorResponse,
           "409": complaintErrorResponse,
           "500": complaintErrorResponse,
+        },
+      },
+    },
+    "/v1/complaints/sources": {
+      get: {
+        tags: ["Complaints"],
+        operationId: "listComplaintInspectionSources",
+        summary: "청소일·객실별 컴플레인 접수 대상 조회",
+        description:
+          "한국 시간의 현장 완료일을 기준으로 검수 결과가 있는 업무를 조회합니다. 원청소와 재청소에는 각각 고유한 inspectionDecisionId가 있습니다. 과거 일자도 조회할 수 있습니다. 다음 페이지는 같은 날짜·객실 조건에 nextAfterDecisionId를 전달합니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        parameters: [
+          { name: "workDate", in: "query", required: true, schema: date },
+          { name: "roomId", in: "query", required: false, schema: uuid },
+          {
+            name: "afterDecisionId",
+            in: "query",
+            required: false,
+            schema: uuid,
+          },
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 100, default: 40 },
+          },
+        ],
+        responses: {
+          "200": {
+            description: "검수 결정별 접수 대상과 다음 페이지 위치",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ComplaintSourcePage" },
+              },
+            },
+          },
+          "400": complaintErrorResponse,
+          "401": complaintErrorResponse,
+          "403": complaintErrorResponse,
+          "500": complaintErrorResponse,
+          "503": complaintErrorResponse,
         },
       },
     },
@@ -9255,6 +9306,7 @@ export const openApiDocument = {
             "COMPLAINT_MAID_MISMATCH",
             "COMPLAINT_NOT_FOUND",
             "INVALID_COMPLAINT_CATEGORY",
+            "INVALID_COMPLAINT_SOURCE_QUERY",
             "INVALID_COMPLAINT_FINDING",
             "INVALID_COMPLAINT_PENALTY",
             "INVALID_REWORK_DECISION",
@@ -9267,6 +9319,7 @@ export const openApiDocument = {
             "INVALID_COMPLAINT_REWORK",
             "COMPLAINT_COMPENSATION_AMOUNT_INVALID",
             "COMPLAINT_SOURCE_NOT_APPROVED",
+            "COMPLAINT_SOURCE_NOT_INSPECTED",
             "COMPLAINT_RESPONSE_REQUIRED",
             "COMPLAINT_APPEAL_UNRESOLVED",
             "COMPLAINT_RESPONSE_ALREADY_RECORDED",
@@ -15430,7 +15483,7 @@ export const openApiDocument = {
           cleaningAttemptId: { type: "string", format: "uuid" },
           submissionId: { type: "string", format: "uuid" },
           inspectionDecisionId: { type: "string", format: "uuid" },
-          originalEarningId: { type: "string", format: "uuid" },
+          originalEarningId: { type: ["string", "null"], format: "uuid" },
           maidProfileId: { type: "string", format: "uuid" },
           category: { $ref: "#/components/schemas/ComplaintCategory" },
           status: { $ref: "#/components/schemas/ComplaintStatus" },
@@ -15545,12 +15598,66 @@ export const openApiDocument = {
           },
         ],
       },
+      ComplaintSourcePage: {
+        type: "object",
+        additionalProperties: false,
+        required: ["items", "nextAfterDecisionId"],
+        properties: {
+          items: {
+            type: "array",
+            maxItems: 100,
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: [
+                "inspectionDecisionId",
+                "submissionId",
+                "roomId",
+                "roomNumber",
+                "maidProfileId",
+                "workDate",
+                "inspectionOutcome",
+                "sourceKind",
+                "decidedAt",
+              ],
+              properties: {
+                inspectionDecisionId: uuid,
+                submissionId: uuid,
+                roomId: uuid,
+                roomNumber: { type: "string" },
+                maidProfileId: uuid,
+                workDate: date,
+                inspectionOutcome: {
+                  type: "string",
+                  enum: ["approved", "rejected"],
+                },
+                sourceKind: {
+                  type: "string",
+                  enum: ["original", "inspection_reclean", "complaint_reclean"],
+                },
+                decidedAt: { type: "string", format: "date-time" },
+              },
+            },
+          },
+          nextAfterDecisionId: { type: ["string", "null"], format: "uuid" },
+        },
+      },
       ComplaintCreateRequest: {
         type: "object",
         additionalProperties: false,
         required: ["originalEarningId", "category", "expectedVersion"],
         properties: {
-          originalEarningId: { type: "string", format: "uuid" },
+          originalEarningId: uuid,
+          category: { $ref: "#/components/schemas/ComplaintCategory" },
+          expectedVersion: { const: 0, type: "integer" },
+        },
+      },
+      InspectedComplaintCreateRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["inspectionDecisionId", "category", "expectedVersion"],
+        properties: {
+          inspectionDecisionId: uuid,
           category: { $ref: "#/components/schemas/ComplaintCategory" },
           expectedVersion: { const: 0, type: "integer" },
         },

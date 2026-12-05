@@ -30,6 +30,30 @@ function fixture(mode = 'OPEN', opaque = false) {
 }
 
 describe('operation admission control and terminal evidence', () => {
+  it.each(['create_complaint_case', 'create_inspected_complaint_case'])(
+    'uses the same receipt and maintenance gate for complaint intake via %s', async name => {
+      const intake = httpAdmissionRoute('POST', '/v1/complaints');
+      expect(intake?.rpcAliases).toEqual(['create_inspected_complaint_case']);
+      const open = fixture();
+      const scope = await beginHttpAdmission({ ...open.input, route: intake });
+      expect(scope?.matches(name)).toBe(true);
+      expect(scope?.matches('list_complaint_inspection_sources')).toBe(false);
+      await scope?.execute(name, { ...args, p_session_id: actor.sessionId }, async () => 'saved');
+      expect(open.rpc.mock.calls.map(([call]) => call)).toEqual([
+        'get_operation_admission_control', 'acquire_operation_http_admission', 'complete_operation_http_admission',
+      ]);
+      expect(open.rpc.mock.calls[1]?.[1]).toMatchObject({
+        p_route_id: 'createComplaint', p_command_name: 'complaint.create',
+        p_idempotency_key: args.p_idempotency_key, p_request_hash: args.p_request_hash,
+      });
+      const closed = fixture('MAINTENANCE');
+      const read = httpAdmissionRoute('GET', '/v1/complaints/sources');
+      await expect(beginHttpAdmission({ ...closed.input, route: read })).resolves.toBeUndefined();
+      expect(closed.rpc).not.toHaveBeenCalled();
+      await expect(beginHttpAdmission({ ...closed.input, route: intake })).rejects.toThrow(HttpAdmissionError);
+      expect(closed.identity).not.toHaveBeenCalled();
+    },
+  );
   it('keeps the default disabled and requires an explicit observational budget', () => {
     expect(admissionConfig(undefined, undefined, undefined)).toBeUndefined();
     expect(admissionConfig('disabled', undefined, undefined)).toBeUndefined();

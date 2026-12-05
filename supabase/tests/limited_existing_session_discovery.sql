@@ -51,6 +51,10 @@ insert into limited_session_caller_extensions values
 insert into limited_session_caller_extensions values
   ('public.list_reclean_cleaning_templates(uuid,uuid)','public.list_reclean_cleaning_templates','snapshot','s','service-only'),
   ('public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)','public.publish_reclean_cleaning_template','fresh','v','service-only');
+-- #649. Both source selection and receipt are bound to the same administrator session.
+insert into limited_session_caller_extensions values
+  ('public.list_complaint_inspection_sources(uuid,uuid,date,uuid,uuid,integer)','public.list_complaint_inspection_sources','snapshot','s','service-only'),
+  ('public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)','public.create_inspected_complaint_case','fresh','v','service-only');
 -- Exact approved later callers (130/137/141/143), never a name/count wildcard.
 insert into limited_session_caller_extensions values
   ('public.get_room_board_arrival_projection(uuid,uuid,date,uuid)','public.get_room_board_arrival_projection','snapshot','s','service-only'),
@@ -92,6 +96,7 @@ select ok(coalesce((select p.prokind='f' and l.lanname='plpgsql' and p.provolati
       else 'private.assert_attempt_actor_session_fresh(' end)=case
       when e.signature='public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)' then 3
       when e.signature in (
+        'public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)',
         'public.preview_room_ready_correction(uuid,uuid,uuid,text)',
         'public.acquire_operation_lifecycle_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)',
         'public.acquire_operation_offline_resolution_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)',

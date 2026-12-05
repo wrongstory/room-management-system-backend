@@ -788,6 +788,41 @@ select ok((select count(*)=2 and count(distinct submission_id)=2 and count(disti
   from private.submission_photo_bindings where submission_id in
     (select (value->>'id')::uuid from submission_results where label in ('scheduled-pending','scheduled-reclean-submitted'))),
   'the original submission and the new reclean submission each retain their own distinct photo evidence');
+-- #649: a customer can report either inspected visit, even though neither
+-- submission is a payroll entry. Use the actual inspection results above.
+create temporary table inspected_visits as
+select d.id as decision_id, d.decision, s.id as submission_id, t.room_id,
+  (a.field_completed_at at time zone 'Asia/Seoul')::date as work_date,
+  case r.label when 'scheduled-pending' then 'original' else 'inspection_reclean' end as kind
+from submission_results r join public.cleaning_submissions s on s.id=(r.value->>'id')::uuid
+join public.inspection_decisions d on d.submission_id=s.id
+join public.cleaning_attempts a on a.id=s.cleaning_attempt_id
+join public.cleaning_targets t on t.id=a.cleaning_target_id
+where r.label in ('scheduled-pending','scheduled-reclean-submitted');
+select is((select count(*) from inspected_visits),2::bigint,'both final inspection decisions are present');
+select ok(exists(select 1 from jsonb_array_elements(public.list_complaint_inspection_sources(
+  pg_temp.pid(1),pg_temp.pid(201),v.work_date,v.room_id,null,100)) item
+  where item->>'inspectionDecisionId'=v.decision_id::text and item->>'sourceKind'=v.kind
+    and item->>'inspectionOutcome'=v.decision and item->>'submissionId'=v.submission_id::text),
+  v.kind||' appears under its own work day and inspection result')
+from inspected_visits v;
+create temporary table source_counts as select (select count(*) from public.cleaning_targets) targets,
+  (select count(*) from public.earnings) earnings, (select count(*) from public.payroll_items) payroll,
+  (select count(*) from public.complaint_compensation_decisions) compensation;
+create temporary table inspected_cases as
+select v.*,public.create_inspected_complaint_case(pg_temp.pid(1),pg_temp.pid(201),v.decision_id,
+  'bathroom_cleanliness',0,'inspect-complaint-'||v.kind,repeat('a',64)) as receipt from inspected_visits v;
+select is((select count(distinct receipt->>'id') from inspected_cases
+  where receipt->>'inspectionDecisionId'=decision_id::text and receipt->>'submissionId'=submission_id::text
+    and receipt->'originalEarningId'='null'::jsonb),2::bigint,'both visits have their own case without an earning');
+select is(public.create_inspected_complaint_case(pg_temp.pid(1),pg_temp.pid(201),v.decision_id,
+  'bathroom_cleanliness',0,'inspect-complaint-'||v.kind,repeat('a',64)),v.receipt,'same intake replays') from inspected_cases v;
+select is((select count(*) from public.notifications n join inspected_cases c on n.deep_link_entity_id=(c.receipt->>'id')::uuid
+  where n.event_family='complaint.received' and n.body='검수한 청소에 컴플레인이 접수되었습니다.'),2::bigint,
+  'each inspected visit emits one neutral intake notification even on replay');
+select ok((select targets=(select count(*) from public.cleaning_targets) and earnings=(select count(*) from public.earnings)
+  and payroll=(select count(*) from public.payroll_items) and compensation=(select count(*) from public.complaint_compensation_decisions)
+  from source_counts),'intake creates no duplicate reclean, earning, payroll item or compensation');
 select is((select count(*) from public.earnings where submission_id in
   (select (value->>'id')::uuid from submission_results where label in ('scheduled-pending','scheduled-reclean-submitted'))),
   0::bigint,'the rejected original and approved reclean create no earnings');

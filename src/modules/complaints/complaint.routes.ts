@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AppError } from "../../lib/app-error.js";
+import { parseComplaintSourceQuery } from "./complaint-inspection-sources.js";
 import {
   assertComplaintResponseSize,
   COMPLAINT_CURSOR_MAX_LENGTH,
@@ -45,13 +46,11 @@ const history = z
     cursor: z.string().min(1).max(COMPLAINT_CURSOR_MAX_LENGTH).optional(),
   })
   .strict();
-const create = z
-  .object({
-    originalEarningId: uuid,
-    category: z.enum(COMPLAINT_CATEGORIES),
-    expectedVersion: z.literal(0),
-  })
-  .strict();
+const createFields = { category: z.enum(COMPLAINT_CATEGORIES), expectedVersion: z.literal(0) };
+const create = z.union([
+  z.strictObject({ ...createFields, originalEarningId: uuid }),
+  z.strictObject({ ...createFields, inspectionDecisionId: uuid }),
+]);
 const command = z.object({ expectedVersion: expected }).strict();
 const decision = z
   .object({
@@ -124,6 +123,11 @@ export function createComplaintRoutes(
     });
     const auth = [app.authenticate, app.requirePasswordChanged];
     const admin = [...auth, app.requireAdmin];
+    app.get("/sources", { preHandler: admin }, async (req) => {
+      const query = parseComplaintSourceQuery(new URL(req.raw.url ?? "/", "http://internal").searchParams);
+      if (!query) throw new AppError(400, "VALIDATION_ERROR", "청소 일자와 조회 조건을 확인해 주세요.");
+      return send(await service.sources(req.actor, query));
+    });
     app.get(
       "/",
       { preHandler: auth, prefixTrailingSlash: "no-slash" },

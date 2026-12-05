@@ -1,3 +1,13 @@
+## #649 더보기에서 검수를 마친 원청소·재청소의 컴플레인 접수 (개발 후보)
+
+관리자 **더보기 → 컴플레인·벌점 → 기록 보기**에서 실제 청소 완료일을 고른다. 접수 대상을 주급 항목에서 가져오던 조회를 `GET /v1/complaints/sources?workDate=YYYY-MM-DD`로 교체한다. `workDate`는 한국 시간의 현장 완료일이다. 객실을 선택한 경우 `roomId`를 보낸다. 응답의 `nextAfterDecisionId`가 있으면 같은 검색 조건의 다음 요청에 `afterDecisionId`로 보낸다. 날짜·객실을 바꾸면 첫 페이지부터 조회한다.
+
+목록 한 줄은 검수 결정 한 건이다. 각 항목에 호실, 담당자, 원청소·검수 재청소·컴플레인 재청소, 승인·반려를 표시한다. 같은 날 같은 객실에서 같은 사람이 원청소와 재청소를 해도 두 줄로 보여주고 `inspectionDecisionId`로 선택을 유지한다. 후보가 없는 날에는 “해당 날짜에 검수를 마친 청소가 없습니다”로 안내한다.
+
+접수는 기존 `POST /v1/complaints`와 `Idempotency-Key`를 사용한다. 본문 예시는 `{"inspectionDecisionId":"선택한 검수 UUID","category":"bathroom_cleanliness","expectedVersion":0}`이다. 같은 제출 재시도에는 같은 키를 쓴다. 기존 `originalEarningId` 방식도 지원하며 요청에 두 ID를 함께 보내면 400이다. 사건 응답의 `originalEarningId`는 수익 연결이 없으면 `null`이다. 목록·상세·이의 화면에서도 이 사건을 표시한다.
+
+접수한 사건의 벌점은 검토 후 판정한다. 접수 자체로 배정이나 주급이 바뀌지 않는다. 원청소 수익 연결이 없는 사건에는 기존 유상 재작업 배정 버튼을 표시하지 않는다. 반려 때 배정된 재청소는 청소 업무에서 확인한다. 운영 적용 전에는 새 조회·접수 방식을 활성화하지 않는다. [백엔드 #649](https://github.com/wrongstory/room-management-system-backend/issues/649)
+
 ## #633 관리자의 검수 반려로 재청소 배정 (후속 DB 변경 배포 전)
 
 - 관리자가 검수 대기 제출을 보고 재청소가 필요하면 기존 `POST /v1/inspections/{submissionId}/reject`를 호출한다. 일반 반려는 `{"reasonCode":"QUALITY_REWORK"}`를 사용할 수 있다. 화면에서 기준 조회나 게시를 선행하거나 지시문·소요 시간을 입력받을 필요가 없다.

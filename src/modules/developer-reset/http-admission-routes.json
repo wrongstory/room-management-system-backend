@@ -844,7 +844,7 @@
     "authority": "ACTIVE_SESSION",
     "rpc": "create_complaint_case",
     "commandName": "complaint.create",
-    "rpcAliases": [],
+    "rpcAliases": ["create_inspected_complaint_case"],
     "bindings": {},
     "hashMode": "CALLER",
     "hashArgs": {},
