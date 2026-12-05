@@ -58,6 +58,9 @@ select is(pg_temp.heartbeat(1),'succeeded','worker releases the full-board lease
 alter table public.rooms rename to seeded_rooms_642;
 create view public.rooms as select * from public.seeded_rooms_642
 where room_number=any(string_to_array(current_setting('fixture642.visible_rooms'),','));
+-- Permit and settle already planned their catalog calls against the base
+-- table. Replan both in this test session against the replacement view.
+discard plans;
 set local fixture642.visible_rooms='';
 select throws_ok($$select pg_temp.request(2)$$,'55000','ROOM_PIN_SHEET_ROOM_MASTER_INVALID',
   'zero rooms cannot queue an empty external write');
@@ -81,7 +84,9 @@ select is(pg_temp.heartbeat(3,true),'succeeded','superseded pre-write claim rele
 select is(pg_temp.request(4)->>'roomCount','3','fresh request captures the renamed catalog');
 select is(pg_temp.claim(4)->>'roomCount','3','claim uses its immutable run count');
 select is(pg_temp.permit(4),'authorized','current three-room snapshot receives a permit');
-select is(pg_temp.settle(4),'succeeded','three-room board becomes the last proven write');
+select is((select public.settle_room_pin_sheet_full_resync((receipt#>>'{operation,runId}')::uuid,
+  claim_id,(receipt->>'leaseFence')::bigint,'succeeded',null) from pg_temp.claims where seq=4),
+  '{"status":"succeeded","roomCount":3}'::jsonb,'three-room board becomes the last proven write');
 select is(pg_temp.heartbeat(4),'succeeded','three-room write releases its lease');
 set local fixture642.visible_rooms='0001,0002,0005,0006';
 select is(pg_temp.request(5)->>'roomCount','4','larger request has four rooms');
