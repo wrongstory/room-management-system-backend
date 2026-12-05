@@ -88,6 +88,8 @@ select is((select count(*) from private.notification_delivery_permits),1::bigint
 select is((public.permit_notification_delivery((select target_id from delivery_ids),1,repeat('a',64),pg_temp.did(902))->>'permittedAt'),
   (select to_jsonb(permitted_at)#>>'{}' from private.notification_delivery_permits),
   'permit replay returns the immutable first linearization timestamp');
+select ok(not ((public.permit_notification_delivery((select target_id from delivery_ids),1,repeat('a',64),pg_temp.did(902))->'payload')
+  ? 'assignmentSummary'),'a legacy or unproven notice retains its generic first-permit/replay contract');
 select lives_ok($$select public.settle_notification_delivery((select target_id from delivery_ids),1,repeat('a',64),'accepted',null,null)$$,
   'accepted provider-neutral result settles');
 select lives_ok($$select public.settle_notification_delivery((select target_id from delivery_ids),1,repeat('a',64),'accepted',null,null)$$,

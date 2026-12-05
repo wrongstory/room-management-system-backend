@@ -13,11 +13,10 @@ import {
 } from "./runtime.ts";
 import { validateWebPushProviderConfig } from "./web-push-provider.ts";
 
-export const expectedMigrationName =
-  "admin_reclean_cleaning_template_publication";
+export const expectedMigrationName = "assignment_push_summary";
 // Bundled source release identity, independent of OpenAPI and Deno versions.
 // This is not evidence that rollout, migrations or user acceptance are complete.
-export const backendReleaseVersion = "1.0.11";
+export const backendReleaseVersion = "1.0.12";
 
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

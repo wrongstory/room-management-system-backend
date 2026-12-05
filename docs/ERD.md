@@ -825,6 +825,8 @@ subscription ID/version/revision을 바꾸지 않으며 secret envelope를 복�
 terminal resurrection과 임의 DELETE가 금지되고, append-only attempt/result/event는 terminal 후 90일
 bounded purge RPC만 허용한다. heartbeat는 비민감 포화 count와 safe reason만 저장한다.
 
+#636은 메이드의 배정 추가·해제 알림을 발행할 때 검증한 변경 방향과 예정 청소일을 같은 outbox 행에 기록한다. 한 행은 한 수신자의 한 객실을 가리킨다. 재시도는 해당 행의 날짜를 사용한다. 기존 행에는 요약을 소급해 채우지 않는다.
+
 ```mermaid
 erDiagram
   CLEANING_SUBMISSIONS ||--o| EARNINGS : "승인 후 1회 적립"

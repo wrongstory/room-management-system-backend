@@ -337,7 +337,49 @@ async function vapidAuthorization(
   }
   return `vapid t=${input}.${b64u(signature)}, k=${key.publicKey}`;
 }
-function safePayload(raw: string, notificationId: string): string {
+function businessPushCopy(
+  category: unknown,
+  linkKind: string,
+  summary: unknown,
+) {
+  const generic = { title: "새 업무 알림", body: "앱에서 확인해 주세요" };
+  if (
+    !summary || typeof summary !== "object" || Array.isArray(summary)
+  ) return generic;
+  const { change, serviceDate, roomCount } = summary as Record<string, unknown>;
+  const added = change === "added" &&
+    category === "cleaning_assignment_notified" &&
+    linkKind === "cleaningTarget";
+  const removed = change === "removed" &&
+    ((linkKind === "cleaningTarget" &&
+      (category === "cleaning_assignment_revoked" ||
+        category === "cleaning_assignment_rolled_over")) ||
+      (category === "assignment_cancellation_approved" &&
+        linkKind === "assignmentRequest"));
+  // Each assignment notification represents one room, even in a batch commit.
+  if (
+    Object.keys(summary).length !== 3 || roomCount !== 1 ||
+    (!added && !removed) ||
+    typeof serviceDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(serviceDate) ||
+    serviceDate.startsWith("0000")
+  ) return generic;
+  const date = new Date(`${serviceDate}T00:00:00Z`);
+  if (
+    !Number.isFinite(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== serviceDate
+  ) return generic;
+  const day = `${date.getUTCMonth() + 1}월 ${date.getUTCDate()}일`;
+  return {
+    title: added ? "청소 배정 추가" : "청소 배정 해제",
+    body: `${day} 청소할 객실 1개가 ${added ? "추가" : "해제"}됐습니다.`,
+  };
+}
+
+export function serializeWebPushPayload(
+  raw: string,
+  notificationId: string,
+): string {
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -385,8 +427,7 @@ function safePayload(raw: string, notificationId: string): string {
   const payload = JSON.stringify({
     payloadVersion: 1,
     notificationId,
-    title: "새 업무 알림",
-    body: "앱에서 확인해 주세요",
+    ...businessPushCopy(row.category, link.kind, row.assignmentSummary),
     deepLink: { kind: link.kind, entityId: link.entityId.toLowerCase() },
   });
   if (utf8(payload).length > 3072) throw new Error("WEB_PUSH_PAYLOAD_REJECTED");
@@ -435,7 +476,7 @@ export class RfcWebPushProvider {
     if (!endpoint || !key) return { outcome: "provider_configuration_error" };
     let body: Uint8Array, authorization: string, payload: string;
     try {
-      payload = safePayload(rawPayload, notificationId);
+      payload = serializeWebPushPayload(rawPayload, notificationId);
       body = await encryptWebPushAes128Gcm(
         payload,
         subscription.keys.p256dh,

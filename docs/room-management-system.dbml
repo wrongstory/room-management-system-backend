@@ -412,6 +412,7 @@ Table public.checkout_presence_incident_decisions {
   Indexes {
     (incident_id, incident_version) [unique]
     (decided_by, decided_at, id)
+    next_assignment_id [name: 'checkout_presence_decisions_next_assignment_idx']
   }
   Note: '#133 immutable business-admin decision. Existing checkout target and old assignment/attempt history are retained; extension adds occupancy-resumed history.'
 }
@@ -1762,6 +1763,8 @@ Table private.notification_delivery_outbox {
   event_family text [not null]
   delivery_status text [not null, default: 'pending']
   enqueued_at timestamptz [not null]
+  assignment_change text [note: 'Verified recipient assignment change: added or removed. Both summary fields are null for generic notifications.']
+  assignment_service_date date [note: 'Planned cleaning day frozen at enqueue; one notification is one room.']
 
   Note: '#109 immutable typed intent and #111 sole worker input. Raw service_role access is denied.'
 }
