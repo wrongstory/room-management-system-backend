@@ -250,7 +250,7 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
   });
 
   it('accepts the unchanged historical145 prefix and exact reviewed146 extension', () => {
-    expect(source.entries).toHaveLength(160);
+    expect(source.entries).toHaveLength(161);
     expect(source.entries[145]?.file).toBe('20261101235131_db_lint_source_corrections.sql');
     expect(source.entries[145]?.sha256).toBe('b7f6834b471877e8a209116e669c566320bd2d67894952947abb351149377282');
     const historical = clone(manifest) as typeof manifest & { head: string; pending: { head: string; count: number } };
@@ -274,6 +274,7 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
   it.each([
     [158, 'Only the reviewed assignment push'],
     [159, 'Only the reviewed inspection reclean decision'],
+    [160, 'Only the reviewed limited submission revision'],
   ] as const)('rejects replacement of migration at index %i even with an updated manifest digest', (index, message) => {
     const changed = clone(entries), changedManifest = clone(manifest);
     const tail = changed[index], record = changedManifest.migrations[index];

@@ -284,6 +284,14 @@ JSON operation9개를 검증했지만 raw binary upload 메서드 및 content bi
 
 ### 후속 scoped 인계 이력
 
+## 제한 계정의 앱 재시작 후 제출 (#641, 배포 후보)
+
+1. 기존 세션으로 `GET /v1/limited/attempts`를 조회하고 선택한 항목의 `attemptId`, `assignmentRevision`으로 `GET /v1/limited/attempts/{attemptId}?assignmentRevision=...`를 호출한다.
+2. 상세 응답의 `capability.kind`가 `upload_submit`이고 `allowedActions`에 `submit`이 있을 때만 최상위 `submissionRevision`을 읽는다. 0도 유효하다. 제출 요청의 `expectedRevision`에 이 값을 그대로 넣는다. 필드가 누락됐을 때는 제출을 보류한다. `assignmentRevision`과 `executionVersion`은 제출 버전을 대신할 수 없다.
+3. `finish_current`와 `evidence_upload` 응답에는 이 필드가 없다. `SUBMISSION_VERSION_CONFLICT`를 받으면 상세를 다시 조회하고 권한이 살아 있는지 확인한다. 성공 응답을 잃은 경우 기존 요청 본문·멱등 키로 재시도한다. 제출 성공 뒤에는 새 제출 권한이 종료된다.
+
+배포 순서는 통합 후보의 격리 DB 검증, 승인받은 운영 migration, API·Swagger 배포, 프런트 연결이다. 제한 계정의 신규 로그인과 사진 원본 조회 정책은 기존 계약을 따른다.
+
 ## 2026-10-03 #329 A안 handoff — 백엔드 구현 중
 
 제한 업무는 최초 제한 전환 당시의 유효·미폐기 로그인 세션으로만 재진입한다.
