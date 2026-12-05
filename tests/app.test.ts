@@ -2875,10 +2875,11 @@ describe('#633 관리자 재청소 기준', () => {
       expect(listed.json()).toEqual({ templates: catalogWithLegacy });
     } finally { await app.close(); }
   });
-  it('distinguishes a missing reclean standard from a submission version conflict', () => {
+  it('keeps the legacy inspection error distinct from a stale version without asking the admin to publish', () => {
     const missing = submissionDatabaseError({ message:'RECLEAN_TEMPLATE_NOT_CONFIGURED' });
     expect(missing).toMatchObject({ statusCode:409, code:'RECLEAN_TEMPLATE_NOT_CONFIGURED' });
     expect(missing.message).toContain('반려가 저장되지 않았습니다');
+    expect(missing.message).not.toMatch(/기준|게시/);
     expect(submissionDatabaseError({ message:'STALE_VERSION' }).message).not.toBe(missing.message);
   });
 });
