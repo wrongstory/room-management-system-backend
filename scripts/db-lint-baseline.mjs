@@ -106,7 +106,12 @@ export const CLOCK_EXPECTED_LINT = freeze([
     clockIssue('18', 'IF'), clockIssue('67', 'IF'), clockIssue('117', 'IF'),
   ] },
 ]);
-export const FINAL_EXPECTED_CATALOG = freeze([...EXPECTED_CATALOG, ...CLOCK_EXPECTED_CATALOG]);
+// Migration 162 adds the published checkout-template guard to the active preview.
+// The historical 100→101 upgrade still requires the earlier function body.
+const checkoutPreviewCatalog = EXPECTED_CATALOG.map(entry => entry.function === 'private.assignment_preview_source_reason'
+  ? { ...entry, sourceMd5: 'a061f43e98a33c1d7bf96f3be1d99d68' }
+  : entry);
+export const FINAL_EXPECTED_CATALOG = freeze([...checkoutPreviewCatalog, ...CLOCK_EXPECTED_CATALOG]);
 export const FINAL_EXPECTED_LINT = freeze([...EXPECTED_LINT, ...CLOCK_EXPECTED_LINT]);
 export const FINAL_EXPECTED_WARNING_COUNT = 19;
 
