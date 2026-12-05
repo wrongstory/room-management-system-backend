@@ -1,10 +1,9 @@
-## #633 검수 반려 및 재청소 기준 관리 (운영 배포 전)
+## #633 관리자의 검수 반려로 재청소 배정 (후속 DB 변경 배포 전)
 
-- 업무 관리자는 `GET /v1/admin/reclean-templates` 응답의 `templates.roomTypes`에서 타입별 게시 상태를 확인한다. 처음이면 `expectedVersion=0`이다.
-- 타입을 선택하고 지시문과 소요 시간을 입력한 뒤 확인하여 `POST /v1/admin/reclean-templates`를 호출한다. JSON 필드는 `roomTypeCode`, `instructions`, `durationMinutes`, `expectedVersion`이다. 게시 요청마다 `Idempotency-Key`를 발급하고 같은 요청 재전송 시 재사용한다. 성공은 201이다. 다른 관리자가 먼저 게시했으면 새 버전을 조회하여 변경 내용을 검토한다.
-- 검수 반려가 `RECLEAN_TEMPLATE_NOT_CONFIGURED`이면 해당 타입의 기준이 없어 반려가 저장되지 않았음을 알린다. 기준 게시 후 상세를 새로 읽고 여전히 검수 대기일 때만 관리자가 반려를 다시 확정한다. `STALE_VERSION`은 최신 상세·목록을 다시 읽는다. 게시만으로 반려하거나 알림을 보내지 않는다.
-- 메이드 배정 카드의 선택 필드 `recleanInstructions`는 재청소 배정 당시의 작업 지시문이다. 일반 청소와 과거 지시문 없는 배정에서는 생략한다. 지시문은 일반 텍스트로 표시한다.
-- API·DB 배포 확인 후 화면을 연결한다. [검수 절차](SUBMISSION_INSPECTION.md) · [프런트 인계 #363](https://github.com/makee-ham/room-management-system/issues/363)
+- 관리자가 검수 대기 제출을 보고 재청소가 필요하면 기존 `POST /v1/inspections/{submissionId}/reject`를 호출한다. 일반 반려는 `{"reasonCode":"QUALITY_REWORK"}`를 사용할 수 있다. 화면에서 기준 조회나 게시를 선행하거나 지시문·소요 시간을 입력받을 필요가 없다.
+- 같은 제출의 동일 반려 재시도에는 같은 `Idempotency-Key`를 사용한다. 성공하면 원 담당자에게 재청소 한 건이 배정된다. 메이드의 기존 제출과 사진은 그대로다. `STALE_VERSION`이면 검수 상세를 새로 읽어 다른 관리자의 처리 결과를 확인한다.
+- 기존 타입별 지시가 있는 재청소 카드에는 선택 필드 `recleanInstructions`를 표시할 수 있다. 값이 없어도 재청소를 진행할 수 있다.
+- 158번만 적용된 환경에서 옛 오류 `RECLEAN_TEMPLATE_NOT_CONFIGURED`가 오면 반려 미처리로 안내한다. 운영자에게 별도 기준 작성을 요구하지 않는다. [검수 절차](SUBMISSION_INSPECTION.md) · [프런트 인계 #363](https://github.com/makee-ham/room-management-system/issues/363)
 
 ## #589 런타임 버전 구분 — 개발 후보
 

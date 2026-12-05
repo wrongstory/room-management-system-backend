@@ -26,7 +26,7 @@ function requestHash(value: unknown): string {
 export function submissionDatabaseError(error: { message?: string } | null): AppError {
   const code = error?.message ?? '';
   if (code === 'RECLEAN_TEMPLATE_NOT_CONFIGURED') {
-    return new AppError(409, code, '이 객실 타입에 게시된 재청소 기준이 없어 반려가 저장되지 않았습니다. 기준을 게시한 뒤 다시 반려해 주세요.');
+    return new AppError(409, code, '반려가 저장되지 않았습니다. 문의 번호를 운영 담당자에게 알려 주세요.');
   }
   const status: Record<string, number> = {
     ROOM_ISSUE_REPORT_ACCESS_REQUIRED: 403, INVALID_ROOM_ISSUE_REPORT: 400, ROOM_ISSUE_EVIDENCE_INVALID: 409,
