@@ -38,6 +38,14 @@ describe('operation admission control and terminal evidence', () => {
     }
     expect(admissionConfig('required', config.target, '10000')).toEqual(config);
   });
+  it('keeps catalog preview read-only and stops catalog application during maintenance', async () => {
+    const f = fixture('MAINTENANCE');
+    const routeFor = (action: string) => httpAdmissionRoute('POST', '/v1/developer/room-catalog/import/' + action);
+    await expect(beginHttpAdmission({ ...f.input, route: routeFor('preview') })).resolves.toBeUndefined();
+    expect(f.rpc).not.toHaveBeenCalled();
+    await expect(beginHttpAdmission({ ...f.input, route: routeFor('apply') })).rejects.toThrow(HttpAdmissionError);
+    expect(f.rpc.mock.calls.map(([name]) => name)).toEqual(['get_operation_admission_control']);
+  });
   it('disabled performs no observation or identity calls', async () => {
     const f = fixture();
     expect(await beginHttpAdmission({ ...f.input, config: undefined })).toBeUndefined();

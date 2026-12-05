@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../src/domain/actor.js';
 import { AppError } from '../src/lib/app-error.js';
 import { frozenSchedule } from './fixtures/assignment-schedule.js';
+import { flatTemplateRequest } from './fixtures/cleaning-template-contract.js';
 import { createAssignmentRoutes } from '../src/modules/assignments/assignment.routes.js';
 import {
   type AssignmentService,
@@ -700,4 +701,29 @@ it('exposes frozen reclean instructions only on authorized reclean assignment ca
     const ordinary = await subject.history(actor, targetIds[0] as string);
     expect(ordinary[0]).not.toHaveProperty('recleanInstructions');
   }
+});
+
+it('returns the frozen checkout directions for each authored role on the maid list and detail', async () => {
+  const instructions = [
+    { slotKey: 'cleaning-proof', description: '테라스 창틀 확인' },
+    { slotKey: 'bomb-proof', description: '오염 부위를 촬영' },
+    { slotKey: 'issue-proof', description: '파손 부분 기록' }
+  ];
+  const photoSlots = flatTemplateRequest.slots.map((slot, i) => ({ ...slot, ...instructions[i], internalId: 'fixture-only' }));
+  const subject = service({ cleaning_targets: targets.map(target => ({ ...target,
+    template_snapshot: { ...target.template_snapshot, version: 9, photoSlots }
+  })) });
+  const checkoutId = targetIds[0], recleanId = targetIds[3];
+  if (!checkoutId || !recleanId) throw new Error('Missing checkout/reclean fixtures');
+  for (const actor of [maid, admin]) {
+    const cards = await subject.list(actor, { serviceDate: '2026-09-20' });
+    expect(cards.find(card => (card as { cleaningTargetId: string }).cleaningTargetId === targetIds[0]))
+      .toHaveProperty('checkoutInstructions', instructions);
+    expect((await subject.history(actor, checkoutId))[0]).toHaveProperty('checkoutInstructions', instructions);
+    expect((await subject.history(actor, recleanId))[0]).not.toHaveProperty('checkoutInstructions');
+  }
+  await expect(subject.history({ ...maid, profileId: otherMaidId }, checkoutId))
+    .rejects.toMatchObject({ statusCode: 403 });
+  const historical = await service().history(maid, checkoutId);
+  expect(historical[0]).not.toHaveProperty('checkoutInstructions');
 });

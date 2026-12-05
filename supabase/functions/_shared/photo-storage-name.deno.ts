@@ -18,6 +18,12 @@ Deno.test("storage names preserve canonical categories, bigint sequence and Unic
       ) throw new Error("Unicode server filename header changed");
     }
   }
+  for (const room of ["1", "001", "0001", "1234"]) {
+    const name = `2026-10-05_특이사항_${room}_01.jpg`;
+    if (photoStorageFileName(name, "image/jpeg") !== name) {
+      throw new Error("room number changed in the photo filename");
+    }
+  }
   if (photoStorageFileName(null, "image/jpeg") !== null) {
     throw new Error("legacy identity must not be backfilled");
   }
@@ -39,7 +45,7 @@ Deno.test("storage names fail closed on untrusted dates, type, path, extension a
       "2026-10-05_일반방_350_01.webp",
       "2026-10-05_일반방_350_01.jpg\r\nX-Secret: value",
       "../2026-10-05_일반방_350_01.jpg",
-      "2026-10-05_일반방_35_01.jpg",
+      "2026-10-05_일반방_12345_01.jpg",
       "2026-10-05_일반방_350_01.JPG",
       "",
       1,

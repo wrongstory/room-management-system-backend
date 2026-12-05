@@ -2,6 +2,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const roomReadyExtension = {
+  previewDeveloperRoomCatalogImport: { path: '/v1/developer/room-catalog/import/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null },
+  applyDeveloperRoomCatalogImport: { path: '/v1/developer/room-catalog/import/apply', hashMode: 'CALLER', rpc: 'apply_developer_room_catalog_import', commandName: 'developer.room_catalog.import' },
   publishRecleanTemplate: { path: '/v1/admin/reclean-templates', hashMode: 'CALLER', rpc: 'publish_reclean_cleaning_template', commandName: 'cleaning_template.publish_reclean' },
   confirmSheetRoomPin: { path: '/v1/rooms/{roomId}/pin-recovery/confirm-sheet', hashMode: 'NONE', rpc: null, commandName: null },
   requestCurrentDeviceTestPush: { path: '/v1/push-subscriptions/{subscriptionId}/test', hashMode: 'CALLER', rpc: 'request_current_device_test_push', commandName: 'web_push.test' },
@@ -31,6 +33,8 @@ export function admissionRouteRows(routes) {
     if (route.sqlExtension !== undefined) {
       const expected = roomReadyExtension[route.routeId];
       const extensionName = {
+        previewDeveloperRoomCatalogImport: 'ROOM_CATALOG_IMPORT_632',
+        applyDeveloperRoomCatalogImport: 'ROOM_CATALOG_IMPORT_632',
         publishRecleanTemplate: 'RECLEAN_TEMPLATE_PUBLICATION_633',
         requestCurrentDeviceTestPush: 'CURRENT_DEVICE_TEST_PUSH_622',
         confirmSheetRoomPin: 'ROOM_PIN_RECOVERY_625',

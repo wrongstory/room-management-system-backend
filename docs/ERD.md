@@ -1623,3 +1623,7 @@ head는 actor/project/key UNIQUE와 불변 header, CAS version/hash를 가지며
 ### 2026-11-02 이번 주 가능일 승인 요청
 
 `availability_change_requests.availability_version_id`는 미제출자의 최초 요청에 한해 nullable이고 `source_version=0`과 묶인 CHECK로 제한한다. 기존 요청의 composite source FK와 메이드·주차 pending unique index는 유지한다. 최초 승인 전에는 availability version/day/candidate를 생성하지 않는다. 승인 시 새 version, 7개 day, 결정·감사·receipt를 한 transaction으로 기록한다. 현재 주 직접 submit은 차단하며 다음 주 submit은 유지한다. 지난 날짜는 양방향 변경 금지, 승인 시 활성 메이드·현재 주·CAS·통보 배정을 재검증한다. 반려는 stale/지난 주 요청도 sourceVersion에 맞게 종결할 수 있다. 이 변경은 개발 migration 후보이며 Full DB NOT RUN이다.
+
+## #632 객실·타입 일괄 등록 후보
+
+새 단건·일괄 등록과 청소 사진·특이사항 증빙은 1~4자리 호실 문자열을 보존한다. 호실 정규화로 기존 객실이나 사진을 재작성하지 않는다. 미리보기는 카탈로그를 읽고 5분 확인값을 발급한다. 서명 키 한 행은 서버 전용 테이블 `private.room_import_signing_key`에 둔다. 확정 성공 시에만 `private.developer_catalog_previews`에 사용한 확인값과 지문을 남긴다. 전용 시트 전체 재동기화의 운영 전제는 [일괄 등록 계약](ROOM_CATALOG_IMPORT_632.md)에 기록한다.

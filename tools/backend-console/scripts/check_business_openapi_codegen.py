@@ -166,8 +166,9 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 372
-        or len(set(codes)) != 372
+        len(codes) != 374
+        or len(set(codes)) != 374
+        or not {"INVALID_ROOM_IMPORT", "DEVELOPER_ROOM_CATALOG_FAILED"}.issubset(codes)
         or "POST_APPROVAL_ROOM_ISSUE_EVIDENCE_RETRY_REQUIRED" not in codes
         or "AUTH_CONTEXT_UNAVAILABLE" not in codes
         or "AVAILABILITY_APPROVAL_REQUIRED" not in codes
@@ -178,7 +179,7 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
     ):
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
-            "인증·객실 정정·배정 메모·가능일 승인 오류를 포함한 372개여야 합니다."
+            "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록 오류를 포함해 374개여야 합니다."
         )
 
 
@@ -572,6 +573,9 @@ for case in cases:
     orders.add(actual_order)
 if len(orders) != 6:
     raise RuntimeError('Generated client collapsed distinct input array orders')
+custom = dict(cases[0]['body'], roomTypeCode='customSuite632')
+if PublishCleaningTemplateRequest.from_dict(custom).to_dict() != custom:
+    raise RuntimeError('Generated client changed the imported room type code')
 print('Python template codegen: six shared permutations preserve every field and input array order')
 """
     subprocess.run(  # noqa: S603
@@ -671,8 +675,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 167:
-        raise RuntimeError("전체 source OpenAPI path 수가 167개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 170:
+        raise RuntimeError("전체 source OpenAPI path 수가 170개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -681,9 +685,20 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 182:
-        raise RuntimeError("전체 source OpenAPI operation 수가 182개와 다릅니다.")
+    if operation_count != 185:
+        raise RuntimeError("전체 source OpenAPI operation 수가 185개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
+    for action, method, operation in (
+        ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),
+        ("preview", "post", "previewDeveloperRoomCatalogImport"),
+        ("apply", "post", "applyDeveloperRoomCatalogImport"),
+    ):
+        import_path = f"/v1/developer/room-catalog/import/{action}"
+        if paths.get(import_path, {}).get(method, {}).get("operationId") != operation:
+            raise RuntimeError(f"객실 일괄 등록 계약 누락: {method} {import_path}")
+    room_number = schemas["DeveloperRoomCreateRequest"]["properties"]["roomNumber"]
+    if room_number.get("type") != "string" or room_number.get("pattern") != "^[0-9]{1,4}$":
+        raise RuntimeError("신규 호실 번호는 1~4자리 숫자 문자열이어야 합니다.")
     check_post_approval_contract(document)
     check_room_ready_contract(document)
     check_assignment_instruction_contract(document)
@@ -1062,7 +1077,7 @@ def main() -> None:
             encoding="utf-8"
         )
         for field in (
-            "room_type_code: CleaningTemplateRoomTypeCode",
+            "room_type_code: str",
             'cleaning_kind: Literal["checkout"]',
             "expected_version: int",
             "slots: list[",

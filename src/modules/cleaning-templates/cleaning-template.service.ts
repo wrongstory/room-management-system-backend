@@ -4,7 +4,9 @@ import { requestHash } from '../../lib/command.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
 import { z } from 'zod';
 
-export type CheckoutRoomTypeCode = 'standard' | 'premium' | 'oceanPremium' | 'oceanFamily';
+export type CheckoutRoomTypeCode = string;
+export const builtinRoomTypes = ['standard', 'premium', 'oceanPremium', 'oceanFamily'] as const;
+export const roomTypeCodeSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
 
 export interface CleaningTemplateSlot {
   slotKey: string;
@@ -58,7 +60,6 @@ export interface CleaningTemplateService {
   ): Promise<PublishedCleaningTemplate>;
 }
 
-const roomTypeCodeSchema = z.enum(['standard', 'premium', 'oceanPremium', 'oceanFamily']);
 const currentSlotCounts: Record<CheckoutRoomTypeCode, number> = {
   standard: 9,
   premium: 10,
@@ -143,8 +144,9 @@ function expectedSlotCount(
 ): number | null {
   const contract = templateContract(version, slots);
   if (contract === null) return null;
-  if (contract === 'flat') return 3;
-  return contract === 'a' ? currentSlotCounts[roomTypeCode] : legacySlotCounts[roomTypeCode];
+  if (contract === 'flat') return Object.hasOwn(currentSlotCounts, roomTypeCode) || validCatalogCheckoutSlots(slots) ? 3 : null;
+  if (!Object.hasOwn(currentSlotCounts, roomTypeCode)) return null;
+  return (contract === 'a' ? currentSlotCounts[roomTypeCode] : legacySlotCounts[roomTypeCode]) ?? null;
 }
 export function validFlatSlots(slots: CleaningTemplateSlot[]): boolean {
   return slots.length === 3 && ['cleaning-proof', 'bomb-proof', 'issue-proof'].every((key, index) => {
@@ -152,6 +154,11 @@ export function validFlatSlots(slots: CleaningTemplateSlot[]): boolean {
     return slot?.slotKey === key && slot.displayOrder === index && slot.required === (index === 0) &&
       slot.maxPhotos === (index === 0 ? 20 : 10);
   });
+}
+export function validCatalogCheckoutSlots(slots: CleaningTemplateSlot[]): boolean {
+  return validFlatSlots(slots) && Boolean(slots[0]?.description) && slots.every((slot, index) =>
+    slot.label === ['청소 사진', '폭탄방 증빙', '특이사항 증빙'][index] &&
+    slot.description?.trim() === slot.description && slot.section === undefined && slot.instanceKey === undefined);
 }
 function validAContractSlots(slots: CleaningTemplateSlot[]): boolean {
   return !slots.some((slot) => slot.slotKey === 'entry-number') &&
@@ -181,10 +188,10 @@ const roomTypeSchema = z.object({
 });
 const catalogSchema = z.object({
   cleaningKind: z.literal('checkout'),
-  roomTypes: z.array(roomTypeSchema).length(4)
+  roomTypes: z.array(roomTypeSchema).min(4)
 }).strict().superRefine((catalog, context) => {
-  const expected = roomTypeCodeSchema.options;
-  if (catalog.roomTypes.some((room, index) => room.roomTypeCode !== expected[index])) {
+  const codes = catalog.roomTypes.map((room) => room.roomTypeCode);
+  if (new Set(codes).size !== codes.length || builtinRoomTypes.some((code, i) => codes[i] !== code)) {
     context.addIssue({ code: 'custom', message: 'invalid room type catalog order' });
   }
 });
@@ -235,6 +242,7 @@ export function templateSessionId(accessToken: string): string {
 
 function templateError(error: { message?: string } | null): AppError {
   const code = error?.message ?? '';
+  if (code === 'ROOM_TYPE_NOT_FOUND') return new AppError(404, code, '활성 객실 유형을 찾을 수 없습니다.');
   if (code === 'SESSION_REVOKED') {
     return new AppError(401, code, '로그인이 만료되었습니다. 다시 로그인해 주세요.');
   }

@@ -45,6 +45,8 @@ import { checkoutIncidentCollectionGuard, createCheckoutIncidentRoutes } from '.
 import { type CheckoutIncidentService, SupabaseCheckoutIncidentService } from './modules/checkout-incidents/checkout-incident.service.js';
 import { RecleanTemplates } from './modules/cleaning-templates/reclean-templates.js';
 import { createRecleanTemplateRoutes } from './modules/cleaning-templates/reclean-template.routes.js';
+import { createRoomCatalogImportRoutes } from './modules/rooms/room-catalog-import.routes.js';
+import { RoomCatalogImportService } from './modules/rooms/room-catalog-import.js';
 import { createCleaningTemplateRoutes } from './modules/cleaning-templates/cleaning-template.routes.js';
 import {
   type CleaningTemplateService,
@@ -97,6 +99,7 @@ export interface AppServices {
   assignments?: AssignmentService;
   assignmentPreview?: AssignmentPreviewService;
   rooms: RoomService;
+  roomCatalogImport?: RoomCatalogImportService;
   roomPinSheetOperations?: RoomPinSheetOperationsService;
   roomPinTransfer?: RoomPinTransfer;
   roomPinRecovery?: RoomPinRecovery;
@@ -189,6 +192,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     services = {
       auth: new SupabaseAuthService(clients, options.env.ACCOUNT_PHONE_PEPPER),
       accounts: new SupabaseAccountService(clients, options.env.ACCOUNT_PHONE_PEPPER),
+      roomCatalogImport: new RoomCatalogImportService((name, args) => clients.admin.rpc(name, args), requestHash,
+        (status, code, message) => new AppError(status, code, message)),
       availability: new SupabaseAvailabilityService(clients),
       resetPreview: new SupabaseResetPreviewService(async (name, args, signal) => {
         const { data, error } = await clients.admin.rpc(name, args).abortSignal(signal);
@@ -436,6 +441,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     await app.register(createRoomPinTransferRoutes(services.roomPinTransfer), { prefix: '/v1/rooms/pins' });
   }
   await app.register(createDeveloperRoomCatalogRoutes(services.rooms), { prefix: '/v1/developer' });
+  if (services.roomCatalogImport) {
+    await app.register(createRoomCatalogImportRoutes(services.roomCatalogImport), { prefix: '/v1/developer/room-catalog/import' });
+  }
   if (services.resetPreview) await app.register(createDeveloperResetPreviewRoutes(services.resetPreview), { prefix: '/v1/developer' });
   if (services.roomPinSheetOperations) {
     await app.register(createRoomPinSheetOperationsRoutes(services.roomPinSheetOperations), {

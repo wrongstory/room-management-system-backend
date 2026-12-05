@@ -132,7 +132,7 @@ const developerCapacityCommitSchema = developerCapacitySchema.and(z.object({
   reasonCode: z.literal('CAPACITY_POLICY_CHANGE')
 }).strict());
 const developerRoomCreateSchema = z.object({
-  roomNumber: z.string().trim().regex(/^[0-9]{1,20}$/),
+  roomNumber: z.string().trim().regex(/^[0-9]{1,4}$/),
   roomTypeId: z.uuid(),
   expectedRoomTypeVersion: expectedVersionSchema,
   reasonCode: z.literal('ROOM_CATALOG_ADD')

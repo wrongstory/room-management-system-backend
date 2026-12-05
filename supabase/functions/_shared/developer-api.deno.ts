@@ -787,7 +787,7 @@ Deno.test("developer capacity and room creation preserve CAS and idempotency inp
       method: "POST",
       headers: { "idempotency-key": "room-create-001" },
       body: JSON.stringify({
-        roomNumber: "516",
+        roomNumber: "0001",
         roomTypeId,
         expectedRoomTypeVersion: 3,
         reasonCode: "ROOM_CATALOG_ADD",
@@ -795,6 +795,30 @@ Deno.test("developer capacity and room creation preserve CAS and idempotency inp
     }),
     clients,
     actor,
+  );
+  let invalid: unknown;
+  try {
+    await createDeveloperRoom(
+      new Request("https://example.test", {
+        method: "POST",
+        headers: { "idempotency-key": "room-create-002" },
+        body: JSON.stringify({
+          roomNumber: "12345",
+          roomTypeId,
+          expectedRoomTypeVersion: 3,
+          reasonCode: "ROOM_CATALOG_ADD",
+        }),
+      }),
+      clients,
+      actor,
+    );
+  } catch (error) {
+    invalid = error;
+  }
+  assert(
+    invalid instanceof EdgeError && invalid.status === 400 &&
+      calls.length === 3,
+    "five digits rejected before storage",
   );
   assert(calls[0].parameters.p_expected_version === 3, "preview CAS");
   assert(
@@ -806,7 +830,7 @@ Deno.test("developer capacity and room creation preserve CAS and idempotency inp
     "capacity request hash",
   );
   assert(
-    calls[2].parameters.p_room_number === "516",
+    calls[2].parameters.p_room_number === "0001",
     "room number stays a string",
   );
   assert(

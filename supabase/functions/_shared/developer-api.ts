@@ -388,9 +388,9 @@ export async function createDeveloperRoom(
   ]);
   if (
     typeof body.roomNumber !== "string" ||
-    !/^[0-9]{1,20}$/.test(body.roomNumber.trim())
+    !/^[0-9]{1,4}$/.test(body.roomNumber.trim())
   ) {
-    catalogValidation("roomNumber는 1~20자리 숫자여야 합니다.");
+    catalogValidation("roomNumber는 1~4자리 숫자여야 합니다.");
   }
   if (
     typeof body.roomTypeId !== "string" || !uuidPattern.test(body.roomTypeId)

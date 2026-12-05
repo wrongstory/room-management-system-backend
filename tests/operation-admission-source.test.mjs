@@ -13,7 +13,11 @@ const receipt = routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.has
 describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
-    expect(receipt).toHaveLength(71);
+    expect(receipt).toHaveLength(72);
+    expect(routes.find(r => r.routeId === 'applyDeveloperRoomCatalogImport')).toMatchObject({
+      path: '/v1/developer/room-catalog/import/apply', rpc: 'apply_developer_room_catalog_import',
+      commandName: 'developer.room_catalog.import', authority: 'ACTIVE_SESSION', hashMode: 'CALLER',
+    });
     expect(routes.find(r => r.routeId === 'publishRecleanTemplate')).toMatchObject({
       path: '/v1/admin/reclean-templates', method: 'POST', authority: 'ACTIVE_SESSION',
       rpc: 'publish_reclean_cleaning_template', commandName: 'cleaning_template.publish_reclean',
@@ -23,7 +27,10 @@ describe('finite HTTP admission SQL contract', () => {
       path: '/v1/rooms/{roomId}/pin-recovery/confirm-sheet', method: 'POST',
       hashMode: 'NONE', rpc: null, authority: 'ACTIVE_SESSION', sqlExtension: 'ROOM_PIN_RECOVERY_625',
     });
-    expect(routes.filter(r => r.hashMode === 'READ_ONLY')).toHaveLength(7);
+    expect(routes.filter(r => r.hashMode === 'READ_ONLY')).toHaveLength(8);
+    expect(routes.find(r => r.routeId === 'previewDeveloperRoomCatalogImport')).toMatchObject({
+      path: '/v1/developer/room-catalog/import/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null,
+    });
     expect(routes.filter(r => r.hashMode === 'ATOMIC_RPC')).toHaveLength(1);
   });
   it('never grants ordinary admission to read-only or same-transaction dispatch routes', () => {

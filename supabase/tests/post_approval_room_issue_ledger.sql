@@ -1,6 +1,11 @@
 begin;
 -- Source-authored pgTAP candidate; NOT RUN until root installs the exact dependency union.
 select no_plan();
+-- Exercise long room numbers using the real evidence command and folder registry.
+-- Kept outside the shared fixture used on historical schemas.
+insert into public.rooms(room_number,room_type_id)
+select n, rt.id from public.room_types rt cross join (values ('0'),('0001')) as x(n)
+where rt.code='standard';
 -- BEGIN POST APPROVAL ROOM ISSUE SHARED FIXTURE
 create function pg_temp.lid(n integer) returns uuid language sql immutable as $$
   select ('b3360000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid $$;
@@ -269,6 +274,16 @@ savepoint admission_retry_cas;
 savepoint upload_handover;
 select pg_temp.save_late(p_client=>6097,p_key=>md5('handover-draft')||md5('handover-draft-key'));
 insert into late_results values('handover-operation',pg_temp.typed_upload(6097,6297,0,0,false));
+select matches((select obj.file_name from late_results r join private.post_approval_issue_provider_objects obj
+  on obj.operation_id=(r.value->>'operationId')::uuid where r.label='handover-operation'
+  and obj.room_number='0001' and obj.provider_file_id='synthetic_336_file_6297'),
+  '^[0-9]{4}-[0-9]{2}-[0-9]{2}_특이사항_0001_[0-9]{2,}[.]jpg$',
+  'that typed evidence upload reserves a date, category and exact four-digit room in its provider filename');
+select is((select folder.scope_room_number from late_results r join private.post_approval_issue_provider_objects obj
+  on obj.operation_id=(r.value->>'operationId')::uuid join private.post_approval_issue_folder_bindings b
+  on b.operation_id=obj.operation_id and b.scope='room' join private.photo_drive_folder_identities folder
+  on folder.id=b.folder_registry_id and folder.provider_folder_id=obj.provider_folder_id
+  where r.label='handover-operation'),'0001','that same evidence object is bound to its exact room folder');
 create function pg_temp.handover(p_actor integer default 1,p_session integer default 201,p_version integer default 1,
   p_key text default '9',p_hash text default '8',p_fence text default '7') returns jsonb language sql as $$
   select public.handover_post_approval_room_issue_evidence_upload(pg_temp.lid(p_actor),pg_temp.lid(p_session),
@@ -564,7 +579,8 @@ select throws_ok($$select public.get_post_approval_room_issue_draft(pg_temp.lid(
 select throws_ok($$select public.prepare_post_approval_room_issue_evidence_delete(pg_temp.lid(2),pg_temp.lid(202),(select (value->>'operationId')::uuid from late_results where label='accepted'),1,repeat('f',64))$$,
   '40001','POST_APPROVAL_ROOM_ISSUE_DELETE_NOT_ALLOWED','live accepted business evidence is never orphan');
 select throws_ok($$select public.get_post_approval_room_issue_evidence_content(pg_temp.lid(3),pg_temp.lid(203),pg_temp.lid(6210),1)$$,'42501','POST_APPROVAL_ROOM_ISSUE_ACCESS_REQUIRED','other maid cannot read typed evidence');
-select lives_ok($$select public.get_post_approval_room_issue_evidence_content(pg_temp.lid(1),pg_temp.lid(201),pg_temp.lid(6210),1)$$,'active admin can read exact typed evidence');
+select is(public.get_post_approval_room_issue_evidence_content(pg_temp.lid(1),pg_temp.lid(201),pg_temp.lid(6210),1)->>'fileId',
+  'synthetic_336_file_6210','authorized read resolves the exact accepted provider object for the four-digit room');
 savepoint shared_admin_finalization;
 insert into late_results values('admin-report',public.finalize_post_approval_room_issue_report(pg_temp.lid(1),pg_temp.lid(201),pg_temp.lid(4002),pg_temp.lid(6010),1,1,'synthetic memo',
   jsonb_build_array(jsonb_build_object('evidenceId',pg_temp.lid(6210),'revision',1,'displayOrder',0)),repeat('2',64),repeat('3',64)));

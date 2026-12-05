@@ -812,7 +812,7 @@ function roomError(error: { message?: string } | null): AppError {
     return new AppError(404, 'ROOM_TYPE_NOT_FOUND', '객실 유형을 찾을 수 없습니다.');
   }
   if (message.includes('INVALID_ROOM_NUMBER')) {
-    return new AppError(400, 'INVALID_ROOM_NUMBER', '객실 번호는 1~20자리 숫자여야 합니다.');
+    return new AppError(400, 'INVALID_ROOM_NUMBER', '객실 번호는 1~4자리 숫자여야 합니다.');
   }
   if (message.includes('CHECKOUT_INCIDENT_OPEN')) {
     return new AppError(409, 'CHECKOUT_INCIDENT_OPEN', '퇴실 미진행 사건을 관리자가 처리한 뒤 PIN 작업을 진행해 주세요.');
