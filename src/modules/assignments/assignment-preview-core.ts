@@ -1067,20 +1067,26 @@ export async function optimizeAssignmentPreview(
   // cluster would greatly improve the whole plan. Include a farthest-first
   // start so separated room clusters each get a seed before nearby rooms fill.
   const spatialOrder: PreviewTarget[] = [];
-  const spatialPending = [...candidates].sort(compareLocation);
-  while (spatialPending.length) {
-    const separation = (t: PreviewTarget) =>
-      spatialOrder.length
-        ? required(
-          spatialOrder.map((seed) => routeDelta(seed, t)).sort(compareLeg)[0],
-        )
-        : { zones: 0, floorKnown: false, floorDistance: 0, distance: 0 };
-    const gaps = new Map(spatialPending.map((t) => [t, separation(t)]));
-    spatialPending.sort((a, b) =>
-      compareLeg(required(gaps.get(b)), required(gaps.get(a))) ||
-      compareLocation(a, b)
-    );
-    spatialOrder.push(required(spatialPending.shift()));
+  const byLocation = [...candidates].sort(compareLocation);
+  const firstSeed = byLocation.shift();
+  if (firstSeed) {
+    spatialOrder.push(firstSeed);
+    const pending = byLocation.map((target) => ({
+      target,
+      nearest: routeDelta(firstSeed, target),
+    }));
+    while (pending.length) {
+      pending.sort((a, b) =>
+        compareLeg(b.nearest, a.nearest) || compareLocation(a.target, b.target)
+      );
+      const seed = required(pending.shift()).target;
+      spatialOrder.push(seed);
+      // Only the newest seed can shorten a remaining target's nearest leg.
+      for (const entry of pending) {
+        const leg = routeDelta(seed, entry.target);
+        if (compareLeg(leg, entry.nearest) < 0) entry.nearest = leg;
+      }
+    }
   }
   const orders = [
     [...candidates].sort((a, b) =>
