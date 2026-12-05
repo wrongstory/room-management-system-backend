@@ -202,6 +202,27 @@ describe("assignment preview pure optimizer", () => {
     }
   });
 
+  it("preserves the recommended routes when an earlier seed is closer than the newest seed", async () => {
+    const rooms: [string, string, number][] = [
+      ["101", "B", 16000], ["111", "C", 16000], ["121", "B", 20000],
+      ["201", "C", 16000], ["211", "A", 30000], ["221", "C", 16000],
+      ["301", "A", 30000], ["311", "A", 16000],
+    ];
+    const s = snapshot(rooms.map(([roomNumber, elevatorZone, feeSnapshot]) =>
+      target(roomNumber, { roomNumber, elevatorZone, feeSnapshot })
+    ));
+    s.maids.push({ ...required(s.maids[0]), maidProfileId: "c", maidDisplayName: "c" });
+    const history = new Map(s.maids.map((maid) => [maid.maidProfileId, 0]));
+    const preview = await optimizeAssignmentPreview(s, "nearest-regression", "balanced_zone_fee", history);
+    expect(preview.proposedAssignments.map((row) =>
+      [row.maidProfileId, row.roomNumber, row.proposedSequenceNumber]
+    )).toEqual([
+      ["a", "301", 1], ["a", "311", 2],
+      ["b", "101", 1], ["b", "121", 2], ["b", "211", 3],
+      ["c", "111", 1], ["c", "201", 2], ["c", "221", 3],
+    ]);
+  });
+
   it("only mixes elevators when needed to reduce the one-fee excess", async () => {
     const s = snapshot([101,102,103,104,105,606].map((n, i) => target(String(n), {
       roomNumber: String(n), elevatorZone: i < 5 ? "A" : "C", feeSnapshot: 20000,
