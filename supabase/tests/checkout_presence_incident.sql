@@ -519,6 +519,11 @@ select is((select count(*)::integer from private.notification_delivery_outbox ou
   where notice.recipient_profile_id=pg_temp.iid(3)
     and notice.event_family in ('checkout.presence_resolved_maid','assignment.commit_notified')),2,
   'informational resolution and actionable assignment each enqueue exactly one typed delivery');
+select is((select jsonb_build_array(o.assignment_change,o.assignment_service_date)
+ from private.notification_delivery_outbox o join public.notifications n on n.id=o.notification_id
+ where n.recipient_profile_id=pg_temp.iid(3) and o.event_family='assignment.commit_notified'),
+ (select jsonb_build_array('added'::text,(decision_available_from at time zone 'Asia/Seoul')::date) from incident_fixture),
+ 'replacement work uses the incident decision schedule even without a commit-notify audit');
 select ok(exists(select 1 from public.notifications
   where recipient_profile_id=pg_temp.iid(2) and event_family='checkout.presence_previous_maid_resolved'
     and not requires_action),

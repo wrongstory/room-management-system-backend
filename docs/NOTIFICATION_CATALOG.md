@@ -164,8 +164,8 @@ config가 발급한 10분 opaque proof는 exact actor/profile/live session, key 
 결합하며 register는 client version 입력을 받지 않는다. 회전 overlap은 bounded prior keyring에 남은 proof만
 허용하고 removed/unknown/expired/tampered/cross-session proof는 fail-closed한다.
 
-provider plaintext는 catalog의 원문 title/body/category를 전달하지 않는다. 잠금화면 문구는
-`새 업무 알림`과 `앱에서 확인해 주세요`로 고정하고, data payload는 `payloadVersion=1`, stable
+provider plaintext는 catalog의 원문 title/body/category를 전달하지 않는다. 일반 잠금화면 문구는
+`새 업무 알림`과 `앱에서 확인해 주세요`이며, 아래 청소 배정 요약과 기기 테스트에는 전용 문구가 있다. 업무 알림의 data payload는 `payloadVersion=1`, stable
 `notificationId`, 아래 source-controlled deep-link kind 중 하나와 entity UUID만 허용한다.
 
 - `cleaningTarget`
@@ -174,6 +174,24 @@ provider plaintext는 catalog의 원문 title/body/category를 전달하지 않�
 - `complaintCase`
 - `payrollCycle`
 - `payrollProfile`
+- `availabilityRequest`
+
+### 청소 배정 잠금화면 요약
+
+#636의 서버·모바일 표시 계약이다. 운영 반영과 iOS·Android 수신 확인은 [프런트 인계 이슈](https://github.com/makee-ham/room-management-system/issues/364)에서 추적한다.
+
+메이드가 배정을 새로 통보받거나 통보된 배정이 해제되면 서버가 그 수신자의 변경 방향과 예정 청소일로 잠금화면 문구를 만든다. 담당 교체 시 이전 담당자는 해제, 새 담당자는 추가를 받는다. 취소 신청은 승인되어 배정이 해제된 시점에 해제로 표시한다. 자정 이월로 담당이 해제되면 기존에 맡았던 청소일이 표시된다.
+
+| 사건 | 제목 | 본문 예시 |
+| --- | --- | --- |
+| 배정 추가 | 청소 배정 추가 | 12월 5일 청소할 객실 1개가 추가됐습니다. |
+| 배정 해제 | 청소 배정 해제 | 12월 5일 청소할 객실 1개가 해제됐습니다. |
+
+청소 날짜는 해당 배정 통보의 예정일을 사용한다. 10월에 퇴실한 방을 12월 5일 청소하도록 통보했다면, 12월 6일에 푸시가 도착해도 본문에는 12월 5일이 표시된다. 일괄 통보도 현재 알림 한 건이 가리키는 객실은 1개다. 다른 객실의 통보와 합산하거나 전체 담당 객실 수를 표시하지 않는다.
+
+기존 대기열과 날짜 근거가 없는 사건에는 일반 안내를 사용한다. 메모·순번 변경, 취소 신청·반려만으로 배정 추가·해제 문구를 만들지 않는다. 잠금화면에 객실 번호·PIN·고객 정보·메모·원문 메시지를 포함하지 않는다. 기기 테스트는 별도 계약을 사용한다.
+
+기존 v1 키와 `notificationId`를 그대로 사용한다. 서버 내부의 요약 필드는 기기로 전송하지 않는다. [프런트 서비스 워커 인계](https://github.com/makee-ham/room-management-system/issues/364)
 
 plaintext는 UTF-8 3072 bytes, RFC8291 encrypted body는 4096 bytes를 넘지 않는다. accepted 결과는
 push service 수락이며 device 표시 보장이 아니다. service worker는 stable notification ID를 tag로 쓰고

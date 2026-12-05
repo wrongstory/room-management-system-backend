@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { createLegacyUpgradeHistory, legacyUpgradeHistorySql, validateLegacyUpgradeObservation } from '../scripts/lib/legacy-upgrade-history.mjs';
+import { createLegacyUpgradeHistory, legacyOutboxRowSql, legacyUpgradeHistorySql, validateLegacyUpgradeObservation } from '../scripts/lib/legacy-upgrade-history.mjs';
 
 const table = 'public.cleaning_assignments';
 const id = '28000000-0000-4000-8000-000000000405';
@@ -47,6 +47,28 @@ describe('legacy upgrade preservation observations', () => {
     const tables = [table, 'public.notifications'];
     expect(validateLegacyUpgradeObservation(changed, tables, [id], true))
       .not.toBe(validateLegacyUpgradeObservation(original, tables, [id], true));
+  });
+  it('checks the new outbox column definitions while keeping original row digests comparable', () => {
+    const outbox = 'private.notification_delivery_outbox';
+    const tables = [table, outbox];
+    const before = observation();
+    before.tables.push({ table: outbox, count: 1, digest: md5({ id }), columns: [column('id')], fields: { id: md5(id) } });
+    const expected = validateLegacyUpgradeObservation(before, tables, null, false);
+    const after = structuredClone(before);
+    after.memoColumn = { type: 'text', nullable: true };
+    const row = after.tables[1];
+    row.columns.push(column('assignment_change'), { name: 'assignment_service_date', type: 'date', nullable: true });
+    const compare = () => validateLegacyUpgradeObservation(after, tables, [id], true);
+    expect(compare()).toBe(expected);
+    for (const name of ['assignment_change', 'assignment_service_date', 'new_key']) {
+      row.fields[name] = md5('unexpected historical value');
+      expect(compare()).not.toBe(expected);
+      delete row.fields[name];
+    }
+    row.columns[2].nullable = false;
+    expect(compare).toThrow(/OUTBOX_SUMMARY_COLUMN_SHAPE/);
+    row.columns.pop();
+    expect(compare).toThrow(/OUTBOX_SUMMARY_COLUMN_SHAPE/);
   });
   it.each([
     ['missing old assignment', v => { v.assignments = []; v.tables[0].count = 0; }],
@@ -100,12 +122,19 @@ describe('read-only SQL and source wiring', () => {
   it.each([15, 17])('parses the actual query as one SELECT with PG%s grammar (no database)', async version => {
     const { parse } = createRequire(import.meta.url)(`@pgsql/parser/v${version}`);
     for (const ids of [[], [id]]) {
-      const sql = legacyUpgradeHistorySql([table, 'public.cleaning_targets', 'public.cleaning_target_schedule_revisions'], ids);
+      const sql = legacyUpgradeHistorySql([table, 'public.cleaning_targets', 'public.cleaning_target_schedule_revisions', 'private.notification_delivery_outbox'], ids);
       const ast = await parse(sql); expect(ast.stmts).toHaveLength(1);
       expect(ast.stmts[0].stmt.SelectStmt).toBeDefined();
       expect(sql).not.toMatch(/jsonb_strip_nulls|\b(insert|update|delete|reset|create|alter)\b/i);
       expect(sql).toContain("else to_jsonb(t)-array['notified_reservation_schedule_snapshot']::text[] end");
+      expect(sql).toContain(legacyOutboxRowSql);
+      expect(legacyOutboxRowSql).toMatch(/case when to_jsonb\(t\)->>'assignment_change' is null\s+and to_jsonb\(t\)->>'assignment_service_date' is null then\s+to_jsonb\(t\)-'assignment_change'-'assignment_service_date' else to_jsonb\(t\) end/);
     }
+  });
+  it.each(['cleaning-report-notifications', 'complaint-response-attention'])('preserves scoped old outbox rows in the %s latest upgrade', name => {
+    const source = readFileSync(new URL(`../scripts/test-${name}-upgrade.mjs`, import.meta.url), 'utf8');
+    expect(source).toContain("select 'delivery',${legacyOutboxRowSql}::text from private.notification_delivery_outbox t");
+    expect(source).toContain('assert.deepEqual(preservedSnapshot(), before');
   });
   it.each([['public.x;delete from x'], [table, table], ['auth.users']])('rejects invalid table scope %s', tables => {
     expect(() => legacyUpgradeHistorySql(tables)).toThrow(/TABLE_SCOPE/);

@@ -57,6 +57,15 @@ select private.commit_and_notify_assignments_at(pg_temp.staff(1),pg_temp.plan_da
   'delayed-notify',repeat('c',64),pg_temp.local_at(pg_temp.plan_day()-1,'12:00'))
 from public.cleaning_targets t join plans p on p.target_id=t.id;
 update plans p set assignment_id=a.id from public.cleaning_assignments a where a.cleaning_target_id=p.target_id and a.is_current;
+create function pg_temp.push_changes(label_value text,family text) returns jsonb language sql stable as $$
+  select jsonb_agg(jsonb_build_array(n.recipient_profile_id,o.assignment_change,o.assignment_service_date)
+                   order by n.recipient_profile_id)
+  from private.notification_delivery_outbox o join public.notifications n on n.id=o.notification_id
+  join plans p on p.target_id=n.cleaning_target_id where p.label=label_value and o.event_family=family
+$$;
+select is(pg_temp.push_changes('delayed','assignment.commit_notified'),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(2),'added'::text,pg_temp.plan_day())),
+ 'delayed checkout notification snapshots the requested plan day, not the old assignment date');
 create function pg_temp.rows(actor integer,d date,hist boolean default true) returns jsonb language sql stable as $$
  select public.list_assignment_rows_for_planning_date(pg_temp.staff(actor),pg_temp.sess(actor),
    case when actor=1 then 'admin' else 'maid' end,d,null,hist)
@@ -118,8 +127,55 @@ create function pg_temp.reschedule(n integer,k text) returns jsonb language sql 
  from public.cleaning_targets t join plans p on p.target_id=t.id join public.cleaning_assignments a on a.cleaning_target_id=t.id and a.is_current
  where p.label='reschedule'
 $$;
+-- One enrolled synthetic device. Exercise the real fenced permit and replay
+-- for a current operational notice; no push provider is contacted.
+select public.register_web_push_subscription(pg_temp.staff(2),pg_temp.sess(2),pg_temp.sess(22),null,null,
+ repeat('1',64),repeat('2',64),repeat('3',64),null,'v1',encode(convert_to('sealed-summary','utf8'),'base64'),
+ encode(repeat('n',12)::bytea,'base64'),encode(repeat('t',16)::bytea,'base64'),'register-summary-fixture',repeat('4',64),'vapid-v1');
+create temp table summary_claim_json as select public.claim_notification_deliveries(repeat('9',64),10) as payload;
+create temp table summary_claim as
+select (item->>'targetId')::uuid as id,(item->>'leaseVersion')::integer as lease
+from summary_claim_json c cross join lateral jsonb_array_elements(c.payload->'items') item
+join private.notification_delivery_targets dt on dt.id=(item->>'targetId')::uuid
+join public.notifications n on n.id=dt.notification_id join plans p on p.target_id=n.cleaning_target_id
+where n.event_family='assignment.commit_notified' and p.label='reschedule';
+select is((select count(*) from summary_claim),1::bigint,'current notified room has one independently claimed device target');
+select public.get_notification_delivery_envelope(id,lease,repeat('9',64)) from summary_claim;
+create function pg_temp.summary_permit() returns jsonb language sql volatile as $$
+ select public.permit_notification_delivery(id,lease,repeat('9',64),pg_temp.sess(2))#>'{payload,assignmentSummary}' from summary_claim
+$$;
+select is(pg_temp.summary_permit(),jsonb_build_object('change','added','serviceDate',to_char(pg_temp.today()+1,'YYYY-MM-DD'),'roomCount',1),
+ 'authorized first permit contains exactly the approved lock-screen facts for one notice');
+select is(pg_temp.summary_permit(),jsonb_build_object('change','added','serviceDate',to_char(pg_temp.today()+1,'YYYY-MM-DD'),'roomCount',1),
+ 'permit replay returns the original planned date and count');
 select throws_ok($$select pg_temp.reschedule(3,'reschedule-unavailable')$$,'23514','ASSIGNMENT_MAID_UNAVAILABLE','tomorrow availability cannot authorize today');
 select pg_temp.reschedule(2,'reschedule-available');
+select is(pg_temp.push_changes('reschedule','assignment.prestart_same_maid_changed'),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(2),null::text,null::date)),'same-maid changes keep a generic notice');
+savepoint summary_reassign;
+select public.change_cleaning_assignment_for_plan_with_instruction(pg_temp.staff(1),t.id,a.id,t.assignment_version,
+ pg_temp.staff(3),a.sequence_number,'OPERATIONAL_CHANGE','summary-reassign-future',repeat('4',64),pg_temp.today()+1,'배정 메모',null,null)
+from plans p join public.cleaning_targets t on t.id=p.target_id join public.cleaning_assignments a on a.cleaning_target_id=t.id and a.is_current
+where p.label='reschedule';
+select is(pg_temp.push_changes('reschedule','assignment.prestart_old_revoked'),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(2),'removed'::text,pg_temp.today())),'former maid gets one removal for the former revision');
+select is(pg_temp.push_changes('reschedule','assignment.prestart_new_notified'),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(3),'added'::text,pg_temp.today()+1)),'replacement maid gets one addition');
+rollback to summary_reassign;
+savepoint summary_decision;
+create temp table summary_request as select public.request_assignment_cancellation(pg_temp.staff(2),t.id,a.id,t.assignment_version,
+ 'PERSONAL_REASON','summary-cancel-request',repeat('6',64),null) as payload
+from plans p join public.cleaning_targets t on t.id=p.target_id join public.cleaning_assignments a on a.cleaning_target_id=t.id and a.is_current
+where p.label='reschedule';
+select public.decide_assignment_cancellation_request(pg_temp.staff(1),(r.payload->>'requestId')::uuid,a.id,t.assignment_version,
+ 'approved','OPERATIONAL_CHANGE','summary-cancel-approval',repeat('7',64))
+from summary_request r cross join plans p join public.cleaning_targets t on t.id=p.target_id
+join public.cleaning_assignments a on a.cleaning_target_id=t.id and a.is_current where p.label='reschedule';
+select is(pg_temp.push_changes('reschedule','assignment.cancellation_approved'),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(2),'removed'::text,pg_temp.today())),'approved cancellation uses the new revision day');
+select is(pg_temp.push_changes('reschedule','assignment.commit_notified'),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(2),'added'::text,pg_temp.today()+1)),'historical outbox intent retains the original recommendation day');
+rollback to summary_decision;
 select is(pg_temp.rows(2,pg_temp.today(),false)->0->>'instruction_memo','오늘로 변경','current list uses changed day and note');
 select is(pg_temp.rows(2,pg_temp.today()+1,true)->0->>'instruction_memo','내일 예정','superseded notice retains former day');
 select is(pg_temp.rows(2,pg_temp.today()+1,false),'[]'::jsonb,'former day has no current revision');

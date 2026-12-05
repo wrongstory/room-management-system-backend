@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { legacyOutboxRowSql } from './lib/legacy-upgrade-history.mjs';
 
 // Only the disposable local synthetic database; the parent db:test owns scheduling.
 const cli = 'node_modules/supabase/dist/supabase.js';
@@ -53,7 +54,7 @@ const preservedSnapshot = () => JSON.parse(sql(`select json_build_object(
   select 'receipt',row_to_json(t)::text from private.command_executions t union all
   select 'notice',row_to_json(t)::text from public.notifications t union all
   select 'group',row_to_json(t)::text from private.notification_groups t union all
-  select 'delivery',row_to_json(t)::text from private.notification_delivery_outbox t
+  select 'delivery',${legacyOutboxRowSql}::text from private.notification_delivery_outbox t
 ) preserved;`));
 
 try {

@@ -77,6 +77,10 @@ select is(private.assignment_current_planning_date(t,null),'2041-01-01'::date,'a
  from public.cleaning_targets t where id=pg_temp.mid(301);
 select is((select count(*)::int from public.notifications where cleaning_target_id=pg_temp.mid(302)
  and category='cleaning_assignment_rolled_over'),1,'typed rollover notice emitted exactly once');
+select is((select jsonb_build_array(o.assignment_change,o.assignment_service_date)
+ from private.notification_delivery_outbox o join public.notifications n on n.id=o.notification_id
+ where n.cleaning_target_id=pg_temp.mid(302) and o.event_family='assignment.scheduled_rolled_over'),
+ jsonb_build_array('removed'::text,date '2040-12-31'),'midnight releases yesterday; tomorrow is a different allocation');
 select is((select count(*)::int from public.notifications where cleaning_target_id=pg_temp.mid(304)),0,
  'never-notified draft retirement sends no maid notification');
 -- Multi-day recovery records each crossed day, not one misleading lump count.

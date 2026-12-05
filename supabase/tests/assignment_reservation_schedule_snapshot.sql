@@ -180,9 +180,25 @@ insert into schedule_cases(label,target_id) values('manual',pg_temp.schedule_res
   '2020-01-01 16:00+09','2020-01-03 11:00+09'));
 update public.reservations set actual_check_in_at=check_in_at where id=pg_temp.schedule_id(1004);
 update schedule_cases set assignment_id=pg_temp.schedule_notice(target_id,4) where label='manual';
+-- Archived commit proof: the original checkout work was assigned for Jan 7.
+insert into public.audit_events(actor_profile_id,actor_display_name_snapshot,event_type,entity_type,entity_id,effective_at,after_state)
+select pg_temp.schedule_id(1),'배정 관리자','assignment.notified','cleaning_assignment',a.id,a.notified_at,
+ jsonb_build_object('assignmentId',a.id,'revision',a.revision,'maidProfileId',a.maid_profile_id,
+ 'cleaningTargetId',a.cleaning_target_id,'serviceDate','2020-01-07')
+from public.cleaning_assignments a join schedule_cases c on c.assignment_id=a.id where c.label='manual';
 select public.manual_checkout_reservation(pg_temp.schedule_id(1),pg_temp.schedule_id(1004),
   (select version from public.reservations where id=pg_temp.schedule_id(1004)),
   'SCHEDULE_FIXTURE','2020-01-02 10:00+09','schedule-manual-checkout',repeat('d',64));
+savepoint summary_manual_successor;
+select public.unassign_cleaning_assignment_prestart(pg_temp.schedule_id(1),t.id,a.id,t.assignment_version,
+ 'OPERATIONAL_CHANGE','summary-manual-successor',repeat('9',64))
+from schedule_cases c join public.cleaning_targets t on t.id=c.target_id
+join public.cleaning_assignments a on a.cleaning_target_id=t.id and a.is_current where c.label='manual';
+select is((select jsonb_build_array(o.assignment_change,o.assignment_service_date)
+ from private.notification_delivery_outbox o join public.notifications n on n.id=o.notification_id
+ join schedule_cases c on c.target_id=n.cleaning_target_id where c.label='manual' and o.event_family='assignment.prestart_unassigned'),
+ jsonb_build_array('removed'::text,date '2020-01-07'),'removing the same-maid manual successor inherits the proven Jan 7 plan');
+rollback to summary_manual_successor;
 select is(pg_temp.schedule_read(pg_temp.schedule_id(2),pg_temp.schedule_id(202),
   array[(select assignment_id from schedule_cases where label='manual')],false)->0->'scheduleSnapshot'->'actualCheckoutAt',
   'null'::jsonb,'earlier notified history is not hydrated from later actual checkout');
