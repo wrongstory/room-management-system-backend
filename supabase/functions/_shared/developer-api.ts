@@ -13,8 +13,7 @@ import {
 } from "./runtime.ts";
 import { validateWebPushProviderConfig } from "./web-push-provider.ts";
 
-export const expectedMigrationName =
-  "inspection_reclean_without_published_template";
+export const expectedMigrationName = "photo_report_room_number_width";
 // Bundled source release identity, independent of OpenAPI and Deno versions.
 // This is not evidence that rollout, migrations or user acceptance are complete.
 export const backendReleaseVersion = "1.0.5";
@@ -389,9 +388,9 @@ export async function createDeveloperRoom(
   ]);
   if (
     typeof body.roomNumber !== "string" ||
-    !/^[0-9]{1,20}$/.test(body.roomNumber.trim())
+    !/^[0-9]{1,4}$/.test(body.roomNumber.trim())
   ) {
-    catalogValidation("roomNumber는 1~20자리 숫자여야 합니다.");
+    catalogValidation("roomNumber는 1~4자리 숫자여야 합니다.");
   }
   if (
     typeof body.roomTypeId !== "string" || !uuidPattern.test(body.roomTypeId)

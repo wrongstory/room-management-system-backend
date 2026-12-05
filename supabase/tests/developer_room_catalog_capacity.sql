@@ -249,5 +249,26 @@ select ok(
   'developer catalog RPC remains service-role owned and actor checked'
 );
 
+-- #632 uses the same 1–4 digit room identity for single and bulk creation.
+-- These extra rows follow the previous catalog-count and reservation fixtures.
+select is(
+  public.create_developer_room(pg_temp.did(1),pg_temp.did(6321),'0007',
+    (select id from public.room_types where code='standard'),2,
+    'ROOM_CATALOG_ADD','single-width-four-632',repeat('2',64)) #>> '{room,roomNumber}',
+  '0007','single-room create returns all four digits including leading zeros'
+);
+select is((select room_number from public.rooms where id=pg_temp.did(6321)),
+  '0007','the exact four-digit room number is stored');
+select throws_ok(
+  $$select public.create_developer_room(pg_temp.did(1),pg_temp.did(6322),'00007',
+    (select id from public.room_types where code='standard'),2,
+    'ROOM_CATALOG_ADD','single-width-five-632',repeat('3',64))$$,
+  '22023','INVALID_ROOM_NUMBER','single-room create rejects five digits without truncation'
+);
+select ok(not exists(select 1 from public.rooms where id=pg_temp.did(6322) or room_number='00007')
+  and not exists(select 1 from private.command_executions where actor_profile_id=pg_temp.did(1)
+    and command_type='developer.room.create' and idempotency_key='single-width-five-632'),
+  'rejected five-digit create leaves no room or successful command receipt');
+
 select * from finish();
 rollback;

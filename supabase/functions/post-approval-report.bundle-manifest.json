@@ -118,7 +118,7 @@
     "node_modules/zod/v4/locales/zh-TW.js": "01d9b119e318d8b9f1a8fa720d06424457429425a61d0730984b750e6a5edf7d",
     "package-lock.json": "d0e233c8a69b420c5b58f5fdf552832116ed954757eb6054d85f983a828767bc",
     "package.json": "2eacc8d27b7c5ad33af5ba1fe40fceb31fd304706c67f49d9f314aca091077ef",
-    "scripts/generate-post-approval-report-bundle.mjs": "ef895470060450ed29c980e5dfbb5f8510bd96e5f093417ff45fe9dba3e3844b",
+    "scripts/generate-post-approval-report-bundle.mjs": "4877ca2556120dd8fcfa757c0ba54aaedf4572083be447c71c4347d0580b7cd8",
     "scripts/generate-post-approval-report-edge.mjs": "dd0613aa4dead87f4eb886334121e1b686dc4472b9dfd2eb0eea1316f063dffb",
     "src/domain/actor.ts": "1864484f23e5d42b45b602c3ad8682463f9e7294ab48aa60a34d178791cb7d19",
     "src/lib/app-error.ts": "0372ddabf09fb7f075347c616a0e0d594201ea6f969918e98172b93a1285ff3c",
@@ -126,7 +126,7 @@
     "src/modules/auth/auth-context.ts": "ae1c1c097eda7186ef7a9f7d441d4aa25655d517d973c0459354f20a22d6951b",
     "src/modules/post-approval-room-issues/post-approval-room-issue-contract.ts": "305bb74c03ed611cdae862ee0d21ad37248215fd3b1aae72310d5519644a3326",
     "src/modules/post-approval-room-issues/post-approval-room-issue-evidence.routes.ts": "82dd673bbe2ad214dfc88a8051c5097b51edc25f279fbb6f750c8bf22758a936",
-    "src/modules/post-approval-room-issues/post-approval-room-issue-evidence.service.ts": "50d8c0b5cb55891432d9e8d92dfcc21250809de490c9535f815da7285e490953",
+    "src/modules/post-approval-room-issues/post-approval-room-issue-evidence.service.ts": "21fd6360a8367d554eb460717d5ebee5b2d500dcb05a8f8afad74eb743bad144",
     "src/modules/post-approval-room-issues/post-approval-room-issue-handover-contract.ts": "70b5aafd11fd042e2ab31fd3ff421fccaf41344006b8966df1c74f89a3a1ec87",
     "src/modules/post-approval-room-issues/post-approval-room-issue-handover.service.ts": "1bc921b5a08535c8326f63bdf497710357ea87595960b92ef99cb77c5f34d5fa",
     "src/modules/post-approval-room-issues/post-approval-room-issue-upload-contract.ts": "f6e8a15de44036733f6c595fd2ab3af55d3483fb4b5c8c4c3fa250e72e63c71e",
@@ -138,7 +138,7 @@
     "supabase/functions/_shared/post-approval-evidence-handover-contract.ts": "1f22fbb5ba62b1fdf4019805fa9fa8cbe10376e2c707571638e3b2e71f405925",
     "supabase/functions/_shared/post-approval-evidence-handover-service.ts": "9267696ffcfdd595502a4aff2066ea7561ce22b7ca4f1c7e884d438239ac8b2c",
     "supabase/functions/_shared/post-approval-evidence-http-errors.ts": "d2532f0ba8c1b16f365b68eadce1bceacd7360e2ae80ed3523143509edaa4414",
-    "supabase/functions/_shared/post-approval-evidence-service.ts": "6ce3dd2a98b2c0de36fcb94d3227dfaabf42b089ed3b9505a05baced779cadb6",
+    "supabase/functions/_shared/post-approval-evidence-service.ts": "67ce5a3e923871f0fe672557c2fd584ebe614828ee9e2ad8c6f31f6fd47fae0e",
     "supabase/functions/_shared/post-approval-module-runtime.ts": "0b324b37615fb1c9a85f72b4b1f08cbc30e8d54d77739ed2fde8b3c22934e123",
     "supabase/functions/_shared/post-approval-report-api.ts": "e0d56daf7fa5d330327fdba9e04c66c1f3a84f8f80d6fa66670f6820f4185532",
     "supabase/functions/_shared/post-approval-report-command.ts": "0bfc1ab50d0d70d19273d6d7f87b1f395a9ecf8564c3f840b3fb7d33824a152b",
@@ -150,6 +150,6 @@
     "supabase/functions/_shared/runtime.ts": "a9c6755644e399a59edb81c75280c75f0e6b272176361d3962c05a1b7fa7475e"
   },
   "artifact": "supabase/functions/_shared/post-approval-report.bundle.js",
-  "bytes": 535435,
-  "sha256": "7c78c7ef587e0c1815a9bbc272886ac40b4f3cc2983dd7ce7fefcff8a7d57331"
+  "bytes": 498656,
+  "sha256": "fa0cb74d1377bbc3f6af9c280e27381ad211e3e9c1e67ca5930c1775f984bada"
 }

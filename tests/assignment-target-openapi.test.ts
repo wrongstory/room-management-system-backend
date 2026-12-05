@@ -24,7 +24,8 @@ describe('#326 assignment read OpenAPI contract', () => {
   });
 
   it('preserves preview classifier/fee compatibility while adding a canonical nullable snapshot', () => {
-    expect(schemas.AssignmentPreviewRow.properties.roomTypeCode.enum).toContain('unknown');
+    expect('unknown').toMatch(new RegExp(schemas.AssignmentPreviewRow.properties.roomTypeCode.pattern));
+    expect('customSuite').toMatch(new RegExp(schemas.AssignmentPreviewRow.properties.roomTypeCode.pattern));
     expect(schemas.AssignmentPreviewRow.properties.roomTypeCode.type).toBe('string');
     expect(schemas.AssignmentPreviewRow.properties.elevatorZone.type).toBe('string');
     expect(schemas.AssignmentPreviewRow.properties.feeSnapshot).toMatchObject({ type: 'integer', minimum: 0 });
@@ -60,9 +61,9 @@ describe('#326 assignment read OpenAPI contract', () => {
 
   it('does not add endpoints or change the target-cancel request keys', () => {
     const paths = openApiDocument.paths;
-    expect(Object.keys(paths)).toHaveLength(167);
+    expect(Object.keys(paths)).toHaveLength(170);
     expect(Object.values(paths).flatMap((path) => Object.keys(path).filter((method) =>
-      ['get', 'post', 'put', 'patch', 'delete'].includes(method)))).toHaveLength(182);
+      ['get', 'post', 'put', 'patch', 'delete'].includes(method)))).toHaveLength(185);
     expect(schemas.ReservationMutationRequest.required).toEqual(['expectedVersion', 'reasonCode']);
   });
 });

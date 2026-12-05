@@ -84,6 +84,12 @@ describe('Google Drive HTTP adapter, fake transport only', () => {
     await expect(provider.ensureFolder({ folderId: 'synthetic_date_123', parentFolderId: 'synthetic_root_123', name: '2026-09-26' })).rejects.toMatchObject({ code: 'PHOTO_PROVIDER_IDENTITY_CONFLICT' });
     expect(mutations).toEqual([]);
   });
+  it('rejects a five-digit room folder before contacting Drive', async () => {
+    const transport = vi.fn<typeof fetch>();
+    const provider = new GoogleDriveProvider({ clientId:'synthetic',clientSecret:'synthetic',refreshToken:'synthetic',rootFolderId:'synthetic_root_123'}, transport);
+    await expect(provider.ensureFolder({ folderId:'synthetic_room_123', parentFolderId:'synthetic_date_123', name:'00001' })).rejects.toMatchObject({ code:'PHOTO_PROVIDER_IDENTITY_CONFLICT' });
+    expect(transport).not.toHaveBeenCalled();
+  });
   it('existing-folder path uses eight HTTP calls and six waits at synthetic 100ms RTT (not a hosted benchmark)', async () => {
     vi.useFakeTimers();
     try {
@@ -96,14 +102,14 @@ describe('Google Drive HTTP adapter, fake transport only', () => {
         if (url.pathname.endsWith('/generateIds')) return Response.json({ ids: [date, object.folderId, object.fileId] });
         if (init.method === 'POST') return new Response(null, { status: 200 });
         const fileId = url.pathname.split('/').at(-1);
-        if (fileId !== object.fileId) return Response.json({ id: fileId, name: fileId === date ? '2026-09-26' : '101', parents: [fileId === date ? root : date], mimeType: 'application/vnd.google-apps.folder', trashed: false, shared: false });
+        if (fileId !== object.fileId) return Response.json({ id: fileId, name: fileId === date ? '2026-09-26' : '0001', parents: [fileId === date ? root : date], mimeType: 'application/vnd.google-apps.folder', trashed: false, shared: false });
         return Response.json({ id: object.fileId, name: `${object.objectId}.jpg`, parents: [object.folderId], mimeType: object.mime, size: '3', sha256Checksum: object.sha256, appProperties: { objectId: object.objectId }, trashed: false, shared: false, createdTime: '2026-01-01T00:00:00.000Z' });
       });
       const upload = (async () => {
         const [dateId, roomId, fileId] = await provider.generateUploadIds();
         expect(fileId).toBe(object.fileId);
         await provider.ensureFolder({ folderId: dateId, parentFolderId: root, name: '2026-09-26' });
-        await provider.ensureFolder({ folderId: roomId, parentFolderId: dateId, name: '101' });
+        await provider.ensureFolder({ folderId: roomId, parentFolderId: dateId, name: '0001' });
         return provider.upload(object, bytes);
       })();
       await vi.runAllTimersAsync(); await upload;

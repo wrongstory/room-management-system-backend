@@ -100,6 +100,35 @@ Deno.test("cleaning template v9 database projections remain ordered despite unor
     );
   }
 });
+Deno.test("imported room type publishes authored ordinary criteria and rejects missing instructions", async () => {
+  const slots = flatTemplateRequest.slots.map((slot) =>
+    slot.slotKey === "cleaning-proof"
+      ? { ...slot, description: "테라스 창틀 점검" }
+      : slot
+  );
+  const mock = clients({ ...templateProjection(), slots });
+  const body = { ...flatTemplateRequest, roomTypeCode: "Suite_A", slots };
+  await cleaningTemplates(
+    request("POST", { ...body, slots: [...slots].reverse() }),
+    mock.value,
+    admin,
+  );
+  const sent = mock.calls[0]?.args.p_slots as { description?: string }[];
+  assert(
+    sent[0]?.description === "테라스 창틀 점검",
+    "preserves authored criteria",
+  );
+  await failure(() =>
+    cleaningTemplates(
+      request("POST", {
+        ...body,
+        slots: flatTemplateRequest.slots,
+      }),
+      mock.value,
+      admin,
+    ), "INVALID_CLEANING_TEMPLATE_SLOTS");
+  assert(mock.calls.length === 1, "invalid publication is not forwarded");
+});
 Deno.test("cleaning template shared v9 fixtures preserve initial/CAS/replay and reject malformed slots", async () => {
   for (
     const roomTypeCode of ["standard", "premium", "oceanPremium", "oceanFamily"]

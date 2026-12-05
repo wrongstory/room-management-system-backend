@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {Client} from 'pg';
+import {testRoomCatalogImportConcurrency} from './test-room-catalog-import-concurrency.mjs';
 import {assignmentMemoLocalConnection,closeAssignmentMemoConnections} from './test-assignment-instruction-concurrency.mjs';
 import {observeRoomFixedMemoLock,withRoomFixedMemoCleanup} from './test-room-fixed-memo-concurrency.mjs';
 
@@ -51,7 +52,7 @@ export async function testRoomTypeFeeConcurrency(connectionString,onPhase=()=>{}
    const winner=(await query(first,a.text,a.values)).rows[0].result;
    await query(second,'begin');await query(second,'set local role service_role');
    assert.equal((await query(second,'select current_role as role')).rows[0].role,'service_role','FEE_SECOND_RUNTIME_ROLE');
-   const pending=query(second,b.text,b.values).then(r=>({ok:true,value:r.rows[0].result}),error=>({ok:false,code:error.code,domain:['STALE_VERSION','IDEMPOTENCY_KEY_REUSED','SESSION_REVOKED'].includes(error.message)?error.message:'UNEXPECTED'}));
+   const pending=query(second,b.text,b.values).then(r=>({ok:true,value:r.rows[0].result}),error=>({ok:false,code:error.code,domain:['STALE_VERSION','IDEMPOTENCY_KEY_REUSED','SESSION_REVOKED','DEVELOPER_REQUIRED'].includes(error.message)?error.message:'UNEXPECTED'}));
    await observeRoomFixedMemoLock(async(_a,_b)=>{const r=await query(probe,"select wait_event_type='Lock' and $1::int=any(pg_blocking_pids(pid)) as blocked from pg_stat_activity where pid=$2",[pids[1],pids[2]]);return r.rows[0]?.blocked===true;},pids[1],pids[2]);
    await midWait();await query(first,'commit');const loser=await pending;await query(second,loser.ok?'commit':'rollback');
    if(!loser.ok&&loser.domain==='UNEXPECTED') throw Object.assign(new Error('FEE_UNEXPECTED_SQL'),{code:loser.code});
@@ -86,6 +87,8 @@ export async function testRoomTypeFeeConcurrency(connectionString,onPhase=()=>{}
    ()=>query(probe,"update auth.sessions set not_after=clock_timestamp()-interval '1 second' where id=$1",[feeId(202)]));await effects(6,15000);
   assert.deepEqual((await query(probe,'select to_jsonb(t) value from public.cleaning_targets t where id=$1',[feeId(1001)])).rows[0].value,before,'FEE_PRIOR_TARGET_FULL_ROW_PRESERVED');
   assert.equal((await query(probe,"select count(*)::integer n from private.command_executions where command_type='room_type.cleaning_fee.set' and idempotency_key in ('fee577-race-cas-b','fee577-authority-revoked')")).rows[0].n,0,'FEE_CONFLICTS_LEAVE_NO_RECEIPTS');
+  onPhase('catalog-import');
+  await testRoomCatalogImportConcurrency({query:(sql,args)=>query(probe,sql,args),contend:pair,developer:feeId(4),session:feeId(204)});
  },()=>closeAssignmentMemoConnections(entries),feeConcurrencyLimits);
  console.log('Room type fee concurrency PASS: six observed lock races, replay/CAS/key conflict, both target-creation orders, post-wait revoked session and historical target preservation.');
 }

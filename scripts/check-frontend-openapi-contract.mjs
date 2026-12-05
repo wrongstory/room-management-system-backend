@@ -32,8 +32,8 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 167, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 182, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 170, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 185, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const reclean = document.paths['/v1/admin/reclean-templates'];
 const rejection = document.paths['/v1/inspections/{submissionId}/reject'].post;
 const rejectionBody = resolveRef(rejection.requestBody.content['application/json'].schema);
@@ -81,7 +81,7 @@ for (const [area, pattern] of Object.entries(requiredAreas)) assert(operations.s
 // Read-only POST previews and the retired 410 endpoint have no mutation receipt.
 const allowedWithoutIdempotency = new Set([
   'previewRoomPinImport', 'login', 'runDeveloperDiagnostics', 'syncOfflineCompletion', 'previewAssignments',
-  'previewDeveloperRoomTypeCapacity', 'previewDeveloperRoomDeactivation',
+  'previewDeveloperRoomTypeCapacity', 'previewDeveloperRoomDeactivation', 'previewDeveloperRoomCatalogImport',
   'previewReservationBookability', 'previewReservationRoomMove', 'previewRoomReadyCorrection',
   'confirmAssignmentDurationPolicy', 'markNotificationRead', 'revealRoomPin',
 ]);

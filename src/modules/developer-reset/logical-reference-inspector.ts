@@ -66,8 +66,8 @@ function validValue(rule: LogicalReferenceRule, input: string | null) {
   switch (rule.codec) {
     case 'uuid': return /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(input);
     case 'provider-id': return /^[A-Za-z0-9_-]{10,200}$/.test(input);
-    case 'room-number': return /^[0-9]{3}$/.test(input);
-    case 'folder-room': return input === '' || /^[0-9]{3}$/.test(input);
+    case 'room-number': return /^[0-9]{1,4}$/.test(input);
+    case 'folder-room': return input === '' || /^[0-9]{1,4}$/.test(input);
     case 'file-name': return input.length > 0 && input.length <= 512 &&
       ![...input].some(character => character.charCodeAt(0) < 32 || character === '/' || character === '\\');
     case 'json-object': {

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, formatFinalResetCatalogFailure, inspectFinalResetCatalog, runFinalResetCatalog } from '../scripts/test-reset-final-catalog.mjs';
+import { DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, formatFinalResetCatalogFailure, inspectFinalResetCatalog, runFinalResetCatalog } from '../scripts/test-reset-final-catalog.mjs';
 import { fingerprint } from '../scripts/db-validation-gate.mjs';
 import { RESET_RELATION_NAMES } from '../scripts/reset-relation-classification.mjs';
 import { RESET_ROW_RULE_FINGERPRINT, resetRowDispositionExpression } from '../scripts/reset-row-policy.mjs';
@@ -65,6 +65,17 @@ function catalogWithTestPush() {
     onDelete: 'r', onUpdate: 'a', validated: true, deferrable: false, initiallyDeferred: false });
   return c;
 }
+function catalogWithRoomImportKey() {
+  const c = catalogWithTestPush();
+  c.relations.push({ name: DEFERRED_ROOM_IMPORT_KEY, kind: 'r', rls: true, forceRls: true,
+    columns: [
+      { name: 'singleton', position: 1, type: 'pg_catalog.bool', nullable: false },
+      { name: 'key_bytes', position: 2, type: 'pg_catalog.bytea', nullable: false },
+    ],
+    keys: [{ name: 'room_import_signing_key_pkey', columns: ['singleton'], primary: true, valid: true,
+      immediate: true, partial: false, expressions: false }] });
+  return c;
+}
 const head = 'a'.repeat(40);
 function runner() {
   const tree = `100644 blob ${'b'.repeat(40)}\tpackage.json\0`, repository = 'wrongstory/room-management-system-backend';
@@ -75,7 +86,7 @@ function runner() {
     head: { ref: 'release/v1.0.0', repo: { full_name: repository } } } };
   const baseline = { format: 'baseline122-local-oracle-v1', head, inputFingerprint: fingerprint(tree),
     runId: '123', runAttempt: '1', exactFinalHistoryIdentitiesObserved: true };
-  const readCatalog = vi.fn(() => catalogWithTestPush()), execute = vi.fn((_program, args) => args[0] === 'rev-parse' ? head : args[0] === 'ls-tree' ? tree : '');
+  const readCatalog = vi.fn(() => catalogWithRoomImportKey()), execute = vi.fn((_program, args) => args[0] === 'rev-parse' ? head : args[0] === 'ls-tree' ? tree : '');
   const read = vi.fn(path => JSON.stringify(path === env.GITHUB_EVENT_PATH ? event : baseline));
   return { env, event, baseline, deps: { env, args: [], platform: 'linux', read, list: () => [], execute, readCatalog } };
 }
@@ -129,6 +140,29 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
     expect(inspectFinalResetCatalog(c, head)).toMatchObject({ deferredRelationCount: 2, executionEnabled: false,
       fullCatalogReadPlan: 'BLOCKED_UNCLASSIFIED_TEST_PUSH', fullCatalogProtectionPlan: 'BLOCKED_RELATION_COVERAGE' });
     c.relations.find(row => row.name === DEFERRED_TEST_PUSH).forceRls = false;
+    expect(() => inspectFinalResetCatalog(c, head)).toThrow(/^RESET_FINAL_CATALOG_REJECTED$/);
+  });
+  it('keeps the #632 signing key out of every compiled read or removal plan', () => {
+    const result = inspectFinalResetCatalog(catalogWithRoomImportKey(), head);
+    const previous = inspectFinalResetCatalog(catalogWithTestPush(), head);
+    expect(resetRowDispositionExpression(DEFERRED_ROOM_IMPORT_KEY, 'r')).toBeNull();
+    expect(result).toMatchObject({ deferredRelationCount: 3, executionEnabled: false, sqlReadPlanExecuted: false,
+      fullCatalogReadPlan: 'BLOCKED_UNCLASSIFIED_ROOM_IMPORT_KEY', fullCatalogProtectionPlan: 'BLOCKED_RELATION_COVERAGE',
+      reviewedCatalogFingerprint: previous.reviewedCatalogFingerprint, compiledPlanSha256: previous.compiledPlanSha256 });
+    expect(result.catalogFingerprint).not.toBe(previous.catalogFingerprint);
+    expect(JSON.stringify(result)).not.toContain('key_bytes');
+  });
+  it.each(['type','nullable','pk','rls','force','trigger','foreign-key'])('rejects #632 relation metadata drift: %s', kind => {
+    const c = catalogWithRoomImportKey(), key = c.relations.find(row => row.name === DEFERRED_ROOM_IMPORT_KEY);
+    if (kind === 'type') key.columns[1].type = 'pg_catalog.text';
+    if (kind === 'nullable') key.columns[1].nullable = true;
+    if (kind === 'pk') key.keys[0].columns = ['key_bytes'];
+    if (kind === 'rls') key.rls = false;
+    if (kind === 'force') key.forceRls = false;
+    if (kind === 'trigger') c.triggers.push({ ...c.triggers[0], relation: DEFERRED_ROOM_IMPORT_KEY, name: 'unexpected' });
+    if (kind === 'foreign-key') c.foreignKeys.push({ ...c.foreignKeys[0], source: DEFERRED_ROOM_IMPORT_KEY,
+      sourceColumns: ['singleton'], target: DEFERRED_ROOM_IMPORT_KEY, targetColumns: ['singleton'],
+      targetKey: key.keys[0].name, name: 'unexpected_self_fk' });
     expect(() => inspectFinalResetCatalog(c, head)).toThrow(/^RESET_FINAL_CATALOG_REJECTED$/);
   });
   it('binds observed trigger digests without pretending that opaque digests prove immutability', () => {
@@ -198,7 +232,7 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
       }
     }
     expect(new Set(names).size).toBe(names.length);
-    expect(names.sort()).toEqual([...RESET_RELATION_NAMES, DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH].sort());
+    expect(names.sort()).toEqual([...RESET_RELATION_NAMES, DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY].sort());
   }, 30_000);
   it('only labels catalog observation after the exact final CI gate and current-run checkpoint', () => {
     const f = runner(), result = runFinalResetCatalog(f.deps);
@@ -225,7 +259,7 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
     expect(() => runFinalResetCatalog(f.deps)).toThrow(/^RESET_FINAL_CATALOG_REJECTED$/);
   });
   it('requires the deferred table in the actual current-source catalog, even though the prior pure fixture passes', () => {
-    const f = runner(); f.deps.readCatalog = () => catalog();
+    const f = runner(); f.deps.readCatalog = () => catalogWithTestPush();
     expect(() => runFinalResetCatalog(f.deps)).toThrow(/^RESET_FINAL_CATALOG_REJECTED$/);
   });
   it.each([
