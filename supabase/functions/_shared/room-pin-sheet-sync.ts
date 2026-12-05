@@ -11,10 +11,12 @@ import {
   approvedRoomPinSheetTarget,
   assertApprovedRoomPinSheetTarget,
   type GoogleSheetsServiceAccount,
+  type RoomPinSheetFootprint,
   RoomPinSheetProviderError,
   type RoomPinSheetRow,
   type RoomPinSheetTarget,
   roomPinSheetTargetDigest,
+  type SheetInspection,
 } from "./google-sheets-pin.ts";
 
 export const ROOM_PIN_SHEET_SYNC_BATCH_LIMIT = 10;
@@ -35,12 +37,17 @@ export interface RoomPinSheetProvider {
   inspect(
     row: RoomPinSheetRow,
     deadlineAt: number,
-  ): Promise<{ outcome: "current" | "write"; sheetRow: number }>;
-  write(row: RoomPinSheetRow, deadlineAt: number): Promise<void>;
-  writeFullBoard?(
+  ): Promise<SheetInspection>;
+  write(
+    row: RoomPinSheetRow,
+    deadlineAt: number,
+    inspection: SheetInspection,
+  ): Promise<void>;
+  prepareFullBoard?(
     rows: readonly RoomPinSheetRow[],
     deadlineAt: number,
-  ): Promise<void>;
+    footprint: RoomPinSheetFootprint,
+  ): Promise<() => Promise<void>>;
 }
 export interface RoomPinSheetSyncResult {
   claimed: number;
@@ -82,6 +89,7 @@ interface FullResyncOperation {
   runId: string;
   leaseFence: number;
   items: FullResyncItem[];
+  footprint: RoomPinSheetFootprint;
 }
 class DeadlineError extends Error {
   constructor() {
@@ -170,7 +178,7 @@ function context(value: unknown): Context {
     outboxId: uuid(row.outboxId),
     roomId: uuid(row.roomId),
     roomNumber: text(row.roomNumber, /^[A-Za-z0-9]{1,32}$/),
-    sheetRow: integer(row.sheetRow, 2, 122),
+    sheetRow: integer(row.sheetRow, 2),
     pinVersion: integer(row.pinVersion, 1),
     effectiveAt: text(row.effectiveAt, /^\d{4}-\d{2}-\d{2}T/),
     syncStatus: text(row.syncStatus, /^[a-z_]{2,40}$/),
@@ -189,7 +197,8 @@ function context(value: unknown): Context {
 }
 function fullResyncOperation(value: unknown): FullResyncOperation {
   const operation = object(value);
-  if (!Array.isArray(operation.items) || operation.items.length !== 121) {
+  const roomCount = integer(operation.roomCount, 1);
+  if (!Array.isArray(operation.items) || operation.items.length !== roomCount) {
     return failed();
   }
   const items = operation.items.map((raw): FullResyncItem => {
@@ -224,7 +233,7 @@ function fullResyncOperation(value: unknown): FullResyncOperation {
     return {
       roomId: uuid(item.roomId),
       roomNumber: text(item.roomNumber, /^[A-Za-z0-9]{1,32}$/),
-      sheetRow: integer(item.sheetRow, 2, 122),
+      sheetRow: integer(item.sheetRow, 2),
       pinVersion,
       effectiveAt: text(item.effectiveAt, /^\d{4}-\d{2}-\d{2}T/),
       syncStatus: text(item.syncStatus, /^(verified|mismatch|unconfigured)$/),
@@ -234,13 +243,31 @@ function fullResyncOperation(value: unknown): FullResyncOperation {
   });
   if (
     items.some((item, index) => item.sheetRow !== index + 2) ||
-    new Set(items.map((item) => item.roomId)).size !== 121 ||
-    new Set(items.map((item) => item.roomNumber)).size !== 121
+    new Set(items.map((item) => item.roomId)).size !== roomCount ||
+    new Set(items.map((item) => item.roomNumber)).size !== roomCount
   ) return failed();
+  const previousRoomCount = integer(operation.previousRoomCount);
+  if (!Array.isArray(operation.previousTail)) return failed();
+  const ownedPrefix = Math.min(previousRoomCount, roomCount);
+  const previousTail = operation.previousTail.map((raw, index) => {
+    const entry = object(raw);
+    const sheetRow = integer(entry.sheetRow, 2);
+    if (sheetRow !== ownedPrefix + index + 2) return failed();
+    if (!Array.isArray(entry.roomNumbers) || entry.roomNumbers.length === 0) {
+      return failed();
+    }
+    const roomNumbers = entry.roomNumbers.map((value: unknown) =>
+      text(value, /^[A-Za-z0-9]{1,32}$/)
+    );
+    if (new Set(roomNumbers).size !== roomNumbers.length) return failed();
+    return { sheetRow, roomNumbers };
+  });
+  if (previousRoomCount - ownedPrefix > previousTail.length) return failed();
   return {
     runId: uuid(operation.runId),
     leaseFence: integer(operation.leaseFence, 1),
     items,
+    footprint: { previousRoomCount, previousTail },
   };
 }
 export class RoomPinSheetSyncWorker {
@@ -355,7 +382,7 @@ export class RoomPinSheetSyncWorker {
     result.claimed = 1;
     let providerWriteSucceeded = false;
     try {
-      if (!this.#provider.writeFullBoard) return failed();
+      if (!this.#provider.prepareFullBoard) return failed();
       await this.#rpc(
         "renew_room_pin_sheet_full_resync",
         {
@@ -370,6 +397,9 @@ export class RoomPinSheetSyncWorker {
       }
       const rows: RoomPinSheetRow[] = [];
       for (const item of operation.items) {
+        if (this.#remaining(providerDeadline) < PROVIDER_START_RESERVE_MS) {
+          throw new DeadlineError();
+        }
         const canonicalPin = item.pinVersion === 0 ? "" : await decryptRoomPin(
           item.envelope as RoomPinEnvelope,
           item.roomId,
@@ -388,9 +418,12 @@ export class RoomPinSheetSyncWorker {
           environment: this.#cryptoConfig.environment,
         });
       }
-      // Decryption of the complete 121-room snapshot is bounded but can consume
-      // most of the provider budget. Never create the write marker unless the
-      // provider still has the same minimum start reserve as incremental work.
+      const writeBoard = await this.#provider.prepareFullBoard(
+        rows,
+        providerDeadline,
+        operation.footprint,
+      );
+      // External reads and decryption must finish before granting a write permit.
       if (this.#remaining(providerDeadline) < PROVIDER_START_RESERVE_MS) {
         throw new DeadlineError();
       }
@@ -431,7 +464,7 @@ export class RoomPinSheetSyncWorker {
         return result;
       }
       if (authorized !== "authorized") return failed();
-      await this.#provider.writeFullBoard(rows, providerDeadline);
+      await writeBoard();
       providerWriteSucceeded = true;
       const settled = object(
         await this.#rpc(
@@ -453,12 +486,16 @@ export class RoomPinSheetSyncWorker {
           fence,
           result,
           "operator_blocked",
-          "DB_SETTLE_UNCERTAIN",
+          settled.reasonCode === "SNAPSHOT_STALE"
+            ? "SNAPSHOT_STALE"
+            : "DB_SETTLE_UNCERTAIN",
           runDeadline,
         );
         return result;
       }
-      if (settled.status !== "succeeded") return failed();
+      if (settled.status !== "succeeded" || settled.roomCount !== rows.length) {
+        return failed();
+      }
       result.projected = 1;
       await this.#heartbeat(
         claimId,
@@ -710,8 +747,7 @@ export class RoomPinSheetSyncWorker {
           );
           if (
             !Number.isSafeInteger(inspection.sheetRow) ||
-            inspection.sheetRow < 2 ||
-            inspection.sheetRow > 122
+            inspection.sheetRow < 2
           ) {
             return failed();
           }
@@ -777,7 +813,7 @@ export class RoomPinSheetSyncWorker {
             }
             return failed();
           }
-          await this.#provider.write(row, providerDeadline);
+          await this.#provider.write(row, providerDeadline, inspection);
           providerWriteSucceeded = true;
           const settled = await this.#settle(
             item,

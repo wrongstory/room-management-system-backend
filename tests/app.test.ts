@@ -2714,7 +2714,7 @@ describe('application', () => {
         lastSuccessAt: null, lastErrorCode: null, version: 4,
         checkedAt: '2026-09-13T00:00:00.000Z'
       })),
-      requestFullResync: vi.fn(async () => ({ status: 'pending' as const, roomCount: 121 as const, version: 4 }))
+      requestFullResync: vi.fn(async () => ({ status: 'pending' as const, roomCount: 137, version: 4 }))
     };
     const app = await buildApp({ env, services: appServices, logger: false });
     const status = await app.inject({ method: 'GET', url: '/v1/room-pin-sheet-sync/status',
@@ -2730,7 +2730,7 @@ describe('application', () => {
       payload: { expectedVersion: 4 } });
     expect(accepted.statusCode).toBe(202);
     expect(accepted.headers['cache-control']).toBe('no-store');
-    expect(accepted.json()).toEqual({ sync: { status: 'pending', roomCount: 121, version: 4 } });
+    expect(accepted.json()).toEqual({ sync: { status: 'pending', roomCount: 137, version: 4 } });
     expect(appServices.roomPinSheetOperations.requestFullResync).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'admin' }), 4, 'full-resync-route-0001'
     );

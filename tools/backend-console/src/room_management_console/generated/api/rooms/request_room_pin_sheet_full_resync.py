@@ -90,10 +90,10 @@ def sync_detailed(
     body: RoomPinSheetFullResyncRequest,
     idempotency_key: str,
 ) -> Response[ErrorEnvelope | RequestRoomPinSheetFullResyncResponse202]:
-    """PIN Sheet 121실 전체 복구 요청
+    """등록된 전체 객실의 PIN 시트 재동기화 요청
 
-     Supabase 121실 정본 snapshot으로 삭제·정렬·변조된 Sheet 행을 deterministic A2:H122 범위에 복구하는 server-owned
-    command입니다. source-approved exact target identity와 singleton fence를 검증하고 Sheet 값을 DB로 읽어들이지 않습니다.
+     요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를
+    중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.
 
     Args:
         idempotency_key (str):
@@ -125,10 +125,10 @@ def sync(
     body: RoomPinSheetFullResyncRequest,
     idempotency_key: str,
 ) -> ErrorEnvelope | RequestRoomPinSheetFullResyncResponse202 | None:
-    """PIN Sheet 121실 전체 복구 요청
+    """등록된 전체 객실의 PIN 시트 재동기화 요청
 
-     Supabase 121실 정본 snapshot으로 삭제·정렬·변조된 Sheet 행을 deterministic A2:H122 범위에 복구하는 server-owned
-    command입니다. source-approved exact target identity와 singleton fence를 검증하고 Sheet 값을 DB로 읽어들이지 않습니다.
+     요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를
+    중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.
 
     Args:
         idempotency_key (str):
@@ -155,10 +155,10 @@ async def asyncio_detailed(
     body: RoomPinSheetFullResyncRequest,
     idempotency_key: str,
 ) -> Response[ErrorEnvelope | RequestRoomPinSheetFullResyncResponse202]:
-    """PIN Sheet 121실 전체 복구 요청
+    """등록된 전체 객실의 PIN 시트 재동기화 요청
 
-     Supabase 121실 정본 snapshot으로 삭제·정렬·변조된 Sheet 행을 deterministic A2:H122 범위에 복구하는 server-owned
-    command입니다. source-approved exact target identity와 singleton fence를 검증하고 Sheet 값을 DB로 읽어들이지 않습니다.
+     요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를
+    중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.
 
     Args:
         idempotency_key (str):
@@ -188,10 +188,10 @@ async def asyncio(
     body: RoomPinSheetFullResyncRequest,
     idempotency_key: str,
 ) -> ErrorEnvelope | RequestRoomPinSheetFullResyncResponse202 | None:
-    """PIN Sheet 121실 전체 복구 요청
+    """등록된 전체 객실의 PIN 시트 재동기화 요청
 
-     Supabase 121실 정본 snapshot으로 삭제·정렬·변조된 Sheet 행을 deterministic A2:H122 범위에 복구하는 server-owned
-    command입니다. source-approved exact target identity와 singleton fence를 검증하고 Sheet 값을 DB로 읽어들이지 않습니다.
+     요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를
+    중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.
 
     Args:
         idempotency_key (str):

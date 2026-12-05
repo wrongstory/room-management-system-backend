@@ -1926,7 +1926,8 @@ Deno.test("room PIN OpenAPI keeps exact sensitive request and response contracts
   );
   assert(
     bootstrap.properties.initializedRoomIds.maxItems === 25 &&
-      bootstrap.properties.remainingCount.maximum === 121 &&
+      bootstrap.properties.remainingCount.minimum === 0 &&
+      !Object.hasOwn(bootstrap.properties.remainingCount, "maximum") &&
       bootstrap.properties.generatedPins.items.$ref ===
         "#/components/schemas/RoomPinReveal" &&
       !Object.hasOwn(bootstrap.properties, "credential") &&
@@ -2109,9 +2110,12 @@ Deno.test("room PIN Sheet operator OpenAPI exposes only bounded status and fence
     "reviewed safe status fields only",
   );
   assert(
-    doc.components.schemas.RoomPinSheetFullResyncAccepted.properties.roomCount
-      .const === 121,
-    "exact room count",
+    JSON.stringify(
+      doc.components.schemas.RoomPinSheetFullResyncAccepted.properties
+        .roomCount,
+    ) ===
+      JSON.stringify({ type: "integer", minimum: 1 }),
+    "a positive snapshot count without a fixed catalog size",
   );
   const auditTypes = doc.components.schemas.DeveloperAuditEventType.enum;
   assert(

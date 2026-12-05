@@ -2796,9 +2796,9 @@ export const openApiDocument = {
       post: {
         tags: ["Rooms"],
         operationId: "requestRoomPinSheetFullResync",
-        summary: "PIN Sheet 121실 전체 복구 요청",
+        summary: "등록된 전체 객실의 PIN 시트 재동기화 요청",
         description:
-          "Supabase 121실 정본 snapshot으로 삭제·정렬·변조된 Sheet 행을 deterministic A2:H122 범위에 복구하는 server-owned command입니다. source-approved exact target identity와 singleton fence를 검증하고 Sheet 값을 DB로 읽어들이지 않습니다.",
+          "요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를 중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["developer", "admin"],
         parameters: [idempotencyHeader],
@@ -9722,7 +9722,7 @@ export const openApiDocument = {
         required: ["status", "roomCount", "version"],
         properties: {
           status: { const: "pending" },
-          roomCount: { const: 121 },
+          roomCount: { type: "integer", minimum: 1 },
           version: { type: "integer", minimum: 0 },
         },
       },
@@ -10228,7 +10228,7 @@ export const openApiDocument = {
               pinSyncEventId: { type: "string", format: "uuid" },
               syncStatus: { type: "string" },
               pinVersion: { type: "integer", minimum: 0 },
-              roomCount: { type: "integer", minimum: 0, maximum: 121 },
+              roomCount: { type: "integer", minimum: 0 },
               reconciliation: { type: "boolean" },
               complaintId: { type: "string", format: "uuid" },
               sourceComplaintDecisionId: { type: "string", format: "uuid" },
@@ -14488,7 +14488,7 @@ export const openApiDocument = {
           },
           initializedCount: { type: "integer", minimum: 0, maximum: 25 },
           skippedCount: { type: "integer", minimum: 0, maximum: 25 },
-          remainingCount: { type: "integer", minimum: 0, maximum: 121 },
+          remainingCount: { type: "integer", minimum: 0 },
           completedAt: { type: "string", format: "date-time" },
           generatedPins: {
             type: "array",
