@@ -81,6 +81,8 @@ frontend 정본 `makee-ham/room-management-system`의 후속 변경은 다음을
 - IndexedDB 한 transaction에서 notification ID를 확인·기록해 동시 event도 한 번만 표시한다.
 - dedupe 보존은 24시간, 최대 1000건이며 오래된 항목부터 bounded purge한다.
 - deep link는 허용된 typed kind를 앱의 same-origin route로만 매핑하고 외부 URL로 해석하지 않는다.
+- 정상 v1 업무 알림에서 서버가 만든 배정 요약을 표시한다. 제목·본문은 [두 가지 표시 형식](./NOTIFICATION_CATALOG.md#청소-배정-잠금화면-요약)으로 제한한다. 추가는 `cleaningTarget`, 실제 해제는 `cleaningTarget` 또는 `assignmentRequest` 경로에서만 표시한다. 기기의 언어 설정이나 수신일로 본문 날짜를 다시 계산하지 않는다. 잘못된 문구·인식하지 못한 조합에는 일반 안내와 기존 알림 ID를 유지한다.
+- 롤아웃 시 DB, 푸시 발송 함수(`notification-delivery`), 모바일 서비스 워커 버전을 각각 확인한다. 기존 서버와 새 화면, 새 서버와 기존 화면을 섞어 사용할 때도 알림 탭과 중복 방지가 작동해야 한다. iOS 홈 화면 앱과 Android에서 잠금화면 미리보기 허용·숨김, 추가·해제, 자정을 넘긴 수신을 확인한다. [프런트 #364](https://github.com/makee-ham/room-management-system/issues/364)
 
 ## incident와 rollback
 

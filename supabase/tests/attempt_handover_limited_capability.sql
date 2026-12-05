@@ -159,6 +159,11 @@ select is((select count(*)::int from private.notification_delivery_outbox o join
  where n.cleaning_target_id=pg_temp.bid(302)
  and n.event_family in ('capability.evidence_upload_handover_issued','attempt.handover_previous_revoked','attempt.handover_next_notified')),3,
  'the three original handover families retain their typed delivery coverage');
+select is((select jsonb_build_array(o.assignment_change,o.assignment_service_date)
+ from private.notification_delivery_outbox o join public.notifications n on n.id=o.notification_id
+ where n.cleaning_target_id=pg_temp.bid(302) and o.event_family='attempt.handover_next_notified'),
+ jsonb_build_array('added'::text,(pg_temp.btime() at time zone 'Asia/Seoul')::date),
+ 'handover selects the new assignee schedule from this exact handover revision');
 select is((select to_jsonb(n) from public.notifications n where n.cleaning_target_id=pg_temp.bid(302)
  and n.event_family='cleaning.started_admin'),(select value from b_result where label='start-notice-before-handover'),
  'handover preserves the complete original start-notification history');

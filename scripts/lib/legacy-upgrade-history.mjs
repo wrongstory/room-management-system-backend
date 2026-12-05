@@ -1,6 +1,13 @@
 // Read-only observations for the six pre140 -> latest synthetic upgrade tests.
 // Importing this module cannot start a process or connect to a database.
 const assignmentTable = 'public.cleaning_assignments';
+const outboxTable = 'private.notification_delivery_outbox';
+const outboxSummaryColumns = new Map([['assignment_change', 'text'], ['assignment_service_date', 'date']]);
+// Pre-159 outbox rows gain two nullable columns. Keep every key when either
+// value is populated so an unexpected historical backfill changes the digest.
+export const legacyOutboxRowSql = `(case when to_jsonb(t)->>'assignment_change' is null
+  and to_jsonb(t)->>'assignment_service_date' is null then
+  to_jsonb(t)-'assignment_change'-'assignment_service_date' else to_jsonb(t) end)`;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const hash = /^[0-9a-f]{32}$/;
 const identifier = /^[a-z_][a-z_0-9]*$/;
@@ -17,7 +24,8 @@ export function legacyUpgradeHistorySql(tables, baselineIds = []) {
   const legacy = `t.id::text=any(array[${baselineIds.map(quoted).join(',')}]::text[])`;
   const reports = tables.map(table => {
     const ignored = exceptions(table);
-    const projection = `to_jsonb(t)-array[${ignored.map(quoted).join(',')}]::text[]`;
+    const projection = table === outboxTable ? legacyOutboxRowSql
+      : `to_jsonb(t)-array[${ignored.map(quoted).join(',')}]::text[]`;
     const data = table === assignmentTable
       ? `case when ${legacy} then (${projection})-'instruction_memo' else ${projection} end` : projection;
     const schemaIgnored = table === assignmentTable ? [...ignored, 'instruction_memo'] : ignored;
@@ -83,7 +91,15 @@ export function validateLegacyUpgradeObservation(value, tables, baselineIds, req
       if (!identifier.test(name) || !hash.test(row.fields[name])) fail('FIELD_SHAPE');
       return [name, row.fields[name]];
     });
-    return { table, count: row.count, digest: row.digest, columns, fields };
+    if (table !== outboxTable) return { table, count: row.count, digest: row.digest, columns, fields };
+    // These pre140 -> latest probes mark the post-upgrade phase with requireMemo.
+    // Check the actual new column definitions even if the fixture has no intents.
+    for (const [name, type] of outboxSummaryColumns) {
+      const column = columns.find(entry => entry.name === name);
+      if (requireMemo ? column?.type !== type || !column.nullable : column !== undefined) fail('OUTBOX_SUMMARY_COLUMN_SHAPE');
+    }
+    return { table, count: row.count, digest: row.digest,
+      columns: columns.filter(column => !outboxSummaryColumns.has(column.name)), fields };
   });
   return JSON.stringify(normalized);
 }

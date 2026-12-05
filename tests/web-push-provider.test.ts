@@ -1,6 +1,6 @@
 import { createECDH } from 'node:crypto';
 import { describe,expect,it,vi } from 'vitest';
-import { encryptWebPushAes128Gcm,parseRetryAfter,RfcWebPushProvider,validateWebPushProviderConfig } from '../src/modules/notifications/web-push-provider.js';
+import { encryptWebPushAes128Gcm,parseRetryAfter,RfcWebPushProvider,serializeWebPushPayload,validateWebPushProviderConfig } from '../src/modules/notifications/web-push-provider.js';
 
 const decode=(value:string)=>new Uint8Array(Buffer.from(value,'base64url'));
 const receiver='BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
@@ -11,6 +11,55 @@ const notificationId='60000000-0000-4000-8000-000000000006';
 const payload=JSON.stringify({notificationId,title:'PIN 1234 홍길동',body:'raw secret',deepLink:{kind:'cleaningTarget',entityId:'50000000-0000-4000-8000-000000000005'}});
 const subscription={endpoint:'https://fcm.googleapis.com/send/opaque?token=%2F',expirationTime:null,keys:{p256dh:receiver,auth}};
 const config={subject:'mailto:push@example.com',currentVersion:'v1',current:{publicKey:senderPublic,privateKey:senderPrivate},keyring:{}};
+
+describe('business push lock-screen copy', () => {
+  const permit = JSON.parse(payload);
+  const summary = { change: 'added', serviceDate: '2028-02-29', roomCount: 1 };
+  const generic = { title: '새 업무 알림', body: '앱에서 확인해 주세요' };
+
+  it.each([
+    ['added', 'cleaning_assignment_notified', 'cleaningTarget', '청소 배정 추가', '2월 29일 청소할 객실 1개가 추가됐습니다.'],
+    ['removed', 'cleaning_assignment_revoked', 'cleaningTarget', '청소 배정 해제', '2월 29일 청소할 객실 1개가 해제됐습니다.'],
+    ['removed', 'cleaning_assignment_rolled_over', 'cleaningTarget', '청소 배정 해제', '2월 29일 청소할 객실 1개가 해제됐습니다.'],
+    ['removed', 'assignment_cancellation_approved', 'assignmentRequest', '청소 배정 해제', '2월 29일 청소할 객실 1개가 해제됐습니다.'],
+  ])('sends the planned date for %s %s and preserves the original v1 fields', (change, category, kind, title, body) => {
+    const deepLink = { ...permit.deepLink, kind };
+    const input = { ...permit, category, deepLink, assignmentSummary: { ...summary, change } };
+    expect(JSON.parse(serializeWebPushPayload(JSON.stringify(input), notificationId))).toEqual({
+      payloadVersion: 1, notificationId, title, body, deepLink,
+    });
+  });
+
+  it.each([
+    undefined, null, [], { ...summary, change: 'other' }, { ...summary, roomCount: 2 },
+    { ...summary, roomCount: '1' }, { ...summary, roomCount: -1 },
+    { ...summary, serviceDate: '2026-02-29' }, { ...summary, serviceDate: '2026-04-31' },
+    { ...summary, serviceDate: '0000-02-29' }, { ...summary, serviceDate: '2026-12-05T00:00Z' },
+    { ...summary, title: 'private fixture text' },
+  ])('keeps the generic v1 notification for an absent or invalid summary %#', (assignmentSummary) => {
+    const input = { ...permit, category: 'cleaning_assignment_notified', assignmentSummary };
+    expect(JSON.parse(serializeWebPushPayload(JSON.stringify(input), notificationId))).toEqual({
+      payloadVersion: 1, notificationId, ...generic, deepLink: permit.deepLink,
+    });
+  });
+
+  it.each([
+    ['added', 'cleaning_assignment_notified', 'payrollCycle'],
+    ['added', 'cleaning_assignment_notified', 'assignmentRequest'],
+    ['added', 'assignment_cancellation_approved', 'assignmentRequest'],
+    ['removed', 'assignment_cancellation_requested', 'assignmentRequest'],
+    ['removed', 'assignment_cancellation_approved', 'cleaningTarget'],
+    ['removed', 'cleaning_assignment_notified', 'cleaningTarget'],
+    ['added', 'cleaning_assignment_rolled_over', 'cleaningTarget'],
+    ['removed', 'cleaning_assignment_rolled_over', 'assignmentRequest'],
+  ])('uses generic copy for an unrelated %s %s %s combination', (change, category, kind) => {
+    const deepLink = { ...permit.deepLink, kind };
+    const input = { ...permit, category, deepLink, assignmentSummary: { ...summary, change } };
+    expect(JSON.parse(serializeWebPushPayload(JSON.stringify(input), notificationId))).toEqual({
+      payloadVersion: 1, notificationId, ...generic, deepLink,
+    });
+  });
+});
 
 describe('RFC Web Push provider',()=>{
   it('matches the RFC 8291 official aes128gcm vector byte for byte',async()=>{

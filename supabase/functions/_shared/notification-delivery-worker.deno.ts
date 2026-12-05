@@ -194,7 +194,15 @@ Deno.test("Edge worker decrypts, permits, sends and settles the same stable noti
         return Promise.resolve({
           data: {
             sendAllowed: true,
-            payload: { notificationId, title: "청소 배정", body: "새 배정" },
+            payload: {
+              notificationId,
+              deepLink: { kind: "cleaningTarget", entityId: targetId },
+              assignmentSummary: {
+                change: "removed",
+                serviceDate: "2026-12-05",
+                roomCount: 1,
+              },
+            },
           },
           error: null,
         });
@@ -210,9 +218,13 @@ Deno.test("Edge worker decrypts, permits, sends and settles the same stable noti
   };
   const provider: EdgeDeliveryProvider = {
     send: (subscription, payload, stableId, deadlineAt) => {
+      const permit = JSON.parse(payload);
       if (
         subscription.endpoint !== "https://push.example.invalid/capability" ||
-        JSON.parse(payload).notificationId !== notificationId ||
+        permit.notificationId !== notificationId ||
+        permit.assignmentSummary?.change !== "removed" ||
+        permit.assignmentSummary?.serviceDate !== "2026-12-05" ||
+        permit.assignmentSummary?.roomCount !== 1 ||
         stableId !== notificationId || deadlineAt !== 33_000
       ) throw new Error("provider projection drift");
       return Promise.resolve({ outcome: "accepted" });

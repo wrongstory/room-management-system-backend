@@ -1176,6 +1176,7 @@ Google Drive 운영 계정과 OAuth 자격증명은 아직 외부 배포 전제�
 - push outbox는 catalog의 `push_eligible`, actor와 recipient가 다름, 수신자의 active·비밀번호 변경 완료 상태를 모두 만족할 때만 만든다. inbox 원장은 계정 상태와 무관하게 domain transaction에서 보존하고, inactive 또는 임시 비밀번호 상태에는 push를 전달하지 않는다.
 - 같은 객실·같은 사건 종류의 10분 이내 업데이트는 group key로 묶을 수 있다.
 - deep link payload에는 안정적인 entity ID만 넣고 PIN·고객 개인정보·민감 메모를 넣지 않는다.
+- #636 메이드의 청소 배정 추가·해제 푸시는 잠금화면에서 변경 종류, 통보된 예정 청소일, 해당 알림의 객실 수를 보여준다. 배정 저장·통보는 객실별이므로 두 객실을 통보하면 각 객실에 대해 한 건씩 전달한다. 날짜를 확정할 수 없는 이력은 일반 안내를 사용한다. [푸시 표시 계약](./NOTIFICATION_CATALOG.md#청소-배정-잠금화면-요약)
 - notification의 recipient, title, body, category, deep link는 생성 뒤 수신자가 수정하지 못한다. 수신자는 본인 `read_at`만 좁은 command로 바꿀 수 있고 `resolved_at`은 관련 domain command만 갱신한다. 해결된 알림도 삭제하지 않는다.
 - notification 원장과 delivery outbox/device subscription을 분리한다.
 - outbox는 재시도, provider response, 최종 실패를 기록한다.

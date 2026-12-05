@@ -107,6 +107,7 @@ function mockDb(
               title: "청소 배정",
               body: "새 청소 배정이 등록되었습니다.",
               deepLink: { kind: "cleaningTarget", entityId: targetId },
+              assignmentSummary: { change: "added", serviceDate: "2026-12-05", roomCount: 1 },
               groupId: revisionId,
               occurredAt: "2026-09-11T00:00:00Z",
             },
@@ -134,7 +135,10 @@ describe("provider-neutral notification delivery worker", () => {
     const provider: NotificationDeliveryProvider = {
       send: async (subscription, payload, stableId, deadlineAt) => {
         expect(subscription).toEqual(input);
-        expect(JSON.parse(payload).notificationId).toBe(notificationId);
+        expect(JSON.parse(payload)).toMatchObject({
+          notificationId,
+          assignmentSummary: { change: "added", serviceDate: "2026-12-05", roomCount: 1 },
+        });
         expect(stableId).toBe(notificationId);
         expect(deadlineAt).toBe(NOTIFICATION_DELIVERY_PROVIDER_DEADLINE_MS);
         sent.push(subscription.endpoint);
