@@ -43,7 +43,7 @@
 
 미리보기는 객실 정보와 행을 저장하지 않는다. 확인값은 현재 개발자·로그인 세션, 파일 내용과 카탈로그 상태에 연결되며 5분 동안 유효하다. 확정이 성공해야 처리 이력이 생긴다.
 
-운영의 전용 PIN 시트 전체 재동기화는 현재 121개 객실을 전제로 한다. 운영 객실 수를 바꾸기 전에 동적 범위 검증을 완료한다. [백엔드 후속 #642](https://github.com/wrongstory/room-management-system-backend/issues/642)
+v1.0.14 통합 후보에서 전용 PIN 시트 전체 재동기화는 요청 시점의 등록 객실 수를 사용한다. 객실 등록과 전체 재동기화는 별도 요청이다. 운영 Google 시트 쓰기와 정기 실행은 전용 대상 및 권한 확인 후 별도로 활성화한다. [백엔드 #642](https://github.com/wrongstory/room-management-system-backend/issues/642)
 
 ## DB 검증 계획
 

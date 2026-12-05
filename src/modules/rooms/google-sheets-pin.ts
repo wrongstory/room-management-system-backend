@@ -10,7 +10,10 @@ export const ROOM_PIN_SHEET_HEADERS = [
   "reason_code",
   "environment",
 ] as const;
-export const ROOM_PIN_SHEET_FULL_RESYNC_ROOM_COUNT = 121;
+export interface RoomPinSheetFootprint {
+  previousRoomCount: number;
+  previousTail: readonly { sheetRow: number; roomNumbers: readonly string[] }[];
+}
 export const LOCAL_ROOM_PIN_SHEET_TARGET = Object.freeze({
   environment: "local",
   projectRef: "local",
@@ -431,6 +434,12 @@ async function boundedJson(
 export class GoogleSheetsPinProvider {
   #token: { value: string; expiresAt: number } | undefined;
   #signingKey: Promise<CryptoKey> | undefined;
+  readonly #inspected = new WeakMap<SheetInspection, {
+    roomNumber: string;
+    sheetRow: number;
+    pinVersion: number;
+    grid: { sheetId: number; rowCount: number };
+  }>();
   readonly #target: RoomPinSheetTarget;
   readonly #serviceAccount: GoogleSheetsServiceAccount;
   readonly #fetcher: typeof fetch;
@@ -525,8 +534,10 @@ export class GoogleSheetsPinProvider {
     };
     return value.access_token;
   }
-  #range(row: number): string {
-    return `'${this.#target.tab.replaceAll("'", "''")}'!A${row}:H${row}`;
+  #range(first: number, last = first, finalColumn = "H"): string {
+    return `'${
+      this.#target.tab.replaceAll("'", "''")
+    }'!A${first}:${finalColumn}${last}`;
   }
   async #sheets(
     path: string,
@@ -540,7 +551,7 @@ export class GoogleSheetsPinProvider {
         this.#fetcher,
         `https://sheets.googleapis.com/v4/spreadsheets/${
           encodeURIComponent(this.#target.spreadsheetId)
-        }/${path}`,
+        }${path.startsWith("?") || path.startsWith(":") ? "" : "/"}${path}`,
         {
           ...init,
           headers: { ...init.headers, authorization: `Bearer ${token}` },
@@ -550,9 +561,11 @@ export class GoogleSheetsPinProvider {
       );
       if (response.status === 401) return fail("AUTHENTICATION_FAILED");
       if (response.status === 403) return fail("AUTHORIZATION_FAILED");
-      if (response.status === 429 || response.status >= 500) {
+      if (response.status === 429) return fail("RATE_LIMITED");
+      if (response.status === 408 || response.status >= 500) {
+        // A gateway/server failure can arrive after Google committed the mutation.
         return fail(
-          response.status === 429 ? "RATE_LIMITED" : "PROVIDER_UNAVAILABLE",
+          writeStarted ? "WRITE_OUTCOME_UNCERTAIN" : "PROVIDER_UNAVAILABLE",
         );
       }
       if (!response.ok) return fail("PROVIDER_CONFIGURATION_ERROR");
@@ -564,65 +577,141 @@ export class GoogleSheetsPinProvider {
       );
     }
   }
-  async inspect(
-    row: RoomPinSheetRow,
-    deadlineAt: number,
-  ): Promise<SheetInspection> {
-    const ranges = [
-      `'${this.#target.tab}'!A1:H1`,
-      `'${this.#target.tab}'!A2:H122`,
-    ];
-    const query = new URLSearchParams();
-    for (const range of ranges) query.append("ranges", range);
-    query.set("majorDimension", "ROWS");
-    const response = await this.#sheets(`values:batchGet?${query}`, {
-      method: "GET",
-    }, deadlineAt);
-    let body: Record<string, unknown>;
+  async #read(path: string, deadlineAt: number, maxBytes?: number) {
+    const response = await this.#sheets(path, { method: "GET" }, deadlineAt);
     try {
-      body = await boundedJson(response, deadlineAt, this.#clock);
+      return await boundedJson(response, deadlineAt, this.#clock, maxBytes);
     } catch (error) {
       if (error instanceof RoomPinSheetProviderError) throw error;
       return fail("PROVIDER_UNAVAILABLE");
     }
-    const groups = body.valueRanges;
-    if (!Array.isArray(groups) || groups.length !== 2) {
-      return fail("PROVIDER_RESPONSE_INVALID");
-    }
-    const rows = groups.map((value) =>
-      value && typeof value === "object" && !Array.isArray(value)
-        ? (value as Record<string, unknown>).values
-        : null
-    );
-    const header = Array.isArray(rows[0]) && Array.isArray(rows[0][0])
-      ? rows[0][0] as unknown[]
-      : [];
+  }
+  async #grid(deadlineAt: number) {
+    const query = new URLSearchParams({
+      ranges: this.#range(1, 1, "A"),
+      fields:
+        "spreadsheetId,sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)))",
+    });
+    const meta = await this.#read(`?${query}`, deadlineAt);
+    const sheet = Array.isArray(meta.sheets) && meta.sheets.length === 1
+      ? meta.sheets[0]?.properties
+      : null;
+    const size = sheet?.gridProperties;
     if (
-      header.length > 0 &&
-      (header.length !== ROOM_PIN_SHEET_HEADERS.length ||
-        header.some((v, i) => v !== ROOM_PIN_SHEET_HEADERS[i]))
+      meta.spreadsheetId !== this.#target.spreadsheetId ||
+      sheet?.title !== this.#target.tab || sheet.sheetType !== "GRID" ||
+      !Number.isSafeInteger(sheet.sheetId) || sheet.sheetId < 0 ||
+      !Number.isSafeInteger(size?.rowCount) || size.rowCount < 1 ||
+      !Number.isSafeInteger(size.columnCount) ||
+      size.columnCount < ROOM_PIN_SHEET_HEADERS.length
     ) return fail("PROVIDER_CONFIGURATION_ERROR");
-    const board = Array.isArray(rows[1]) ? rows[1] as unknown[] : [];
-    if (board.length > 121 || board.some((value) => !Array.isArray(value))) {
+    return {
+      sheetId: sheet.sheetId as number,
+      rowCount: size.rowCount as number,
+    };
+  }
+  async #cells(
+    range: string,
+    maxRows: number,
+    deadlineAt: number,
+  ): Promise<unknown[][]> {
+    // Read only requested rows. FORMULA prevents accepting a formula as its displayed identity.
+    const query = new URLSearchParams({
+      ranges: range,
+      majorDimension: "ROWS",
+      valueRenderOption: "FORMULA",
+      prettyPrint: "false",
+    });
+    const body = await this.#read(
+      `values:batchGet?${query}`,
+      deadlineAt,
+      Math.max(65536, maxRows * 1024),
+    );
+    if (
+      body.spreadsheetId !== this.#target.spreadsheetId ||
+      !Array.isArray(body.valueRanges) || body.valueRanges.length !== 1
+    ) return fail("PROVIDER_RESPONSE_INVALID");
+    const value = body.valueRanges[0];
+    const separator = range.lastIndexOf("!");
+    const tab = range.slice(0, separator);
+    const requestedCells = range.slice(separator + 1);
+    const actualRange = typeof value?.range === "string"
+      ? value.range.split("!")
+      : [];
+    const [first, last] = requestedCells.split(":");
+    if (
+      value?.majorDimension !== "ROWS" || actualRange.length !== 2 ||
+      (actualRange[0] !== tab && actualRange[0] !== this.#target.tab) ||
+      (actualRange[1] !== requestedCells &&
+        !(first === last && actualRange[1] === first))
+    ) return fail("PROVIDER_RESPONSE_INVALID");
+    const rows: unknown = value.values === undefined ? [] : value.values;
+    if (
+      !Array.isArray(rows) || rows.length > maxRows ||
+      rows.some((cells) => !Array.isArray(cells) || cells.length > 8)
+    ) {
       return fail("PROVIDER_RESPONSE_INVALID");
     }
-    const matches = board.map((value, index) => ({
-      cells: value as unknown[],
-      sheetRow: index + 2,
-    })).filter((value) => value.cells[0] === row.roomNumber);
-    if (matches.length > 1) return fail("PROVIDER_CONFIGURATION_ERROR");
-    if (matches.length === 0) {
-      const deterministic = board[row.sheetRow - 2];
-      if (
-        Array.isArray(deterministic) &&
-        deterministic.some((value) => value !== "")
-      ) return fail("PROVIDER_CONFIGURATION_ERROR");
-      return { outcome: "write", sheetRow: row.sheetRow };
+    return rows;
+  }
+  async #checkHeader(deadlineAt: number) {
+    const [header = []] = await this.#cells(this.#range(1), 1, deadlineAt);
+    if (
+      header.length && (header.length !== ROOM_PIN_SHEET_HEADERS.length ||
+        header.some((value, i) => value !== ROOM_PIN_SHEET_HEADERS[i]))
+    ) return fail("PROVIDER_CONFIGURATION_ERROR");
+  }
+  #inspectWrite(
+    row: RoomPinSheetRow,
+    sheetRow: number,
+    grid: { sheetId: number; rowCount: number },
+  ): SheetInspection {
+    const inspection: SheetInspection = { outcome: "write", sheetRow };
+    this.#inspected.set(inspection, {
+      roomNumber: row.roomNumber,
+      sheetRow,
+      pinVersion: row.pinVersion,
+      grid,
+    });
+    return inspection;
+  }
+  async inspect(
+    row: RoomPinSheetRow,
+    deadlineAt: number,
+  ): Promise<SheetInspection> {
+    if (!Number.isSafeInteger(row.sheetRow) || row.sheetRow < 2) {
+      return fail("PROVIDER_CONFIGURATION_ERROR");
     }
-    const match = matches[0];
-    if (!match) return fail("PROVIDER_RESPONSE_INVALID");
-    const { cells, sheetRow } = match;
-    if (cells.length > 8 || cells.some((value) => typeof value !== "string")) {
+    const grid = await this.#grid(deadlineAt);
+    await this.#checkHeader(deadlineAt);
+    // Scan only column A for duplicates, then read A:H for the one affected row.
+    // Fixed transport pages bound each response, not the number of supported rooms.
+    let match: number | undefined;
+    for (let first = 2; first <= grid.rowCount; first += 2048) {
+      const last = Math.min(first + 2047, grid.rowCount);
+      const identities = await this.#cells(
+        this.#range(first, last, "A"),
+        last - first + 1,
+        deadlineAt,
+      );
+      for (const [offset, identity] of identities.entries()) {
+        if (identity.length > 1) return fail("PROVIDER_RESPONSE_INVALID");
+        if (identity[0] !== row.roomNumber) continue;
+        if (match !== undefined) return fail("PROVIDER_CONFIGURATION_ERROR");
+        match = first + offset;
+      }
+    }
+    const sheetRow = match ?? row.sheetRow;
+    const [cells = []] = sheetRow <= grid.rowCount
+      ? await this.#cells(this.#range(sheetRow), 1, deadlineAt)
+      : [];
+    if (match === undefined) {
+      if (cells.some((value) => value !== "")) {
+        return fail("PROVIDER_CONFIGURATION_ERROR");
+      }
+      return this.#inspectWrite(row, sheetRow, grid);
+    }
+    if (cells.some((value) => typeof value !== "string")) {
       return fail("PROVIDER_RESPONSE_INVALID");
     }
     if (cells[0] !== row.roomNumber || cells[7] !== row.environment) {
@@ -639,34 +728,41 @@ export class GoogleSheetsPinProvider {
           : "PROVIDER_RESPONSE_INVALID",
       );
     }
-    if (sheetVersion < row.pinVersion) return { outcome: "write", sheetRow };
-    const outcome =
-      cells[1] === row.canonicalPin && cells[3] === row.syncStatus &&
-        cells[4] === row.effectiveAt && (cells[6] ?? "") === row.reasonCode
-        ? "current"
-        : "write";
-    return { outcome, sheetRow };
+    const current = sheetVersion === row.pinVersion &&
+      cells[1] === row.canonicalPin &&
+      cells[3] === row.syncStatus && cells[4] === row.effectiveAt &&
+      (cells[6] ?? "") === row.reasonCode;
+    return current
+      ? { outcome: "current", sheetRow }
+      : this.#inspectWrite(row, sheetRow, grid);
   }
-  async write(row: RoomPinSheetRow, deadlineAt: number): Promise<void> {
-    await this.#writeValues(
-      [
-        {
-          range: `'${this.#target.tab}'!A1:H1`,
-          majorDimension: "ROWS",
-          values: [ROOM_PIN_SHEET_HEADERS],
-        },
-        {
-          range: this.#range(row.sheetRow),
-          majorDimension: "ROWS",
-          values: [[
-            ...this.#rowValues(row, new Date(this.#clock()).toISOString()),
-          ]],
-        },
-      ],
-      deadlineAt,
-      1,
-      2,
+  async write(
+    row: RoomPinSheetRow,
+    deadlineAt: number,
+    inspected?: SheetInspection,
+  ): Promise<void> {
+    const inspection = inspected ?? await this.inspect(row, deadlineAt);
+    if (!inspected && inspection.outcome === "current") return;
+    const pending = this.#inspected.get(inspection);
+    this.#inspected.delete(inspection);
+    if (
+      !pending || pending.roomNumber !== row.roomNumber ||
+      pending.sheetRow !== row.sheetRow ||
+      pending.pinVersion !== row.pinVersion ||
+      row.environment !== this.#target.environment
+    ) {
+      return fail("PROVIDER_CONFIGURATION_ERROR");
+    }
+    // Use the observed numeric sheet ID even if someone replaces the named tab after inspection.
+    const grid = pending.grid;
+    const requests = this.#expand(grid, row.sheetRow);
+    requests.push(
+      this.#updateCells(grid.sheetId, 1, [ROOM_PIN_SHEET_HEADERS]),
+      this.#updateCells(grid.sheetId, row.sheetRow, [
+        this.#rowValues(row, new Date(this.#clock()).toISOString()),
+      ]),
     );
+    await this.#commit(requests, deadlineAt);
   }
   #rowValues(row: RoomPinSheetRow, syncedAt: string): readonly string[] {
     return [
@@ -680,26 +776,52 @@ export class GoogleSheetsPinProvider {
       row.environment,
     ];
   }
-  async #writeValues(
-    data: Array<{
-      range: string;
-      majorDimension: "ROWS";
-      values: readonly (readonly string[])[];
-    }>,
+  #expand(
+    grid: { sheetId: number; rowCount: number },
+    endRow: number,
+  ): Record<string, unknown>[] {
+    return endRow <= grid.rowCount ? [] : [{
+      appendDimension: {
+        sheetId: grid.sheetId,
+        dimension: "ROWS",
+        length: endRow - grid.rowCount,
+      },
+    }];
+  }
+  #updateCells(
+    sheetId: number,
+    first: number,
+    values: readonly (readonly string[])[],
+    last = first + values.length - 1,
+  ) {
+    return {
+      updateCells: {
+        range: {
+          sheetId,
+          startRowIndex: first - 1,
+          endRowIndex: last,
+          startColumnIndex: 0,
+          endColumnIndex: ROOM_PIN_SHEET_HEADERS.length,
+        },
+        rows: values.map((cells) => ({
+          values: cells.map((stringValue) => ({
+            userEnteredValue: { stringValue },
+          })),
+        })),
+        fields: "userEnteredValue",
+      },
+    };
+  }
+  async #commit(
+    requests: Record<string, unknown>[],
     deadlineAt: number,
-    minimumUpdatedRows: number,
-    maximumUpdatedRows: number,
   ): Promise<void> {
     const response = await this.#sheets(
-      "values:batchUpdate",
+      ":batchUpdate",
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          valueInputOption: "RAW",
-          includeValuesInResponse: false,
-          data,
-        }),
+        body: JSON.stringify({ requests, includeSpreadsheetInResponse: false }),
       },
       deadlineAt,
       true,
@@ -707,56 +829,120 @@ export class GoogleSheetsPinProvider {
     let body: Record<string, unknown>;
     try {
       body = await boundedJson(response, deadlineAt, this.#clock);
-    } catch (error) {
-      if (error instanceof RoomPinSheetProviderError) throw error;
+    } catch {
       return fail("WRITE_OUTCOME_UNCERTAIN");
     }
     if (
-      typeof body.totalUpdatedRows !== "number" ||
-      !Number.isSafeInteger(body.totalUpdatedRows) ||
-      body.totalUpdatedRows < minimumUpdatedRows ||
-      body.totalUpdatedRows > maximumUpdatedRows
+      body.spreadsheetId !== this.#target.spreadsheetId ||
+      !Array.isArray(body.replies) ||
+      body.replies.length !== requests.length ||
+      body.replies.some((reply) =>
+        !reply || typeof reply !== "object" || Array.isArray(reply) ||
+        Object.keys(reply).length !== 0
+      )
     ) return fail("WRITE_OUTCOME_UNCERTAIN");
   }
 
-  /**
-   * Replaces the complete bounded board from a DB snapshot. No Sheet value is
-   * accepted as input, so deleted, sorted, duplicated, or tampered rows cannot
-   * flow back into PostgreSQL.
-   */
-  async writeFullBoard(
+  /** The caller obtains its final DB permit after the ownership preflight and immediately before this atomic write. */
+  async prepareFullBoard(
     rows: readonly RoomPinSheetRow[],
     deadlineAt: number,
-  ): Promise<void> {
+    footprint: RoomPinSheetFootprint,
+  ): Promise<() => Promise<void>> {
+    const numbers = new Set(rows.map((row) => row.roomNumber));
     if (
-      rows.length !== ROOM_PIN_SHEET_FULL_RESYNC_ROOM_COUNT ||
-      new Set(rows.map((row) => row.roomNumber)).size !== rows.length ||
+      !rows.length || numbers.size !== rows.length ||
       rows.some((row, index) =>
         row.sheetRow !== index + 2 ||
         row.environment !== this.#target.environment ||
+        !/^[A-Za-z0-9]{1,32}$/.test(row.roomNumber) ||
         row.reasonCode !== "FULL_RESYNC_REPAIR" ||
-        row.pinVersion < 0 || !Number.isSafeInteger(row.pinVersion) ||
-        (row.pinVersion === 0 && row.canonicalPin !== "") ||
-        (row.pinVersion > 0 && row.canonicalPin === "")
-      )
+        !Number.isSafeInteger(row.pinVersion) || row.pinVersion < 0 ||
+        (row.pinVersion === 0) !== (row.canonicalPin === "")
+      ) ||
+      !Number.isSafeInteger(footprint.previousRoomCount) ||
+      footprint.previousRoomCount < 0
     ) return fail("PROVIDER_CONFIGURATION_ERROR");
-    const syncedAt = new Date(this.#clock()).toISOString();
-    await this.#writeValues(
-      [
-        {
-          range: `'${this.#target.tab}'!A1:H1`,
-          majorDimension: "ROWS",
-          values: [ROOM_PIN_SHEET_HEADERS],
-        },
-        {
-          range: `'${this.#target.tab}'!A2:H122`,
-          majorDimension: "ROWS",
-          values: rows.map((row) => this.#rowValues(row, syncedAt)),
-        },
-      ],
-      deadlineAt,
-      ROOM_PIN_SHEET_FULL_RESYNC_ROOM_COUNT,
-      ROOM_PIN_SHEET_FULL_RESYNC_ROOM_COUNT + 1,
+    // Only this prefix is owned in every possible outcome of earlier writes.
+    const firstToInspect = Math.min(footprint.previousRoomCount, rows.length) +
+      2;
+    const historic = new Map<number, ReadonlySet<string>>();
+    for (const [index, proof] of footprint.previousTail.entries()) {
+      if (
+        proof.sheetRow !== firstToInspect + index ||
+        !proof.roomNumbers.length ||
+        proof.roomNumbers.some((number) =>
+          typeof number !== "string" || !/^[A-Za-z0-9]{1,32}$/.test(number)
+        )
+      ) return fail("PROVIDER_CONFIGURATION_ERROR");
+      historic.set(proof.sheetRow, new Set(proof.roomNumbers));
+    }
+    if (footprint.previousRoomCount > rows.length + historic.size) {
+      return fail("PROVIDER_CONFIGURATION_ERROR");
+    }
+    const grid = await this.#grid(deadlineAt);
+    await this.#checkHeader(deadlineAt);
+    const lastCurrentRow = rows.length + 1;
+    const lastHistoricRow = firstToInspect - 1 + historic.size;
+    const lastManagedRow = Math.min(
+      grid.rowCount,
+      Math.max(lastCurrentRow, lastHistoricRow),
     );
+    for (let first = firstToInspect; first <= lastManagedRow; first += 256) {
+      const last = Math.min(first + 255, lastManagedRow);
+      const board = await this.#cells(
+        this.#range(first, last),
+        last - first + 1,
+        deadlineAt,
+      );
+      for (const [offset, cells] of board.entries()) {
+        if (!cells.some((value) => value !== "")) continue;
+        const sheetRow = first + offset;
+        const roomNumber = cells[0];
+        const owned = typeof roomNumber === "string" &&
+          ((sheetRow <= lastCurrentRow && numbers.has(roomNumber)) ||
+            historic.get(sheetRow)?.has(roomNumber));
+        if (!owned || !this.#isManagedRow(cells)) {
+          return fail("PROVIDER_CONFIGURATION_ERROR");
+        }
+      }
+    }
+    const requests = this.#expand(grid, lastCurrentRow);
+    const syncedAt = new Date(this.#clock()).toISOString();
+    // updateCells clears only the masked value fields in the verified trailing portion of its range;
+    // everything after that range and all formatting, notes and other columns remain untouched.
+    requests.push(
+      this.#updateCells(grid.sheetId, 1, [
+        ROOM_PIN_SHEET_HEADERS,
+        ...rows.map((row) => this.#rowValues(row, syncedAt)),
+      ], Math.max(lastCurrentRow, lastManagedRow)),
+    );
+    return () => this.#commit(requests, deadlineAt);
+  }
+  #isManagedRow(cells: unknown[]) {
+    if (
+      cells.length !== ROOM_PIN_SHEET_HEADERS.length ||
+      !cells.every((value): value is string =>
+        typeof value === "string" && !value.startsWith("=")
+      )
+    ) return false;
+    const [
+      number = "",
+      pin = "",
+      version = "",
+      status = "",
+      effectiveAt = "",
+      syncedAt = "",
+      reason = "",
+      env,
+    ] = cells;
+    return env === this.#target.environment &&
+      /^(0|[1-9]\d*)$/.test(version) &&
+      Number.isSafeInteger(Number(version)) &&
+      (version === "0" ? pin === "" : pin.startsWith(`${number}-`)) &&
+      /^[a-z_]{2,40}$/.test(status) &&
+      Number.isFinite(Date.parse(effectiveAt)) &&
+      Number.isFinite(Date.parse(syncedAt)) &&
+      /^[A-Z0-9_]{2,80}$/.test(reason);
   }
 }

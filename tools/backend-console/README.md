@@ -75,7 +75,7 @@ uv run --python 3.12 python scripts/generate_client.py
 `api_client.py`가 담당한다.
 
 #137 source는 developer/admin이 안전한 room PIN Sheet 동기화 상태를 조회하고 DB 정본의
-121실 snapshot으로 전체 복구를 요청하는 2 operations를 추가한다. 요청은 strict
+요청 시점 전체 객실의 스냅숏으로 복구를 요청하는 2 operations를 추가한다. 요청은 strict
 `{expectedVersion}` body와 `Idempotency-Key`를 사용하며, source-controlled exact target과
 일치하지 않으면 fail-closed 한다. Sheet에서 DB로 쓰는 역방향 기능은 없다.
 

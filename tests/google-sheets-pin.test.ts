@@ -13,19 +13,67 @@ async function privatePem(): Promise<string> {
 }
 const target = { ...LOCAL_ROOM_PIN_SHEET_TARGET };
 const row: RoomPinSheetRow = { sheetRow: 2, roomNumber: '101', canonicalPin: '101-1234', pinVersion: 3, effectiveAt: '2026-09-13T00:00:00.000Z', syncStatus: 'verified', reasonCode: 'PIN_CHANGE_CONFIRMED', environment: 'local' };
-async function harness(sheetCells: unknown[] | unknown[][] = [], writeStatus = 200) {
-  const calls: Array<{ url: URL; init: RequestInit }> = [], key = await privatePem();
+interface GridOptions {
+  rowCount?: number;
+  columnCount?: number;
+  title?: string;
+  spreadsheetId?: string;
+  header?: readonly string[];
+  invalidReceipt?: boolean;
+  getStatus?: number;
+  oauthStatus?: number;
+}
+const gridSheetId = 7;
+const setupFootprint = { previousRoomCount: 0, previousTail: [] };
+const liveDeadline = () => Date.now() + 5000;
+const testKey = privatePem();
+
+function readSheet(url: URL, board: unknown[][] = [], options: GridOptions = {}) {
+  const spreadsheetId = options.spreadsheetId ?? target.spreadsheetId;
+  if (url.searchParams.has('fields')) {
+    expect(url.pathname).toBe('/v4/spreadsheets/' + target.spreadsheetId);
+    return Response.json({ spreadsheetId, sheets: [{ properties: {
+      sheetId: gridSheetId, title: options.title ?? target.tab, sheetType: 'GRID',
+      gridProperties: { rowCount: options.rowCount ?? Math.max(1000, board.length + 1), columnCount: options.columnCount ?? 26 }
+    } }] });
+  }
+  expect(url.pathname.endsWith('/values:batchGet')).toBe(true);
+  expect(url.searchParams.get('valueRenderOption')).toBe('FORMULA');
+  const range = url.searchParams.get('ranges');
+  const match = range?.match(/!A(\d+):([AH])(\d+)$/);
+  if (!match || !range?.startsWith("'" + target.tab + "'!")) throw new Error('unexpected test range');
+  const first = Number(match[1]), last = Number(match[3]);
+  const values = first === 1 ? [options.header ?? ROOM_PIN_SHEET_HEADERS]
+    : board.slice(first - 2, last - 1).map(cells => cells.slice(0, match[2] === 'A' ? 1 : 8));
+  return Response.json({ spreadsheetId, valueRanges: [{ range, majorDimension: 'ROWS', values }] });
+}
+function boardRow(roomNumber: string): string[] {
+  return [roomNumber, roomNumber + '-test', '1', 'verified', row.effectiveAt, row.effectiveAt, 'FULL_RESYNC_REPAIR', row.environment];
+}
+function snapshot(count: number): RoomPinSheetRow[] {
+  return Array.from({ length: count }, (_, index) => {
+    const roomNumber = String(1001 + index);
+    return { ...row, sheetRow: index + 2, roomNumber, canonicalPin: roomNumber + '-test', pinVersion: 1, reasonCode: 'FULL_RESYNC_REPAIR' };
+  });
+}
+const sheetWrites = (calls: Array<{url: URL; init: RequestInit}>) =>
+  calls.filter(call => call.init.method === 'POST' && call.url.hostname === 'sheets.googleapis.com');
+async function harness(sheetCells: unknown[] | unknown[][] = [], writeStatus = 200, options: GridOptions = {}) {
+  const calls: Array<{ url: URL; init: RequestInit }> = [], key = await testKey;
+  const board: unknown[][] = Array.isArray(sheetCells[0]) ? sheetCells as unknown[][] : sheetCells.length ? [sheetCells] : [];
   const fetcher: typeof fetch = async (input, init = {}) => {
     const url = new URL(String(input)); calls.push({ url, init }); expect(init.redirect).toBe('error');
+    if (url.hostname === 'oauth2.googleapis.com' && options.oauthStatus) return new Response(null, {status: options.oauthStatus});
     if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'synthetic_access_token_long_enough', expires_in: 3600, token_type: 'Bearer' });
-    expect(url.hostname).toBe('sheets.googleapis.com'); expect(new Headers(init.headers).get('authorization')).toBe('Bearer synthetic_access_token_long_enough');
+    expect(url.hostname).toBe('sheets.googleapis.com');
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer synthetic_access_token_long_enough');
     if (init.method === 'POST') {
-      const payload = JSON.parse(String(init.body)) as { data?: Array<{ range?: string }> };
-      const fullBoard = payload.data?.some(item => item.range?.includes('A2:H122')) ?? false;
-      return writeStatus === 200 ? Response.json({ totalUpdatedRows: fullBoard ? 122 : 2 }) : new Response(null, { status: writeStatus });
+      expect(url.pathname).toBe('/v4/spreadsheets/' + target.spreadsheetId + ':batchUpdate');
+      const payload = JSON.parse(String(init.body)) as { requests: unknown[] };
+      return writeStatus === 200 ? Response.json({ spreadsheetId: target.spreadsheetId, replies: options.invalidReceipt ? [] : payload.requests.map(() => ({})) }) : new Response(null, { status: writeStatus });
     }
-    const board = sheetCells.length && Array.isArray(sheetCells[0]) ? sheetCells : sheetCells.length ? [sheetCells] : [];
-    return Response.json({ valueRanges: [{ values: [[...ROOM_PIN_SHEET_HEADERS]] }, { values: board }] });
+    if (options.getStatus) return new Response(null, {status: options.getStatus});
+    return readSheet(url, board, options);
   };
   return { provider: new GoogleSheetsPinProvider(target, { email: 'synthetic@project.iam.gserviceaccount.com', privateKeyPem: key }, fetcher), calls };
 }
@@ -85,54 +133,143 @@ describe('Google Sheets PIN projection adapter', () => {
     expect(await moved.provider.inspect(row, Date.now() + 5000)).toEqual({ outcome: 'write', sheetRow: 4 });
     await moved.provider.write({ ...row, sheetRow: 4 }, Date.now() + 5000);
     const movedWrite = moved.calls.find(call => call.init.method === 'POST' && call.url.hostname === 'sheets.googleapis.com');
-    expect(movedWrite).toBeDefined(); expect(JSON.parse(String(movedWrite?.init.body)).data[1].range).toContain('A4:H4');
+    expect(movedWrite).toBeDefined(); expect(JSON.parse(String(movedWrite?.init.body)).requests[1].updateCells.range).toMatchObject({sheetId: gridSheetId, startRowIndex: 3, endRowIndex: 4});
     const duplicate = await harness([[row.roomNumber], [row.roomNumber]]);
     await expect(duplicate.provider.inspect(row, Date.now() + 5000)).rejects.toMatchObject({ reason: 'PROVIDER_CONFIGURATION_ERROR' });
     const occupied = await harness([['102']]);
     await expect(occupied.provider.inspect(row, Date.now() + 5000)).rejects.toMatchObject({ reason: 'PROVIDER_CONFIGURATION_ERROR' });
   });
-  it('bounds the complete 121-room board read and still finds the final room identity', async () => {
-    const board = Array.from({ length: 121 }, (_, index) => index === 120
-      ? [row.roomNumber, row.canonicalPin, '2', row.syncStatus, row.effectiveAt, '', row.reasonCode, row.environment]
-      : [String(200 + index)]);
+  it('looks up exact textual identities beyond the former limit without reading other PINs', async () => {
+    const board = Array.from({length: 2051}, () => [] as string[]);
+    board[0] = boardRow('1');
+    board[1] = boardRow('001');
+    board[2050] = boardRow('0001');
     const value = await harness(board);
-    expect(await value.provider.inspect(row, Date.now() + 5000)).toEqual({ outcome: 'write', sheetRow: 122 });
-    const read = value.calls.find(call => call.init.method === 'GET' && call.url.hostname === 'sheets.googleapis.com');
-    expect(read?.url.searchParams.getAll('ranges')).toContain("'객실_PIN_현황'!A2:H122");
-    await expect((await harness([...board, ['overflow']])).provider.inspect(row, Date.now() + 5000)).rejects.toMatchObject({ reason: 'PROVIDER_RESPONSE_INVALID' });
+    const candidate = { ...row, roomNumber: '0001' };
+    await expect(value.provider.inspect(candidate, liveDeadline())).resolves.toEqual({ outcome: 'write', sheetRow: 2052 });
+    const ranges = value.calls.filter(call => call.url.pathname.endsWith('values:batchGet')).map(call => call.url.searchParams.get('ranges'));
+    expect(ranges).toEqual(['A1:H1', 'A2:A2049', 'A2050:A2052', 'A2052:H2052'].map(range => "'" + target.tab + "'!" + range));
+    board[0] = boardRow('0001');
+    const duplicate = await harness(board);
+    await expect(duplicate.provider.inspect(candidate, liveDeadline())).rejects.toMatchObject({reason: 'PROVIDER_CONFIGURATION_ERROR'});
   });
-  it('writes stale/blank rows with deterministic headers and room-number row identity', async () => {
-    const { provider, calls } = await harness([]); expect(await provider.inspect(row, Date.now() + 5000)).toEqual({ outcome: 'write', sheetRow: 2 });
-    await provider.write(row, Date.now() + 5000);
-    const write = calls.find(call => call.init.method === 'POST' && call.url.hostname === 'sheets.googleapis.com'); expect(write).toBeDefined();
+  it('uses text cell values, the approved sheet ID and an exact single-room mutation range', async () => {
+    const {provider, calls} = await harness([], 200, {rowCount: 1});
+    const inspection = await provider.inspect(row, liveDeadline());
+    expect(inspection).toEqual({outcome: 'write', sheetRow: 2});
+    const beforeAuthorization = calls.length;
+    await provider.write(row, liveDeadline(), inspection);
+    expect(calls.slice(beforeAuthorization).map(call => call.init.method)).toEqual(['POST']);
+    await expect(provider.write(row, liveDeadline(), inspection)).rejects.toMatchObject({reason: 'PROVIDER_CONFIGURATION_ERROR'});
+    const [write] = sheetWrites(calls);
     const body = JSON.parse(String(write?.init.body));
-    expect(body).toMatchObject({ valueInputOption: 'RAW', includeValuesInResponse: false });
-    expect(body.data[1].range).toContain('A2:H2'); expect(body.data[1].values[0]).toContain(row.canonicalPin);
+    expect(body.includeSpreadsheetInResponse).toBe(false);
+    expect(body.requests[0]).toEqual({appendDimension: {sheetId: gridSheetId, dimension: 'ROWS', length: 1}});
+    expect(body.requests[1].updateCells.rows[0].values.map((cell: {userEnteredValue: {stringValue: string}}) => cell.userEnteredValue.stringValue)).toEqual(ROOM_PIN_SHEET_HEADERS);
+    expect(body.requests[2].updateCells).toMatchObject({range: {sheetId: gridSheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 8}, fields: 'userEnteredValue'});
+    expect(body.requests[2].updateCells.rows[0].values[1]).toEqual({userEnteredValue: {stringValue: row.canonicalPin}});
+    expect(calls.every(call => !call.url.href.includes(row.canonicalPin))).toBe(true);
   });
-  it('repairs the exact 121-room board from DB rows without reading Sheet values', async () => {
-    const { provider, calls } = await harness([['tampered', 'sheet-input-is-ignored']]);
-    const rows = Array.from({ length: 121 }, (_, index): RoomPinSheetRow => ({
-      sheetRow: index + 2,
-      roomNumber: String(1001 + index),
-      canonicalPin: index === 120 ? '' : `${1001 + index}-1234`,
-      pinVersion: index === 120 ? 0 : 1,
-      effectiveAt: '2026-09-13T00:00:00.000Z',
-      syncStatus: index === 120 ? 'unconfigured' : 'verified',
-      reasonCode: 'FULL_RESYNC_REPAIR',
-      environment: 'local'
-    }));
-    await provider.writeFullBoard(rows, Date.now() + 5000);
-    expect(calls.some(call => call.init.method === 'GET')).toBe(false);
-    const write = calls.find(call => call.init.method === 'POST' && call.url.hostname === 'sheets.googleapis.com');
-    const body = JSON.parse(String(write?.init.body));
-    expect(body.data).toHaveLength(2);
-    expect(body.data[1].range).toContain('A2:H122');
-    expect(body.data[1].values).toHaveLength(121);
-    expect(body.data[1].values[0][0]).toBe('1001');
-    expect(body.data[1].values[120].slice(0, 4)).toEqual(['1121', '', '0', 'unconfigured']);
-    const invalid = await harness([]);
-    await expect(invalid.provider.writeFullBoard(rows.slice(0, 120), Date.now() + 5000)).rejects.toMatchObject({ reason: 'PROVIDER_CONFIGURATION_ERROR' });
-    expect(invalid.calls).toHaveLength(0);
+  it.each([1, 121, 122, 303])('writes the %i-room snapshot in one atomic mutation, growing the grid if necessary', async count => {
+    const rows = snapshot(count);
+    const last = rows.at(-1); if (!last) throw new Error('missing test row');
+    last.canonicalPin = ''; last.pinVersion = 0; last.syncStatus = 'unconfigured';
+    const {provider, calls} = await harness([], 200, {rowCount: 100});
+    const commit = await provider.prepareFullBoard(rows, liveDeadline(), setupFootprint);
+    expect(sheetWrites(calls)).toHaveLength(0);
+    await commit();
+    expect(sheetWrites(calls)).toHaveLength(1);
+    const body = JSON.parse(String(sheetWrites(calls)[0]?.init.body));
+    expect(body.requests).toHaveLength(count + 1 > 100 ? 2 : 1);
+    if (count + 1 > 100) expect(body.requests[0]).toEqual({appendDimension: {sheetId: gridSheetId, dimension: 'ROWS', length: count + 1 - 100}});
+    const update = body.requests.at(-1).updateCells;
+    expect(update).toMatchObject({fields: 'userEnteredValue', range: {sheetId: gridSheetId, startRowIndex: 0, endRowIndex: count + 1, startColumnIndex: 0, endColumnIndex: 8}});
+    expect(update.rows).toHaveLength(count + 1);
+    expect(update.rows[count].values.slice(0, 4)).toEqual([last.roomNumber, '', '0', 'unconfigured'].map(stringValue => ({userEnteredValue: {stringValue}})));
+  });
+  it('repairs damage in the settled range and clears only previously owned trailing values', async () => {
+    const rows = snapshot(2);
+    const board = [['corrupt'], [], boardRow('001'), boardRow('0001'), ['unrelated']];
+    const {provider, calls} = await harness(board);
+    const commit = await provider.prepareFullBoard(rows, liveDeadline(), {previousRoomCount: 3, previousTail: [
+      {sheetRow: 4, roomNumbers: ['001']}, {sheetRow: 5, roomNumbers: ['230', '0001']}
+    ]});
+    await commit();
+    const ranges = calls.filter(call => call.url.pathname.endsWith('values:batchGet')).map(call => call.url.searchParams.get('ranges')?.split('!').at(-1));
+    expect(ranges).toEqual(['A1:H1', 'A4:H5']);
+    const update = JSON.parse(String(sheetWrites(calls)[0]?.init.body)).requests[0].updateCells;
+    expect(update.range).toEqual({sheetId: gridSheetId, startRowIndex: 0, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 8});
+    expect(update.fields).toBe('userEnteredValue');
+    expect(update.rows).toHaveLength(3);
+  });
+  it('protects a manual entry after a ten-room board may have shrunk to two and now needs five rooms', async () => {
+    const previousTail = snapshot(10).slice(2).map(item => ({sheetRow: item.sheetRow, roomNumbers: [item.roomNumber]}));
+    const {provider, calls} = await harness([[], [], [], ['manual entry']]);
+    await expect(provider.prepareFullBoard(snapshot(5), liveDeadline(), {previousRoomCount: 2, previousTail})).rejects.toMatchObject({reason: 'PROVIDER_CONFIGURATION_ERROR'});
+    expect(sheetWrites(calls)).toHaveLength(0);
+  });
+  it('recovers overlapping rows and clears an obsolete tail after an uncertain growth', async () => {
+    const rows = snapshot(2).map((item, index) => {
+      const roomNumber = index === 0 ? '1' : '4';
+      return {...item, roomNumber, canonicalPin: roomNumber + '-test'};
+    });
+    const previousTail = [{sheetRow: 3, roomNumbers: ['2']}, {sheetRow: 4, roomNumbers: ['3']}];
+    const {provider, calls} = await harness([boardRow('1'), boardRow('2'), boardRow('3'), ['note beyond historical extent']]);
+    const commit = await provider.prepareFullBoard(rows, liveDeadline(), {previousRoomCount: 1, previousTail});
+    await commit();
+    const ranges = calls.filter(call => call.url.pathname.endsWith('values:batchGet')).map(call => call.url.searchParams.get('ranges')?.split('!').at(-1));
+    expect(ranges).toEqual(['A1:H1', 'A3:H4']);
+    const update = JSON.parse(String(sheetWrites(calls)[0]?.init.body)).requests[0].updateCells;
+    expect(update.range.endRowIndex).toBe(4);
+    expect(update.rows).toHaveLength(3);
+    expect(update.rows[2].values[0]).toEqual({userEnteredValue: {stringValue: '4'}});
+    // A current room is not authority to remove its data at an unrelated historical tail position.
+    const foreignTail = await harness([boardRow('1'), boardRow('2'), boardRow('4')]);
+    await expect(foreignTail.provider.prepareFullBoard(rows, liveDeadline(), {previousRoomCount: 1, previousTail})).rejects.toMatchObject({reason: 'PROVIDER_CONFIGURATION_ERROR'});
+    expect(sheetWrites(foreignTail.calls)).toHaveLength(0);
+  });
+  it('accepts a matching existing projection on growth and refuses notes, formulas, aliases or wrong environment before a write', async () => {
+    const rows = snapshot(2);
+    const second = rows[1]; if (!second) throw new Error('missing second test row');
+    rows[1] = {...second, roomNumber: '0001', canonicalPin: '0001-example'};
+    const existing = boardRow('0001');
+    const good = await harness([[], existing]);
+    await (await good.provider.prepareFullBoard(rows, liveDeadline(), { previousRoomCount: 1, previousTail: [] }))();
+    expect(sheetWrites(good.calls)).toHaveLength(1);
+    const formula = [...existing]; formula[1] = '=OTHER()';
+    const foreign = [...existing]; foreign[7] = 'elsewhere';
+    for (const cells of [['operator note'], ['=CUSTOM()'], formula, boardRow('1'), foreign]) {
+      const value = await harness([[], cells]);
+      await expect(value.provider.prepareFullBoard(rows, liveDeadline(), {previousRoomCount: 1, previousTail: []})).rejects.toMatchObject({reason: 'PROVIDER_CONFIGURATION_ERROR'});
+      expect(sheetWrites(value.calls)).toHaveLength(0);
+    }
+  });
+  it('refuses unowned or missing shrink evidence and unsafe provider metadata', async () => {
+    const rows = snapshot(1);
+    const previousTail = [{sheetRow: 3, roomNumbers: ['999']}];
+    for (const cells of [boardRow('0999'), ['operator note']]) {
+      const value = await harness([[], cells]);
+      await expect(value.provider.prepareFullBoard(rows, liveDeadline(), {previousRoomCount: 2, previousTail})).rejects.toMatchObject({reason:'PROVIDER_CONFIGURATION_ERROR'});
+      expect(sheetWrites(value.calls)).toHaveLength(0);
+    }
+    for (const options of [{columnCount: 7}, {title: 'alias'}, {spreadsheetId: 'different'}, {header: ['notes']}]) {
+      const value = await harness([], 200, options);
+      await expect(value.provider.prepareFullBoard(rows, liveDeadline(), setupFootprint)).rejects.toMatchObject({reason:'PROVIDER_CONFIGURATION_ERROR'});
+      expect(sheetWrites(value.calls)).toHaveLength(0);
+    }
+    const value = await harness([]);
+    const first = rows[0]; if (!first) throw new Error('missing first test row');
+    for (const input of [[], [first, {...first, sheetRow: 3}], [{...first, sheetRow: 3}]]) {
+      await expect(value.provider.prepareFullBoard(input, liveDeadline(), setupFootprint)).rejects.toMatchObject({reason:'PROVIDER_CONFIGURATION_ERROR'});
+    }
+    await expect(value.provider.prepareFullBoard(rows, liveDeadline(), {previousRoomCount: 3, previousTail})).rejects.toMatchObject({reason: 'PROVIDER_CONFIGURATION_ERROR'});
+    expect(value.calls).toHaveLength(0);
+  });
+  it('marks a missing write receipt as uncertain without echoing provider or room data', async () => {
+    const value = await harness([], 200, {invalidReceipt: true});
+    const commit = await value.provider.prepareFullBoard(snapshot(1), liveDeadline(), setupFootprint);
+    await expect(commit()).rejects.toMatchObject({reason:'WRITE_OUTCOME_UNCERTAIN', message:'ROOM_PIN_SHEET_PROVIDER_FAILED'});
+    expect(sheetWrites(value.calls)).toHaveLength(1);
   });
   it('blocks a sheet-ahead version and wrong room/environment identity', async () => {
     for (const cells of [
@@ -141,10 +278,22 @@ describe('Google Sheets PIN projection adapter', () => {
       [row.roomNumber, row.canonicalPin, '3', row.syncStatus, row.effectiveAt, '', row.reasonCode, 'production']
     ]) await expect((await harness(cells)).provider.inspect(row, Date.now() + 5000)).rejects.toMatchObject({ reason: 'PROVIDER_CONFIGURATION_ERROR', message: 'ROOM_PIN_SHEET_PROVIDER_FAILED' });
   });
-  it.each([[401, 'AUTHENTICATION_FAILED'], [403, 'AUTHORIZATION_FAILED'], [429, 'RATE_LIMITED'], [503, 'PROVIDER_UNAVAILABLE']] as const)('classifies provider HTTP %i without exposing provider data', async (status, reason) => {
+  it.each([[401, 'AUTHENTICATION_FAILED'], [403, 'AUTHORIZATION_FAILED'], [429, 'RATE_LIMITED'], [503, 'WRITE_OUTCOME_UNCERTAIN']] as const)('classifies provider HTTP %i without exposing provider data', async (status, reason) => {
     const value = await harness([], status);
     await expect(value.provider.write(row, Date.now() + 5000)).rejects.toMatchObject({ reason, message: 'ROOM_PIN_SHEET_PROVIDER_FAILED' });
     await expect(value.provider.write(row, Date.now() + 5000)).rejects.not.toHaveProperty('cause');
+  });
+  it.each([408, 500, 504])('preserves an uncertain full-write outcome on HTTP %i after POST', async status => {
+    const value = await harness([], status, {rowCount: 1});
+    const commit = await value.provider.prepareFullBoard(snapshot(2), liveDeadline(), setupFootprint);
+    expect(sheetWrites(value.calls)).toHaveLength(0);
+    await expect(commit()).rejects.toMatchObject({reason: 'WRITE_OUTCOME_UNCERTAIN'});
+    expect(sheetWrites(value.calls)).toHaveLength(1);
+  });
+  it.each([{getStatus: 503}, {oauthStatus: 503}])('retries read-only outages before issuing any write', async options => {
+    const value = await harness([], 200, options);
+    await expect(value.provider.prepareFullBoard(snapshot(2), liveDeadline(), setupFootprint)).rejects.toMatchObject({reason: 'PROVIDER_UNAVAILABLE'});
+    expect(sheetWrites(value.calls)).toHaveLength(0);
   });
   it('shares one absolute deadline across OAuth/read and treats only an aborted write as uncertain', async () => {
     const key = await privatePem(); vi.useFakeTimers(); vi.setSystemTime(new Date('2026-09-13T00:00:00Z'));
@@ -159,12 +308,12 @@ describe('Google Sheets PIN projection adapter', () => {
     const writeTransport: typeof fetch = async (input, init = {}) => {
       const url = new URL(String(input));
       if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'second_synthetic_access_token', expires_in: 3600, token_type: 'Bearer' });
-      if (init.method === 'GET') return Response.json({ valueRanges: [{ values: [[...ROOM_PIN_SHEET_HEADERS]] }, { values: [] }] });
+      if (init.method === 'GET') return readSheet(url);
       return await new Promise<Response>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('raw sheet value', 'AbortError')), { once: true }));
     };
     const writeProvider = new GoogleSheetsPinProvider(target, { email: 'synthetic@project.iam.gserviceaccount.com', privateKeyPem: key }, writeTransport, Date.now);
-    await writeProvider.inspect(row, Date.now() + 5000);
-    const write = writeProvider.write(row, Date.now() + 1000); const writeAssertion = expect(write).rejects.toMatchObject({ reason: 'WRITE_OUTCOME_UNCERTAIN', message: 'ROOM_PIN_SHEET_PROVIDER_FAILED' });
+    const inspection = await writeProvider.inspect(row, Date.now() + 5000);
+    const write = writeProvider.write(row, Date.now() + 1000, inspection); const writeAssertion = expect(write).rejects.toMatchObject({ reason: 'WRITE_OUTCOME_UNCERTAIN', message: 'ROOM_PIN_SHEET_PROVIDER_FAILED' });
     await vi.advanceTimersByTimeAsync(0); await vi.advanceTimersByTimeAsync(1000); await writeAssertion;
   });
   it('applies the same absolute deadline while streaming provider response bodies', async () => {
@@ -183,12 +332,12 @@ describe('Google Sheets PIN projection adapter', () => {
     const writeTransport: typeof fetch = async (input, init = {}) => {
       const url = new URL(String(input));
       if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'second_synthetic_access_token', expires_in: 3600, token_type: 'Bearer' });
-      if (init.method === 'GET') return Response.json({ valueRanges: [{ values: [[...ROOM_PIN_SHEET_HEADERS]] }, { values: [] }] });
+      if (init.method === 'GET') return readSheet(url);
       writes++; return new Response(hangingBody(), { status: 200, headers: { 'content-type': 'application/json' } });
     };
     const writeProvider = new GoogleSheetsPinProvider(target, { email: 'synthetic@project.iam.gserviceaccount.com', privateKeyPem: key }, writeTransport, Date.now);
-    await writeProvider.inspect(row, Date.now() + 5000);
-    const write = writeProvider.write(row, Date.now() + 1000); const writeAssertion = expect(write).rejects.toMatchObject({ reason: 'WRITE_OUTCOME_UNCERTAIN' });
+    const inspection = await writeProvider.inspect(row, Date.now() + 5000);
+    const write = writeProvider.write(row, Date.now() + 1000, inspection); const writeAssertion = expect(write).rejects.toMatchObject({ reason: 'WRITE_OUTCOME_UNCERTAIN' });
     await vi.advanceTimersByTimeAsync(1000); await writeAssertion; expect(writes).toBe(1);
   });
 });

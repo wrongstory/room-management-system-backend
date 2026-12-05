@@ -671,7 +671,7 @@ Table private.room_pin_sheet_full_resync_runs {
   aad_environment text [not null]
   aad_project_ref text [not null]
   target_identity_digest text [not null]
-  snapshot_room_count int [not null, note: 'exactly 121']
+  snapshot_room_count int [not null, note: 'Positive number of rooms in this run’s immutable catalog snapshot']
   status text [not null, note: 'pending/processing/succeeded/failed/operator_blocked/superseded']
   claim_id uuid
   claimed_at timestamptz
@@ -694,7 +694,7 @@ Table private.room_pin_sheet_full_resync_items {
   run_id uuid [not null]
   room_id uuid [not null]
   room_number_snapshot text [not null]
-  sheet_row int [not null, note: '2..122']
+  sheet_row int [not null, note: '2 through snapshot_room_count + 1; room number remains a string']
   pin_revision_id uuid
   pin_version bigint [not null]
   sync_status text [not null]

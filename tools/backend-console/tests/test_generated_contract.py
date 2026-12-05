@@ -45,6 +45,7 @@ from room_management_console.generated.models import (
     DeveloperDatabaseStatusNotificationDeliveryBacklog,
     PublishCleaningTemplateRequest,
     PublishedCleaningTemplate,
+    RoomPinSheetFullResyncAccepted,
     RoomPinSheetSyncStatus,
     RoomPinSheetSyncStatusActivation,
     RoomPinSheetSyncStatusBacklog,
@@ -982,3 +983,11 @@ def test_complaint_rework_error_codes_are_generated() -> None:
         "INVALID_COMPLAINT_REWORK",
         "RECLEAN_TEMPLATE_NOT_CONFIGURED",
     }
+
+
+def test_pin_full_resync_preserves_the_actual_snapshot_count() -> None:
+    for count in (1, 120, 121, 122, 504):
+        body = {"status": "pending", "roomCount": count, "version": 7}
+        accepted = RoomPinSheetFullResyncAccepted.from_dict(body)
+        assert accepted.room_count == count
+        assert accepted.to_dict() == body

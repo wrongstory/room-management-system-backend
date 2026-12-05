@@ -129,6 +129,7 @@ Deno.test("full resync command binds exact approved target digest and strict bod
     Deno.env.set("ROOM_PIN_KEY_VERSION", "pin-v1");
     Deno.env.set("ROOM_PIN_KEYRING_JSON", "{}");
     let rpcArgs: Record<string, unknown> = {};
+    let count: unknown = 137;
     const clients = {
       admin: {
         rpc: (name: string, args: Record<string, unknown>) => {
@@ -138,27 +139,29 @@ Deno.test("full resync command binds exact approved target digest and strict bod
           );
           rpcArgs = args;
           return Promise.resolve({
-            data: { status: "pending", roomCount: 121, version: 9 },
+            data: { status: "pending", roomCount: count, version: 9 },
             error: null,
           });
         },
       },
     } as unknown as EdgeClients;
-    const result = await requestRoomPinSheetFullResync(
-      request("/v1/room-pin-sheet-sync/full-resync", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "idempotency-key": "full-resync-test-0001",
-        },
-        body: JSON.stringify({ expectedVersion: 9 }),
-      }),
-      clients,
-      actor,
-    );
+    const command = () =>
+      requestRoomPinSheetFullResync(
+        request("/v1/room-pin-sheet-sync/full-resync", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "idempotency-key": "full-resync-test-0001",
+          },
+          body: JSON.stringify({ expectedVersion: 9 }),
+        }),
+        clients,
+        actor,
+      );
+    const result = await command();
     assert(
-      result.status === "pending" && result.roomCount === 121,
-      "bounded accepted projection",
+      result.status === "pending" && result.roomCount === 137,
+      "accepted count matches the frozen room list",
     );
     assert(
       /^[0-9a-f]{64}$/.test(String(rpcArgs.p_expected_target_identity_digest)),
@@ -173,6 +176,14 @@ Deno.test("full resync command binds exact approved target digest and strict bod
       /^[0-9a-f]{64}$/.test(String(rpcArgs.p_request_hash)),
       "idempotency hash is safe",
     );
+    for (count of [0, -1, 1.5, "121", undefined, Number.MAX_SAFE_INTEGER + 1]) {
+      const error = await command().then(() => null, (reason) => reason);
+      assert(
+        error instanceof EdgeError &&
+          error.code === "ROOM_PIN_SHEET_OPERATION_FAILED",
+        "invalid snapshot count fails closed",
+      );
+    }
   } finally {
     for (const name of names) {
       const value = prior.get(name);

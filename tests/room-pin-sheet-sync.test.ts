@@ -1,4 +1,7 @@
+import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import type { SupabaseClients } from "../src/lib/supabase.js";
+import { SupabaseRoomPinSheetOperationsService } from "../src/modules/rooms/room-pin-sheet-operations.service.js";
 import {
   encryptRoomPin,
   type RoomPinCryptoConfig,
@@ -43,12 +46,15 @@ async function fixture() {
     ...envelope,
   };
 }
-async function fullResyncFixture() {
+async function fullResyncFixture(roomCount = 121) {
   const first = await fixture();
   return {
     runId: "00000000-0000-4000-8000-000000000099",
     leaseFence: 8,
-    items: Array.from({ length: 121 }, (_, index) => ({
+    roomCount,
+    previousRoomCount: 0,
+    previousTail: [] as Array<{ sheetRow: number; roomNumbers: string[] }>,
+    items: Array.from({ length: roomCount }, (_, index) => ({
       roomId: index === 0 ? first.roomId : `00000000-0000-4000-8${String(index).padStart(3, "0")}-${String(index + 100).padStart(12, "0")}`,
       roomNumber: index === 0 ? "101" : String(1001 + index),
       sheetRow: index + 2,
@@ -72,9 +78,11 @@ async function fullResyncFixture() {
 }
 async function setup(
   mode: "write" | "current" | "retry" | "blocked" = "write",
+  sheetRow = 2,
 ) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [],
     row = await fixture();
+  row.sheetRow = sheetRow;
   const db: RoomPinSheetRpc = {
     rpc: async (name, args) => {
       calls.push({ name, args });
@@ -110,7 +118,7 @@ async function setup(
       if (mode === "retry") throw new RoomPinSheetProviderError("RATE_LIMITED");
       if (mode === "blocked")
         throw new RoomPinSheetProviderError("AUTHORIZATION_FAILED");
-      return { outcome: mode, sheetRow: 2 };
+      return { outcome: mode, sheetRow };
     },
     write: async (value) => {
       expect(value.roomNumber).toBe("101");
@@ -123,6 +131,36 @@ async function setup(
     provider,
   };
 }
+
+describe("room PIN Sheet full resync acceptance", () => {
+  it("returns the frozen count for existing and expanded boards and rejects malformed RPC results", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const account = {
+      email: "operator@synthetic.iam.gserviceaccount.com",
+      privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    };
+    const session = Buffer.from(JSON.stringify({ session_id: ids.room })).toString("base64url");
+    const actor = {
+      profileId: ids.outbox, authUserId: ids.room, displayName: "Synthetic",
+      accessToken: `verified.${session}.signature`, mustChangePassword: false, role: "admin" as const,
+    };
+    let roomCount: unknown;
+    const clients = { admin: { rpc: async () => ({
+      data: { status: "pending", roomCount, version: 4 }, error: null,
+    }) } } as unknown as SupabaseClients;
+    const service = new SupabaseRoomPinSheetOperationsService(clients, {
+      target: LOCAL_ROOM_PIN_SHEET_TARGET, serviceAccount: account, crypto: config,
+    });
+    for (roomCount of [1, 121, 137]) {
+      await expect(service.requestFullResync(actor, 4, "synthetic-full-resync"))
+        .resolves.toEqual({ status: "pending", roomCount, version: 4 });
+    }
+    for (roomCount of [undefined, "121", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(service.requestFullResync(actor, 4, "synthetic-full-resync"))
+        .rejects.toMatchObject({ code: "ROOM_PIN_SHEET_OPERATION_FAILED" });
+    }
+  });
+});
 
 describe("room PIN Sheet sync worker", () => {
   it("rejects an unapproved hosted target before reading PIN or Google credentials", () => {
@@ -182,6 +220,20 @@ describe("room PIN Sheet sync worker", () => {
     expect(value.calls.map((call) => call.name)).not.toContain(
       "authorize_room_pin_sheet_write",
     );
+  });
+  it("projects an incremental room past the original board size", async () => {
+    const { worker, provider, calls } = await setup("write", 157);
+    const inspected = { outcome: "write" as const, sheetRow: 157 };
+    provider.inspect = async () => inspected;
+    let writtenRow = 0;
+    provider.write = async (row, _deadline, inspection) => {
+      expect(inspection).toBe(inspected);
+      expect(calls.at(-1)?.name).toBe("authorize_room_pin_sheet_write");
+      writtenRow = row.sheetRow;
+    };
+    expect(await worker.run()).toMatchObject({ projected: 1, blocked: 0 });
+    expect(writtenRow).toBe(157);
+    expect(calls.map(call => call.name)).toContain("authorize_room_pin_sheet_write");
   });
   it("classifies bounded retry and global operator block without leaking provider details", async () => {
     const retry = await setup("retry");
@@ -593,8 +645,18 @@ describe("room PIN Sheet sync worker", () => {
       p_reason_code: "PROVIDER_RESPONSE_INVALID",
     });
   });
-  it("writes one deterministic full-board snapshot and settles it under the singleton fence", async () => {
-    const operation = await fullResyncFixture();
+  it.each([1, 4, 121, 137])("writes all %i frozen rooms under one fence", async (roomCount) => {
+    const operation = await fullResyncFixture(roomCount);
+    if (roomCount >= 4) {
+      ["1", "001", "0001"].forEach((roomNumber, i) => {
+        operation.items[i + 1]!.roomNumber = roomNumber;
+      });
+    }
+    operation.previousRoomCount = roomCount === 4 ? 2 : roomCount + 1;
+    const proofStart = Math.min(operation.previousRoomCount, roomCount) + 2;
+    operation.previousTail = Array.from({ length: roomCount + 3 - proofStart }, (_, i) => ({
+      sheetRow: proofStart + i, roomNumbers: ["0019", "19"],
+    }));
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     let writes = 0;
     const db: RoomPinSheetRpc = { rpc: async (name, args) => {
@@ -604,18 +666,24 @@ describe("room PIN Sheet sync worker", () => {
       }
       if (name === "renew_room_pin_sheet_full_resync") return { data: { status: "leased", leaseFence: 8 }, error: null };
       if (name === "authorize_room_pin_sheet_full_resync_write") return { data: { status: "authorized", leaseFence: 8 }, error: null };
-      if (name === "settle_room_pin_sheet_full_resync") return { data: { status: "succeeded", roomCount: 121 }, error: null };
+      if (name === "settle_room_pin_sheet_full_resync") return { data: { status: "succeeded", roomCount }, error: null };
       return { data: { status: args.p_status }, error: null };
     } };
     const provider: RoomPinSheetProvider = {
       inspect: async () => { throw new Error("full resync must not read Sheet values"); },
       write: async () => { throw new Error("full resync must not use incremental writes"); },
       validateConfiguration: async () => undefined,
-      writeFullBoard: async (rows) => {
-        writes++;
-        expect(rows).toHaveLength(121);
+      prepareFullBoard: async (rows, _deadline, footprint) => {
+        expect(calls.map(call => call.name)).not.toContain("authorize_room_pin_sheet_full_resync_write");
+        expect(footprint).toEqual({ previousRoomCount: operation.previousRoomCount, previousTail: operation.previousTail });
+        expect(rows.map(({roomNumber, sheetRow}) => [roomNumber, sheetRow]))
+          .toEqual(operation.items.map(({roomNumber, sheetRow}) => [roomNumber, sheetRow]));
         expect(rows[0]).toMatchObject({ roomNumber: "101", sheetRow: 2, canonicalPin: "101-1234" });
-        expect(rows[120]).toMatchObject({ roomNumber: "1121", sheetRow: 122, canonicalPin: "", pinVersion: 0 });
+        expect(rows.slice(1).every(row => row.canonicalPin === "" && row.pinVersion === 0)).toBe(true);
+        return async () => {
+          expect(calls.at(-1)?.name).toBe("authorize_room_pin_sheet_full_resync_write");
+          writes++;
+        };
       },
     };
     await expect(new RoomPinSheetSyncWorker(db, provider, config).run()).resolves.toMatchObject({ claimed: 1, projected: 1 });
@@ -627,6 +695,39 @@ describe("room PIN Sheet sync worker", () => {
       "settle_room_pin_sheet_full_resync",
       "record_room_pin_sheet_sync_heartbeat",
     ]);
+  });
+  it("rejects incomplete snapshots or ambiguous row identities before touching Sheets", async () => {
+    const original = await fullResyncFixture(2);
+    const [first, second] = original.items;
+    const tail = { sheetRow: 2, roomNumbers: ["001"] };
+    for (const altered of [
+      { roomCount: undefined }, { roomCount: 0, items: [] }, { roomCount: 1 }, { roomCount: 3 },
+      { items: [first, { ...second, roomId: first!.roomId }] },
+      { items: [first, { ...second, roomNumber: first!.roomNumber }] },
+      { items: [first, { ...second, sheetRow: 4 }] },
+      { previousRoomCount: undefined }, { previousRoomCount: 3, previousTail: [] }, { previousTail: undefined },
+      { previousTail: [{ ...tail, sheetRow: 3 }] }, { previousTail: [tail, tail] },
+      { previousTail: [{ ...tail, roomNumbers: ["001", "001"] }] },
+      { previousTail: [{ ...tail, roomNumbers: [1] }] },
+    ]) {
+      const calls: string[] = [];
+      const db: RoomPinSheetRpc = { rpc: async (name) => {
+        calls.push(name);
+        return { data: { status: "claimed", leaseFence: 8, operation: { ...original, ...altered } }, error: null };
+      } };
+      let preflights = 0;
+      const worker = new RoomPinSheetSyncWorker(db, {
+        inspect: async () => { throw new Error("unexpected incremental read"); },
+        write: async () => { throw new Error("unexpected incremental write"); },
+        prepareFullBoard: async () => {
+          preflights++;
+          return async () => {};
+        },
+      }, config);
+      await expect(worker.run()).rejects.toMatchObject({ code: "ROOM_PIN_SHEET_SYNC_FAILED" });
+      expect(preflights).toBe(0);
+      expect(calls).not.toContain("authorize_room_pin_sheet_full_resync_write");
+    }
   });
   it("keeps a recovery lineage operator-blocked when authorization finds a stale snapshot", async () => {
     const operation = await fullResyncFixture();
@@ -649,7 +750,7 @@ describe("room PIN Sheet sync worker", () => {
       inspect: async () => { throw new Error("no Sheet read"); },
       write: async () => { throw new Error("no incremental write"); },
       validateConfiguration: async () => undefined,
-      writeFullBoard: async () => { writes++; },
+      prepareFullBoard: async () => async () => { writes++; },
     };
     await expect(new RoomPinSheetSyncWorker(db, provider, config).run()).resolves.toMatchObject({
       claimed: 1,
@@ -664,7 +765,12 @@ describe("room PIN Sheet sync worker", () => {
       p_error_code: "SNAPSHOT_STALE",
     });
   });
-  it("does not report success when bounded lineage cleanup requires another recovery", async () => {
+  it.each([
+    { status: "operator_blocked", roomCount: 121 },
+    { status: "operator_blocked", roomCount: 121, reasonCode: "SNAPSHOT_STALE" },
+    { status: "operator_blocked", roomCount: 121, reasonCode: "unrecognized internal detail" },
+    { status: "succeeded", roomCount: 120 },
+  ])("does not report success on blocked or inconsistent full-board settlement ($status, $roomCount)", async (settlement) => {
     const operation = await fullResyncFixture();
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     let writes = 0;
@@ -680,7 +786,10 @@ describe("room PIN Sheet sync worker", () => {
         return { data: { status: "authorized", leaseFence: 8 }, error: null };
       }
       if (name === "settle_room_pin_sheet_full_resync") {
-        return { data: { status: "operator_blocked", roomCount: 121 }, error: null };
+        return { data: settlement, error: null };
+      }
+      if (name === "block_room_pin_sheet_full_resync_after_settle_failure") {
+        return { data: { status: "operator_blocked" }, error: null };
       }
       return { data: { status: args.p_status }, error: null };
     } };
@@ -688,7 +797,7 @@ describe("room PIN Sheet sync worker", () => {
       inspect: async () => { throw new Error("no Sheet read"); },
       write: async () => { throw new Error("no incremental write"); },
       validateConfiguration: async () => undefined,
-      writeFullBoard: async () => { writes++; },
+      prepareFullBoard: async () => async () => { writes++; },
     };
     await expect(new RoomPinSheetSyncWorker(db, provider, config).run()).resolves.toMatchObject({
       claimed: 1,
@@ -696,14 +805,15 @@ describe("room PIN Sheet sync worker", () => {
       projected: 0,
     });
     expect(writes).toBe(1);
-    expect(calls.map(call => call.name)).not.toContain("block_room_pin_sheet_full_resync_after_settle_failure");
+    expect(calls.some(call => call.name === "block_room_pin_sheet_full_resync_after_settle_failure"))
+      .toBe(settlement.status === "succeeded");
     expect(calls.find(call => call.name === "record_room_pin_sheet_sync_heartbeat")?.args).toMatchObject({
       p_status: "operator_blocked",
       p_blocked: 1,
-      p_error_code: "DB_SETTLE_UNCERTAIN",
+      p_error_code: settlement.reasonCode === "SNAPSHOT_STALE" ? "SNAPSHOT_STALE" : "DB_SETTLE_UNCERTAIN",
     });
   });
-  it("does not authorize a full-board write when snapshot preparation exhausts the provider reserve", async () => {
+  it.each(["renew", "preflight"])("does not authorize a full-board write when %s exhausts the provider reserve", async (phase) => {
     const operation = await fullResyncFixture();
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     let now = 0;
@@ -714,7 +824,7 @@ describe("room PIN Sheet sync worker", () => {
         return { data: { status: "claimed", leaseFence: 8, operation }, error: null };
       }
       if (name === "renew_room_pin_sheet_full_resync") {
-        now = 32500;
+        if (phase === "renew") now = 32500;
         return { data: { status: "leased", leaseFence: 8 }, error: null };
       }
       if (name === "authorize_room_pin_sheet_full_resync_write") {
@@ -729,7 +839,10 @@ describe("room PIN Sheet sync worker", () => {
       inspect: async () => { throw new Error("no Sheet read"); },
       write: async () => { throw new Error("no incremental write"); },
       validateConfiguration: async () => undefined,
-      writeFullBoard: async () => { writes++; },
+      prepareFullBoard: async () => {
+        if (phase === "preflight") now = 32500;
+        return async () => { writes++; };
+      },
     };
     const result = await new RoomPinSheetSyncWorker(db, provider, config, () => now).run();
     expect(result).toMatchObject({ claimed: 1, projected: 0, retrying: 1, blocked: 0 });
@@ -764,7 +877,7 @@ describe("room PIN Sheet sync worker", () => {
       inspect: async () => { throw new Error("no Sheet read"); },
       write: async () => { throw new Error("no incremental write"); },
       validateConfiguration: async () => undefined,
-      writeFullBoard: async () => { writes++; },
+      prepareFullBoard: async () => async () => { writes++; },
     };
     await expect(new RoomPinSheetSyncWorker(db, provider, config).run()).rejects.toMatchObject({ code: "ROOM_PIN_SHEET_SYNC_FAILED" });
     expect(marker).toBe(true);
