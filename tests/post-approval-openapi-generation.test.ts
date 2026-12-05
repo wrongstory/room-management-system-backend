@@ -62,18 +62,20 @@ describe('#336 data-only registered source OpenAPI generation', () => {
     expect(postApprovalOpenApiErrorCodes).toContain('PHOTO_UPLOAD_FENCE_CONFLICT');
     expect(new Set(postApprovalOpenApiErrorCodes).size).toBe(postApprovalOpenApiErrorCodes.length);
     const globalCodes = openApiDocument.components.schemas.ErrorCode.enum;
-    expect(globalCodes).toHaveLength(374);
-    expect(new Set(globalCodes).size).toBe(374);
+    expect(globalCodes).toHaveLength(376);
+    expect(new Set(globalCodes).size).toBe(376);
+    expect(globalCodes).toContain('INVALID_COMPLAINT_SOURCE_QUERY');
+    expect(globalCodes).toContain('COMPLAINT_SOURCE_NOT_INSPECTED');
     expect(globalCodes).toContain('INVALID_ROOM_IMPORT');
     expect(globalCodes).toContain('DEVELOPER_ROOM_CATALOG_FAILED');
     expect(globalCodes).toContain('ASSIGNMENT_INSTRUCTION_INVALID');
     expect(globalCodes).toContain('AUTH_CONTEXT_UNAVAILABLE');
     for (const code of postApprovalOpenApiErrorCodes) expect(globalCodes).toContain(code);
-    expect(Object.keys(openApiDocument.paths)).toHaveLength(170);
+    expect(Object.keys(openApiDocument.paths)).toHaveLength(171);
     const globalOperations = Object.values(openApiDocument.paths).flatMap(item => Object.values(item))
       .filter((value): value is { operationId: string } => Boolean(value && typeof value === 'object' && 'operationId' in value));
-    expect(globalOperations).toHaveLength(185);
-    expect(new Set(globalOperations.map(value => value.operationId)).size).toBe(185);
+    expect(globalOperations).toHaveLength(186);
+    expect(new Set(globalOperations.map(value => value.operationId)).size).toBe(186);
   });
   it('retains binary MIME/size, CAS headers and independent administrator-only handover', () => {
     const values = Object.values(postApprovalOpenApiFragment.paths).flatMap(item => Object.values(item));

@@ -72,6 +72,7 @@ const sourcePaths = [
   'supabase/functions/_shared/payroll-work-details-cursor.ts',
   'src/modules/payroll/payroll-work-details.ts',
   'supabase/functions/_shared/complaint-cursor.ts',
+  'src/modules/complaints/complaint-inspection-sources.ts',
   'supabase/functions/_shared/complaint-api.ts',
   'supabase/functions/_shared/notification-cursor.ts',
   'supabase/functions/_shared/notification-api.ts',

@@ -2,6 +2,8 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import type { Actor } from "../src/domain/actor.js";
 import { AppError } from "../src/lib/app-error.js";
+import { requestHash } from "../src/lib/command.js";
+import { complaintSourcePage, parseComplaintSourceQuery } from "../src/modules/complaints/complaint-inspection-sources.js";
 import {
   ComplaintCursorCodec,
   complaintCursorScope,
@@ -26,6 +28,27 @@ const admin: Actor = {
   accessToken: "token",
 };
 const maid: Actor = { ...admin, profileId: id(2), role: "maid" };
+const session = id(100);
+const sessionAdmin = {
+  ...admin,
+  accessToken: `test.${
+    Buffer.from(JSON.stringify({ session_id: session })).toString("base64url")
+  }.test`,
+};
+const workDate = "2024-02-29";
+function source(n: number, sourceKind: string, inspectionOutcome: string) {
+  return {
+    inspectionDecisionId: id(n),
+    submissionId: id(50 + n),
+    roomId: id(11),
+    roomNumber: "142",
+    maidProfileId: id(2),
+    workDate,
+    sourceKind,
+    inspectionOutcome,
+    decidedAt: "2024-03-04T04:00:00+00:00",
+  };
+}
 const projection = {
   id: id(10),
   roomId: id(11),
@@ -99,9 +122,109 @@ describe("complaint service and cursor", () => {
         p_original_earning_id: id(16),
         p_expected_version: 0,
         p_idempotency_key: "complaint-create-1",
-        p_request_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        p_request_hash: requestHash({
+          command: "complaint.create",
+          actorProfileId: admin.profileId,
+          originalEarningId: id(16),
+          category: "cleanliness_general",
+          expectedVersion: 0,
+        }),
       }),
     );
+  });
+  it("creates against the selected inspection with no earning, while leaving the legacy hash distinct", async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: { ...projection, originalEarningId: null },
+      error: null,
+    });
+    const service = new SupabaseComplaintService(
+      { admin: { rpc } } as never,
+      secret,
+    );
+    const payload = {
+      inspectionDecisionId: id(15),
+      category: "cleanliness_general",
+      expectedVersion: 0,
+    } as const;
+    await expect(
+      service.create(sessionAdmin, {
+        ...payload,
+        idempotencyKey: "inspected-source",
+      }),
+    ).resolves.toMatchObject({
+      inspectionDecisionId: id(15),
+      originalEarningId: null,
+    });
+    expect(rpc).toHaveBeenNthCalledWith(1, "create_inspected_complaint_case", {
+      p_actor_profile_id: admin.profileId,
+      p_session_id: session,
+      p_inspection_decision_id: id(15),
+      p_category: payload.category,
+      p_expected_version: 0,
+      p_idempotency_key: "inspected-source",
+      p_request_hash: requestHash({
+        command: "complaint.create",
+        actorProfileId: admin.profileId,
+        ...payload,
+      }),
+    });
+    rpc.mockResolvedValue({
+      data: { ...projection, originalEarningId: undefined },
+      error: null,
+    });
+    await expect(service.detail(admin, projection.id)).rejects.toMatchObject({
+      code: "COMPLAINT_COMMAND_FAILED",
+    });
+  });
+  it("pages completed inspections independently for original and reclean work in the same room", async () => {
+    const original = source(1, "original", "rejected"),
+      reclean = source(2, "inspection_reclean", "approved");
+    const rpc = vi.fn().mockResolvedValueOnce({
+      data: [original, reclean],
+      error: null,
+    }).mockResolvedValueOnce({ data: [reclean], error: null });
+    const service = new SupabaseComplaintService(
+      { admin: { rpc } } as never,
+      secret,
+    );
+    const query = {
+      workDate,
+      roomId: original.roomId,
+      afterDecisionId: null,
+      limit: 1,
+    };
+    await expect(service.sources(sessionAdmin, query)).resolves.toEqual({
+      items: [original],
+      nextAfterDecisionId: original.inspectionDecisionId,
+    });
+    await expect(
+      service.sources(sessionAdmin, {
+        ...query,
+        afterDecisionId: original.inspectionDecisionId,
+      }),
+    ).resolves.toEqual({ items: [reclean], nextAfterDecisionId: null });
+    expect(rpc).toHaveBeenLastCalledWith("list_complaint_inspection_sources", {
+      p_work_date: workDate,
+      p_room_id: original.roomId,
+      p_limit: 1,
+      p_after_decision_id: original.inspectionDecisionId,
+      p_actor_profile_id: admin.profileId,
+      p_session_id: session,
+    });
+    expect(complaintSourcePage([reclean, original], query)).toBeNull();
+    expect(complaintSourcePage([{ ...reclean, workDate: "2024-03-04" }], query))
+      .toBeNull();
+    expect(complaintSourcePage([{ ...reclean, roomId: id(70) }], query))
+      .toBeNull();
+    const compensation = source(3, "complaint_reclean", "rejected");
+    expect(
+      complaintSourcePage([{ ...compensation, ignored: "not returned" }], query),
+    ).toEqual({ items: [compensation], nextAfterDecisionId: null });
+    expect(parseComplaintSourceQuery(new URLSearchParams({ workDate }))).toEqual({
+      ...query,
+      roomId: null,
+      limit: 40,
+    });
   });
   it("maps stable errors and redacts unknown database detail", () => {
     expect(
@@ -142,6 +265,10 @@ describe("complaint service and cursor", () => {
 async function appFor(role: Actor["role"] = "admin") {
   const calls: string[] = [];
   const service: ComplaintService = {
+    async sources() {
+      calls.push("sources");
+      return { items: [], nextAfterDecisionId: null };
+    },
     async list() {
       calls.push("list");
       return { complaints: [], nextCursor: null };
@@ -214,6 +341,58 @@ async function appFor(role: Actor["role"] = "admin") {
 }
 
 describe("complaint Fastify contract", () => {
+  it("offers source selection to the admin without a time cutoff and requires exactly one source on create", async () => {
+    const { app, calls } = await appFor();
+    const path = "/v1/complaints/sources";
+    const listed = await app.inject({
+      method: "GET",
+      url: `${path}?workDate=${workDate}&roomId=${id(11)}&limit=100`,
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.headers["cache-control"]).toBe("no-store");
+    for (
+      const query of [
+        "workDate=2023-02-29",
+        "workDate=0000-01-01",
+        `workDate=${workDate}&roomId=`,
+        `workDate=${workDate}&limit=101`,
+        `workDate=${workDate}&limit=5&limit=5`,
+        `workDate=${workDate}&date=${workDate}`,
+      ]
+    ) {
+      expect(
+        (await app.inject({ method: "GET", url: `${path}?${query}` })).statusCode,
+      ).toBe(400);
+    }
+    const post = (fields: Record<string, unknown>) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/complaints",
+        headers: { "idempotency-key": "inspected-create" },
+        payload: {
+          expectedVersion: 0,
+          category: "cleanliness_general",
+          ...fields,
+        },
+      });
+    expect((await post({ inspectionDecisionId: id(1) })).statusCode).toBe(201);
+    expect(
+      (await post({ inspectionDecisionId: id(1), originalEarningId: id(2) }))
+        .statusCode,
+    ).toBe(400);
+    expect((await post({})).statusCode).toBe(400);
+    expect(calls).toEqual(["sources", "create"]);
+    await app.close();
+    const other = await appFor("maid");
+    expect(
+      (await other.app.inject({
+        method: "GET",
+        url: `${path}?workDate=${workDate}`,
+      })).statusCode,
+    ).toBe(403);
+    expect(other.calls).toEqual([]);
+    await other.app.close();
+  });
   it("exposes exact bounded list and all lifecycle routes", async () => {
     const { app, calls } = await appFor();
     const getResponses = [

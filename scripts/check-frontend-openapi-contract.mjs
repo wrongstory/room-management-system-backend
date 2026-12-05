@@ -32,8 +32,20 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 170, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 185, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 171, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 186, 'Update the frontend contract snapshot and reviewed operation inventory.');
+const complaintSources = document.paths['/v1/complaints/sources']?.get;
+const complaintCreate = resolveRef(document.paths['/v1/complaints'].post.requestBody.content['application/json'].schema);
+assert(complaintSources?.operationId === 'listComplaintInspectionSources'
+  && complaintSources['x-required-roles'].join(',') === 'admin', 'Inspection sources must be admin-only.');
+const selectors = ['originalEarningId', 'inspectionDecisionId'];
+assert(complaintCreate.oneOf.length === selectors.length && complaintCreate.oneOf.every((choice, index) => {
+  const source = resolveRef(choice);
+  const fields = [selectors[index], 'category', 'expectedVersion'].sort().join(',');
+  return source.additionalProperties === false && [...source.required].sort().join(',') === fields
+    && Object.keys(source.properties).sort().join(',') === fields
+    && source.properties[selectors[index]].format === 'uuid' && source.properties.expectedVersion.const === 0;
+}), 'Complaint intake needs one closed, typed request per source selector, including category and expectedVersion.');
 const reclean = document.paths['/v1/admin/reclean-templates'];
 const rejection = document.paths['/v1/inspections/{submissionId}/reject'].post;
 const rejectionBody = resolveRef(rejection.requestBody.content['application/json'].schema);

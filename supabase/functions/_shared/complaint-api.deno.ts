@@ -1,14 +1,16 @@
 import {
   complaintPath,
   complaintReworkDecisionProjection,
+  createComplaint,
   dbError,
+  listComplaintInspectionSources,
 } from "./complaint-api.ts";
 import {
   complaintCursorScope,
   decodeComplaintCursor,
   encodeComplaintCursor,
 } from "./complaint-cursor.ts";
-import { EdgeError } from "./runtime.ts";
+import { type EdgeActor, type EdgeClients, EdgeError } from "./runtime.ts";
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -17,6 +19,10 @@ function assert(value: unknown, message: string): asserts value {
 Deno.test("complaint path parser accepts only the bounded public contract", () => {
   const id = "10000000-0000-4000-8000-000000000001";
   assert(complaintPath(`/v1/complaints/${id}`)?.kind === "detail", "detail");
+  assert(
+    complaintPath("/v1/complaints/sources") === null,
+    "source chooser is a separate collection route",
+  );
   assert(
     complaintPath(`/v1/complaints/${id}/corrections`)?.kind === "corrections",
     "correction",
@@ -29,6 +35,131 @@ Deno.test("complaint path parser accepts only the bounded public contract", () =
     complaintPath(`/v1/complaints/${id}/reopen`) === null,
     "no reopen route",
   );
+});
+
+Deno.test("admin can select a historical inspected reclean without an earning", async () => {
+  const id = (n: number) =>
+    "10000000-0000-4000-8000-" + String(n).padStart(12, "0");
+  const actor: EdgeActor = {
+    authUserId: id(9),
+    profileId: id(1),
+    role: "admin",
+    displayName: "관리자",
+    mustChangePassword: false,
+  };
+  const bearer = "Bearer test." + btoa(JSON.stringify({ session_id: id(8) })) +
+    ".test";
+  const source = {
+    inspectionDecisionId: id(3),
+    roomId: id(4),
+    roomNumber: "142",
+    submissionId: id(6),
+    maidProfileId: id(2),
+    inspectionOutcome: "approved",
+    sourceKind: "inspection_reclean",
+    workDate: "2024-02-29",
+    decidedAt: "2024-03-01T05:00:00Z",
+  };
+  const complaint = {
+    id: id(11),
+    roomId: id(4),
+    cleaningTargetId: id(5),
+    cleaningAttemptId: id(7),
+    submissionId: id(6),
+    inspectionDecisionId: id(3),
+    originalEarningId: null,
+    maidProfileId: id(2),
+    category: "cleanliness_general",
+    status: "received",
+    version: 1,
+    currentDecisionId: null,
+    firstDecidedAt: null,
+    responseDeadline: null,
+    receivedAt: source.decidedAt,
+    updatedAt: source.decidedAt,
+    currentDecision: null,
+    maidResponse: null,
+    reworkDecision: null,
+  };
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const clients = {
+    admin: {
+      rpc: (name: string, args: Record<string, unknown>) => {
+        calls.push({ name, args });
+        return {
+          data: name === "list_complaint_inspection_sources"
+            ? [source]
+            : complaint,
+          error: null,
+        };
+      },
+    },
+  } as unknown as EdgeClients;
+  const list = new Request(
+    `http://local/v1/complaints/sources?workDate=2024-02-29&roomId=${id(4)}`,
+    { headers: { Authorization: bearer } },
+  );
+  const body = {
+    inspectionDecisionId: id(3),
+    category: "cleanliness_general",
+    expectedVersion: 0,
+  };
+  const post = (payload: unknown) =>
+    new Request("http://local/v1/complaints", {
+      method: "POST",
+      headers: {
+        Authorization: bearer,
+        "idempotency-key": "complaint-inspected",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+  const page = await listComplaintInspectionSources(list, clients, actor);
+  assert(
+    page.items[0]?.sourceKind === "inspection_reclean" &&
+      page.nextAfterDecisionId === null,
+    "inspected reclean selectable",
+  );
+  const result = await createComplaint(post(body), clients, actor);
+  assert(
+    result.originalEarningId === null && result.inspectionDecisionId === id(3),
+    "nullable earning, decision retained",
+  );
+  assert(
+    calls.map((c) => c.name).join(",") ===
+      "list_complaint_inspection_sources,create_inspected_complaint_case,get_complaint_case",
+    "correct RPCs",
+  );
+  assert(
+    calls[0].args.p_session_id === id(8) &&
+      calls[1].args.p_session_id === id(8) &&
+      calls[1].args.p_inspection_decision_id === id(3),
+    "live session-bound",
+  );
+  for (
+    const [action, status] of [
+      [() =>
+        listComplaintInspectionSources(list, clients, {
+          ...actor,
+          role: "maid",
+        }), 403],
+      [() =>
+        createComplaint(
+          post({ ...body, originalEarningId: id(19) }),
+          clients,
+          actor,
+        ), 400],
+    ] as const
+  ) {
+    let code: number | undefined;
+    try {
+      await action();
+    } catch (err) {
+      if (err instanceof EdgeError) code = err.status;
+    }
+    assert(code === status, "rejected role or ambiguous source");
+  }
+  assert(calls.length === 3, "rejected inputs do not reach the database");
 });
 
 Deno.test("complaint rework projection isolates maid identities and compensation", () => {
