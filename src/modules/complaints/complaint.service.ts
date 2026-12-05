@@ -2,6 +2,8 @@ import type { Actor } from "../../domain/actor.js";
 import { AppError } from "../../lib/app-error.js";
 import { requestHash } from "../../lib/command.js";
 import type { SupabaseClients } from "../../lib/supabase.js";
+import { templateSessionId } from "../cleaning-templates/cleaning-template.service.js";
+import { complaintSourcePage, type ComplaintSourceQuery } from "./complaint-inspection-sources.js";
 import {
   COMPLAINT_PAGE_DEFAULT,
   ComplaintCursorCodec,
@@ -59,18 +61,19 @@ export interface ComplaintReworkCommand extends ComplaintCommand {
   assigneeMaidProfileId: string;
   compensationAmount: number;
 }
+type ComplaintCreateInput = ({ originalEarningId: string } | { inspectionDecisionId: string }) & {
+  category: ComplaintCategory;
+  expectedVersion: number;
+  idempotencyKey: string;
+};
 export interface ComplaintService {
+  sources(actor: Actor, input: ComplaintSourceQuery): Promise<unknown>;
   list(actor: Actor, input: ComplaintListInput): Promise<unknown>;
   detail(actor: Actor, complaintId: string): Promise<unknown>;
   history(actor: Actor, input: ComplaintHistoryInput): Promise<unknown>;
   create(
     actor: Actor,
-    input: {
-      originalEarningId: string;
-      category: ComplaintCategory;
-      expectedVersion: number;
-      idempotencyKey: string;
-    },
+    input: ComplaintCreateInput,
   ): Promise<unknown>;
   review(actor: Actor, input: ComplaintCommand): Promise<unknown>;
   decide(actor: Actor, input: ComplaintDecisionCommand): Promise<unknown>;
@@ -231,7 +234,7 @@ export function complaintProjection(value: unknown): Record<string, unknown> {
     cleaningAttemptId: uuid(r.cleaningAttemptId),
     submissionId: uuid(r.submissionId),
     inspectionDecisionId: uuid(r.inspectionDecisionId),
-    originalEarningId: uuid(r.originalEarningId),
+    originalEarningId: nullableUuid(r.originalEarningId),
     maidProfileId: uuid(r.maidProfileId),
     category,
     status,
@@ -292,6 +295,10 @@ export function complaintDatabaseError(
 ): AppError {
   const message = error?.message ?? "";
   const mappings: Array<[string, number, string]> = [
+    ["SESSION_REVOKED", 401, "로그인이 만료되었습니다. 다시 로그인해 주세요."],
+    ["PASSWORD_CHANGE_REQUIRED", 403, "비밀번호를 변경한 뒤 다시 시도해 주세요."],
+    ["INVALID_COMPLAINT_SOURCE_QUERY", 400, "청소 일자와 조회 조건을 확인해 주세요."],
+    ["COMPLAINT_SOURCE_NOT_INSPECTED", 409, "검수가 완료된 청소를 선택해 주세요."],
     ["ADMIN_REQUIRED", 403, "관리자 권한이 필요합니다."],
     ["COMPLAINT_ACCESS_REQUIRED", 403, "컴플레인 조회 권한이 필요합니다."],
     ["MAID_REQUIRED", 403, "메이드만 응답할 수 있습니다."],
@@ -403,6 +410,20 @@ export class SupabaseComplaintService implements ComplaintService {
     if (error || data === null) throw complaintDatabaseError(error);
     return data;
   }
+  async sources(actor: Actor, input: ComplaintSourceQuery) {
+    admin(actor);
+    const rows = await this.rpc("list_complaint_inspection_sources", {
+      p_actor_profile_id: actor.profileId,
+      p_session_id: templateSessionId(actor.accessToken),
+      p_work_date: input.workDate,
+      p_room_id: input.roomId,
+      p_after_decision_id: input.afterDecisionId,
+      p_limit: input.limit,
+    });
+    const page = complaintSourcePage(rows, input);
+    if (!page) throw complaintDatabaseError(null);
+    return page;
+  }
   async list(actor: Actor, input: ComplaintListInput) {
     reader(actor);
     const scope = complaintCursorScope(actor, {
@@ -481,6 +502,7 @@ export class SupabaseComplaintService implements ComplaintService {
     name: string,
     type: string,
     input: Record<string, unknown>,
+    sessionId?: string,
   ) {
     const { idempotencyKey, ...payload } = input;
     const fingerprint = {
@@ -491,6 +513,7 @@ export class SupabaseComplaintService implements ComplaintService {
     const commandResult = complaintProjection(
       await this.rpc(name, {
         p_actor_profile_id: actor.profileId,
+        ...(sessionId ? { p_session_id: sessionId } : {}),
         ...Object.fromEntries(
           Object.entries(payload).map(([k, v]) => [
             `p_${k.replace(/[A-Z]/g, (m) => `_${m.toLowerCase()}`)}`,
@@ -510,14 +533,18 @@ export class SupabaseComplaintService implements ComplaintService {
   }
   async create(
     actor: Actor,
-    input: {
-      originalEarningId: string;
-      category: ComplaintCategory;
-      expectedVersion: number;
-      idempotencyKey: string;
-    },
+    input: ComplaintCreateInput,
   ) {
     admin(actor);
+    if ("inspectionDecisionId" in input) {
+      return this.command(
+        actor,
+        "create_inspected_complaint_case",
+        "complaint.create",
+        { ...input, inspectionDecisionId: input.inspectionDecisionId.toLowerCase() },
+        templateSessionId(actor.accessToken),
+      );
+    }
     return this.command(
       actor,
       "create_complaint_case",

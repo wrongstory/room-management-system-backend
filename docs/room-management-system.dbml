@@ -1371,7 +1371,7 @@ Table public.complaint_cases {
   cleaning_attempt_id uuid [not null]
   submission_id uuid [not null]
   inspection_decision_id uuid [not null]
-  original_earning_id uuid [not null]
+  original_earning_id uuid [note: 'Set only for an eligible original earning linked to this inspected submission']
   maid_profile_id uuid [not null]
   category text [not null, note: 'Exact #100 eight-code allowlist; no free text']
   status text [not null, note: 'received / under_review / decided / acknowledged / appealed / closed']
@@ -1383,7 +1383,7 @@ Table public.complaint_cases {
   received_by uuid [not null]
   received_at timestamptz [not null]
   updated_at timestamptz [not null]
-  Note: '#100 mutable current projection only. Source identity is immutable and requires an original-cleaning allowlist target plus a non-null exact approved-submission earning entitlement; every transition and pointer swap is CAS.'
+  Note: '#649 immutable inspection, submission, attempt and worker identify the selected original cleaning or reclean. Its optional original earning is immutable. Each transition and pointer swap is CAS.'
 }
 
 Table public.complaint_decisions {

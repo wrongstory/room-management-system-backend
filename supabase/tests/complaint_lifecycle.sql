@@ -481,5 +481,51 @@ set local role service_role;
 select throws_ok($$select last_value from public.complaint_case_events_id_seq$$,'42501',
   'permission denied for sequence complaint_case_events_id_seq','direct sequence read is denied');
 reset role;
+
+-- Both intake paths share key/hash receipts; selecting the same inspected
+-- visit by ID preserves the original earning when it exists.
+insert into complaint_results values('inspected-existing',public.create_inspected_complaint_case(
+  pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(4502),'bedding_quality',0,'inspected-legacy-source',repeat('1',64)));
+select is((select value->>'originalEarningId' from complaint_results where label='inspected-existing'),pg_temp.pid(5002)::text,
+  'an old approved decision preserves the original earning independent of its age');
+select throws_ok($$select public.create_complaint_case(pg_temp.pid(1),pg_temp.pid(5002),'bedding_quality',0,
+  'inspected-legacy-source',repeat('2',64))$$,'23505','IDEMPOTENCY_KEY_REUSED','key cannot be reused across source selectors');
+select throws_ok($$select public.list_complaint_inspection_sources(pg_temp.pid(2),pg_temp.pid(902),current_date,null,null,40)$$,
+  '42501','ADMIN_REQUIRED','a maid cannot enumerate other inspected visits');
+select throws_ok($$select public.create_inspected_complaint_case(pg_temp.pid(2),pg_temp.pid(902),pg_temp.pid(4502),
+  'bedding_quality',0,'inspected-maid-denied',repeat('3',64))$$,'42501','ADMIN_REQUIRED','only an admin can open a case');
+select throws_ok($$select public.create_inspected_complaint_case(pg_temp.pid(1),pg_temp.pid(902),pg_temp.pid(4502),
+  'bedding_quality',0,'inspected-legacy-source',repeat('1',64))$$,'42501','SESSION_REVOKED','foreign session cannot replay a receipt');
+select throws_ok($$select public.create_inspected_complaint_case(pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(4002),
+  'bedding_quality',0,'inspected-submission-id',repeat('4',64))$$,'55000','COMPLAINT_SOURCE_NOT_INSPECTED',
+  'a submitted work ID cannot stand in for an actual inspection decision');
+select throws_ok($$select public.list_complaint_inspection_sources(pg_temp.pid(1),pg_temp.pid(901),current_date,null,null,101)$$,
+  '22023','INVALID_COMPLAINT_SOURCE_QUERY','source list bounds the lookahead');
+
+create temp table inspected_page as select (field_completed_at at time zone 'Asia/Seoul')::date as day from public.cleaning_attempts
+  where id=pg_temp.pid(3005);
+select is(jsonb_array_length(public.list_complaint_inspection_sources(pg_temp.pid(1),pg_temp.pid(901),day,null,null,1)),
+  2,'first source page includes one lookahead') from inspected_page;
+select is(public.list_complaint_inspection_sources(pg_temp.pid(1),pg_temp.pid(901),day,null,(page->0->>'inspectionDecisionId')::uuid,1)->0,
+  page->1,'strict decision cursor returns the lookahead as the next item')
+from inspected_page cross join lateral (select public.list_complaint_inspection_sources(pg_temp.pid(1),pg_temp.pid(901),day,null,null,1) page) first_page;
+select is(public.list_complaint_inspection_sources(pg_temp.pid(1),pg_temp.pid(901),day,pg_temp.pid(99999),null,10),'[]'::jsonb,
+  'room scope cannot leak another room') from inspected_page;
+insert into complaint_results values('inspected-rejected',public.create_inspected_complaint_case(
+  pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(4503),'cleanliness_general',0,'inspected-rejected',repeat('5',64)));
+select throws_ok($$update public.complaint_cases set original_earning_id=pg_temp.pid(5003),version=version+1 where
+  id=(select (value->>'id')::uuid from complaint_results where label='inspected-rejected')$$,
+  '55000','COMPLAINT_CASE_SOURCE_IMMUTABLE','a nullable earning link cannot be attached later');
+select public.start_complaint_review(pg_temp.pid(1),(select (value->>'id')::uuid from complaint_results where label='inspected-rejected'),1,
+  'inspected-rejected-review',repeat('6',64));
+insert into complaint_results values('inspected-penalty',public.decide_complaint_case(pg_temp.pid(1),
+  (select (value->>'id')::uuid from complaint_results where label='inspected-rejected'),2,'confirmed',2,true,
+  'inspected-rejected-penalty',repeat('7',64)));
+select is((select value#>>'{currentDecision,penaltyScore}' from complaint_results where label='inspected-penalty'),'2',
+  'the rejected visit supports an explicit subsequent penalty decision');
+select throws_ok($$select public.materialize_complaint_rework(pg_temp.pid(1), (select (value->>'id')::uuid
+  from complaint_results where label='inspected-penalty'),3,(select (value->>'currentDecisionId')::uuid
+  from complaint_results where label='inspected-penalty'),pg_temp.pid(2),0,'inspected-duplicate-reclean',repeat('8',64))$$,
+  '55000','COMPLAINT_SOURCE_NOT_APPROVED','a new complaint cannot duplicate the inspection rejection reclean');
 select * from finish();
 rollback;

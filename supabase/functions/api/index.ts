@@ -93,6 +93,7 @@ import {
   complaintHistory,
   complaintPath,
   createComplaint,
+  listComplaintInspectionSources,
   listComplaints,
   mutateComplaint,
 } from "../_shared/complaint-api.ts";
@@ -1870,6 +1871,15 @@ async function handleApiRequestCore(
       return jsonResponse(response, 200, corsHeaders);
     }
 
+    if (request.method === "GET" && path === "/v1/complaints/sources") {
+      const response = await listComplaintInspectionSources(
+        request,
+        clients,
+        actor,
+      );
+      assertComplaintResponseSize(response);
+      return jsonResponse(response, 200, corsHeaders);
+    }
     if (request.method === "GET" && path === "/v1/complaints") {
       const response = await listComplaints(request, clients, actor);
       assertComplaintResponseSize(response);

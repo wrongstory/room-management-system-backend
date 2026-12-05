@@ -830,7 +830,7 @@ bounded purge RPC만 허용한다. heartbeat는 비민감 포화 count와 safe r
 ```mermaid
 erDiagram
   CLEANING_SUBMISSIONS ||--o| EARNINGS : "승인 후 1회 적립"
-  EARNINGS ||--o{ COMPLAINT_CASES : "승인 수익 provenance"
+  EARNINGS |o--o{ COMPLAINT_CASES : "해당 검수 건의 기존 원청소 수익"
   COMPLAINT_CASES ||--o{ COMPLAINT_DECISIONS : "판정·정정 version"
   COMPLAINT_CASES ||--o| COMPLAINT_MAID_RESPONSES : "최초 판정 1회 응답"
   COMPLAINT_CASES ||--o{ COMPLAINT_CASE_EVENTS : "수명주기 원장"
@@ -1061,8 +1061,7 @@ service-role projection RPC만 추가·교체한다. production/recovery 적용 
 
 `20260910003054_complaint_lifecycle.sql`은 기존 36개 migration을 수정하지 않는 37번째 append-only feature
 migration이다. complaint source identity 7개는 모두 실제 FK이며 임의 polymorphic UUID를 사용하지 않는다.
-원 target은 현재 original-cleaning source allowlist에 속하고 earning entitlement가 승인 submission과 non-null로
-정확히 같아야 하므로 reclean·향후 alternate compensation source는 fail-closed다. case만 CAS projection으로
+#649에서 검수 결정 기반 접수를 추가한다. 검수한 원청소·재청소 모두 선택할 수 있고 원청소 수익 참조는 선택적이다. 기존 수익 ID 경로는 승인된 원청소 수익과 제출의 연결을 검증한다. case만 CAS projection으로
 갱신하고 decision/maid response/event는 불변이다. 공개 table은 RLS를 켜고 SELECT에도 동일 사용자의 live
 `auth.sessions` JWT session을 요구하며 authenticated direct write와 privileged RPC 실행을 막고 app-owned
 service-role RPC만 command를 수행한다.

@@ -333,5 +333,24 @@ select is((select count(*) from public.compensation_entitlements),0::bigint,
   'temporary-password admin sees no compensation entitlement');
 reset role;
 
+-- A paid or unpaid compensation reclean is independently selectable. Its
+-- compensation earning and the original visit's earning are not source IDs.
+create temporary table inspected_compensation as
+select fixture.label,d.id as decision_id,s.id as submission_id,t.room_id,a.maid_profile_id,
+  (a.field_completed_at at time zone 'Asia/Seoul')::date as day
+from comp_results fixture
+join public.cleaning_targets t on t.id=(fixture.value#>>'{reworkDecision,reworkCleaningTargetId}')::uuid
+join public.cleaning_attempts a on a.cleaning_target_id=t.id
+join public.cleaning_submissions s on s.cleaning_attempt_id=a.id
+join public.inspection_decisions d on d.submission_id=s.id
+where fixture.label in ('same','other-zero') and d.decision='approved';
+select is((select count(*) from inspected_compensation),2::bigint,'two inspected compensation recleans are available');
+select ok(exists(select 1 from jsonb_array_elements(public.list_complaint_inspection_sources(
+  pg_temp.cid(1),pg_temp.cid(901),s.day,s.room_id,null,100)) i where i->>'inspectionDecisionId'=s.decision_id::text
+  and i->>'sourceKind'='complaint_reclean'),'selects the compensation reclean itself') from inspected_compensation s;
+select ok((c.receipt->>'submissionId')::uuid=s.submission_id and (c.receipt->>'maidProfileId')::uuid=s.maid_profile_id
+  and c.receipt->'originalEarningId'='null'::jsonb,'complaint binds the performer and inspected visit, never the compensation earning')
+from inspected_compensation s cross join lateral (select public.create_inspected_complaint_case(pg_temp.cid(1),pg_temp.cid(901),
+  s.decision_id,'cleanliness_general',0,'inspected-comp-'||s.label,repeat('6',64)) as receipt) c;
 select * from finish();
 rollback;

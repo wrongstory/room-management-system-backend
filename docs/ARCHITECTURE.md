@@ -482,13 +482,9 @@ main/recovery/production에는 적용되지 않았다.
 
 ### #100 컴플레인·이의·정정 수명주기 — source/dev 완료, 현재 production source 반영
 
-`complaint_cases`는 원 room/target/attempt/submission/approved inspection/current original earning/maid를
-실제 FK로 묶고 status/version/current decision만 갱신하는 projection이다. `complaint_decisions`,
+`complaint_cases`는 선택한 검수의 room/target/attempt/submission/inspection/maid를 실제 FK로 묶고, 해당 원청소 수익이 있으면 함께 참조한다. status/version/current decision을 갱신하는 projection이다. `complaint_decisions`,
 `complaint_maid_responses`, `complaint_case_events`는 UPDATE/DELETE가 금지된 append-only 원장이다.
-접수 원천은 `scheduled_checkout|manual_checkout|stayover_request|manual_room_request` target과
-승인 submission에 non-null로 정확히 귀속된 original earning만 허용한다. 따라서 inspection/post-approval
-reclean과 향후 alternate compensation source는 SQL NULL까지 fail-closed로 거부한다. 승인 뒤 경과 시간은
-접수를 차단하지 않고, 원 담당 maid는 최초 판정에 `acknowledged` 또는 allowlist appeal을 정확히 한 번 기록한다.
+#649에서는 검수 결정으로 대상 업무를 식별한다. 검수를 마친 원청소·재청소는 승인·반려와 수익 유무에 관계없이 접수할 수 있다. 기존 수익 ID로 접수하는 경로는 승인된 원청소 수익을 계속 확인한다. 각 사건의 담당자는 선택한 수행 기록에서 결정한다. 원 담당 메이드는 최초 판정에 `acknowledged` 또는 허용된 이의 사유를 정확히 한 번 기록한다.
 
 상태는 `received → under_review → decided → acknowledged|appealed → closed`다. 미응답 사건은 시간 경과만으로
 종결하지 않으며, appealed 사건은 appeal event 뒤에 current decision을 prior FK correction으로 교체한 뒤에만

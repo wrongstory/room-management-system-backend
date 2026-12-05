@@ -417,12 +417,12 @@ Deno.test("photo OpenAPI collection operations retain raw body boundary, CAS and
     "limited cannot read original ID",
   );
   assert(
-    Object.keys(document.paths).length === 170 &&
+    Object.keys(document.paths).length === 171 &&
       Object.values(document.paths).flatMap((item) =>
           Object.keys(item).filter((method) =>
             ["get", "post", "put", "patch", "delete"].includes(method)
           )
-        ).length === 185,
+        ).length === 186,
     "combined source contract 166/180 (not hosted deployment)",
   );
 });
@@ -649,7 +649,23 @@ Deno.test(
         }
       >
     >;
-    assert(complaintPaths.length === 9, "nine exact complaint paths");
+    assert(complaintPaths.length === 10, "ten exact complaint paths");
+    const sources = doc.paths["/v1/complaints/sources"].get;
+    assert(
+      sources["x-required-roles"].join(",") === "admin",
+      "inspection source search is admin only",
+    );
+    assert(
+      sources.parameters.map((p) => p.name).join(",") ===
+        "workDate,roomId,afterDecisionId,limit",
+      "search by work date and room with keyset pagination",
+    );
+    assert(
+      doc.paths["/v1/complaints"].post.requestBody.content["application/json"]
+        .schema.oneOf.map((s) => s.$ref.split("/").at(-1)).join("|") ===
+        "ComplaintCreateRequest|InspectedComplaintCreateRequest",
+      "choose exactly one complaint source",
+    );
     assert(
       doc.paths["/v1/complaints"].post["x-required-roles"].join(",") ===
         "admin",
@@ -701,11 +717,12 @@ Deno.test(
       "bounded evaluation-only penalty",
     );
     assert(
-      doc.components.schemas.ComplaintCreateRequest.additionalProperties ===
-          false &&
-        !(
-          "customer" in doc.components.schemas.ComplaintCreateRequest.properties
-        ),
+      [
+        doc.components.schemas.ComplaintCreateRequest,
+        doc.components.schemas.InspectedComplaintCreateRequest,
+      ].every((s) =>
+        s.additionalProperties === false && !("customer" in s.properties)
+      ),
       "no free-form customer payload",
     );
     assert(
