@@ -216,9 +216,12 @@ insert into public.cleaning_targets(
   room_type_snapshot,0,template_snapshot,pg_temp.pid(1),pg_temp.pid(508),pg_temp.pid(3),
   pg_temp.pid(608),pg_temp.pid(808)
   from public.cleaning_targets where id=pg_temp.pid(308);
-insert into public.cleaning_assignments(
+set local role service_role;
+select lives_ok($$insert into public.cleaning_assignments(
   id,cleaning_target_id,maid_profile_id,sequence_number,revision,changed_by,notified_at
-) values (pg_temp.pid(409),pg_temp.pid(309),pg_temp.pid(3),99,2,pg_temp.pid(1),'2037-10-03 09:00+09');
+) values (pg_temp.pid(409),pg_temp.pid(309),pg_temp.pid(3),99,2,pg_temp.pid(1),'2037-10-03 09:00+09')$$,
+  'service role assigns inspection reclean to the original maid');
+reset role;
 select lives_ok($$select public.process_due_assignment_lifecycle(
   pg_temp.pid(1),'2037-10-03 12:00+09','activation-run-reclean',repeat('d',64)
 )$$,'reclean with original maid activates');
@@ -311,6 +314,8 @@ select is((select private.activate_cleaning_attempt_at(
   'manual checkout never activates the stale pre-checkout assignment identity');
 
 -- Ledger, privilege and immutability boundaries.
+select ok(not has_schema_privilege('service_role','private','USAGE'),
+  'service writes keep the existing private schema usage boundary');
 select ok(has_function_privilege(role_name,'private.is_corrected_performer(uuid,uuid,uuid,bigint)','EXECUTE')
   = (role_name='service_role'),role_name||' corrected-performer helper EXECUTE matches the service boundary')
 from unnest(array['anon','authenticated','service_role']) role_name;
