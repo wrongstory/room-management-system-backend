@@ -57,7 +57,10 @@ end;
 $$;
 
 -- Today, tomorrow, inactive maid, past unassigned and past notified fixtures.
-select pg_temp.add_target(1,'notified','2037-10-01','2037-10-01 09:00+09','2037-10-01 15:00+09');
+set local role service_role;
+select lives_ok($$select pg_temp.add_target(1,'notified','2037-10-01','2037-10-01 09:00+09','2037-10-01 15:00+09')$$,
+  'service role inserts a notified ordinary cleaning assignment');
+reset role;
 select pg_temp.add_target(2,'notified','2037-10-02','2037-10-02 09:00+09','2037-10-02 15:00+09');
 select pg_temp.add_target(3,'notified','2037-10-01','2037-10-01 09:00+09','2037-10-01 15:00+09',null,4);
 update public.profiles set status='inactive' where id=pg_temp.pid(4);
@@ -221,9 +224,11 @@ select lives_ok($$select public.process_due_assignment_lifecycle(
 )$$,'reclean with original maid activates');
 select is((select count(*)::int from public.cleaning_attempts where cleaning_target_id=pg_temp.pid(309)),1,
   'reclean creates exactly one scheduled attempt');
+set local role service_role;
 select throws_ok($$update public.cleaning_assignments set maid_profile_id=pg_temp.pid(2)
   where id=pg_temp.pid(409)$$,'23514','RECLEAN_MAID_IMMUTABLE',
-  'reclean assignment cannot be changed to another maid before activation');
+  'service role cannot change a reclean maid without a confirmed correction');
+reset role;
 
 -- The later occupancy probe needs this same reclean before it has started.
 savepoint late_reclean_execution;
@@ -306,6 +311,12 @@ select is((select private.activate_cleaning_attempt_at(
   'manual checkout never activates the stale pre-checkout assignment identity');
 
 -- Ledger, privilege and immutability boundaries.
+select ok(has_function_privilege(role_name,'private.is_corrected_performer(uuid,uuid,uuid,bigint)','EXECUTE')
+  = (role_name='service_role'),role_name||' corrected-performer helper EXECUTE matches the service boundary')
+from unnest(array['anon','authenticated','service_role']) role_name;
+select ok(not has_table_privilege(role_name,'private.cleaning_performer_corrections',
+  'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'),role_name||' cannot directly access the performer correction ledger')
+from unnest(array['anon','authenticated','service_role']) role_name;
 select ok((select count(*)>=2 from public.list_developer_audit_events(
   pg_temp.pid(5),array['assignment.attempt_activated','assignment.rolled_over']
 )),'developer projection includes successful activation events');

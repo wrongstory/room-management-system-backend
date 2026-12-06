@@ -50,6 +50,7 @@ begin
 end $$;
 revoke all on function private.is_corrected_performer(uuid,uuid,uuid,bigint)
   from public,anon,authenticated,service_role;
+grant execute on function private.is_corrected_performer(uuid,uuid,uuid,bigint) to service_role;
 
 do $guards$
 declare item record; definition text;
