@@ -479,5 +479,5 @@ export async function testAttemptActivationConcurrency(client, actor) {
     materialized.current_cleaning_target_id === checkoutTargetId && materialized.status === 'materialized',
   'checkout materialization race preserves target/assignment identity and creates exactly attempt one');
 
-  console.log('Attempt activation races PASS: change (3), unassign, cancellation decision, duplicate activation, midnight retirement and successor receipt replay, same-day stayover preservation versus checkout/change, checkout materialization versus activation; exactly-one/fail-closed state preserved.');
+  console.log('Attempt activation races PASS: change (3), unassign, cancellation decision, duplicate activation, original notified maid starting during midnight scans and scheduler receipt replay, same-day stayover preservation versus checkout/change, checkout materialization versus activation.');
 }
