@@ -1,4 +1,5 @@
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
+import { performerPayrollAmounts } from "./payroll-work-details-core.ts";
 import {
   assertPayrollCursorConfigured,
   assertPayrollResponseSize,
@@ -606,6 +607,7 @@ function projection(value: unknown): InternalProjection {
       accrualAmount: row.accrualAmount === undefined
         ? null
         : integer(row.accrualAmount),
+      ...performerPayrollAmounts(row),
       expectedAmount: row.expectedAmount === undefined
         ? null
         : integer(row.expectedAmount),
@@ -773,6 +775,8 @@ function adjustmentProjection(value: unknown): Record<string, unknown> {
       "earning_reversal",
       "adjustment_reversal",
       "late_earning_carry",
+      "performer_transfer_out",
+      "performer_transfer_in",
     ].includes(reasonCode)
   ) throw payrollDatabaseError(null);
   return {

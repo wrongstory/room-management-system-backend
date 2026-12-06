@@ -126,11 +126,21 @@ describe('#324 session-bound service and cursor', () => {
   it('calls the exact SQL signature once with the authenticated role and session', async () => {
     const rpc = vi.fn(async () => ({ data: page(), error: null }));
     const response = await service(rpc).listWorkDetails(admin, input);
-    expect(response).toEqual({ weekStart: input.weekStart, maidProfileId: maid.profileId, kind: 'earnings', summary, entries: [earning], nextCursor: null });
+    expect(response).toEqual({ weekStart: input.weekStart, maidProfileId: maid.profileId, kind: 'earnings',
+      summary: { ...summary, performerAccrualAmount: null, performerExpectedAmount: null }, entries: [earning], nextCursor: null });
     expect(rpc).toHaveBeenCalledWith('list_payroll_work_details_page', {
       p_actor_profile_id: admin.profileId, p_session_id: sessionId, p_expected_actor_role: 'admin', p_week_start: input.weekStart,
       p_maid_profile_id: maid.profileId, p_kind: 'earnings', p_after_entry_date: null, p_after_entry_id: null, p_limit: 25
     });
+  });
+  it('preserves original items and returns corrected current-performer amounts independently', async () => {
+    const original = page();
+    const corrected = { ...original, summary: { ...original.summary, performerAccrualAmount: 0, performerExpectedAmount: 0 } };
+    const rpc = vi.fn(async () => ({ data: corrected, error: null }));
+    const response = await service(rpc).listWorkDetails(admin, input);
+    expect(response.summary.accrualAmount).toBe(32000);
+    expect(response.summary.performerAccrualAmount).toBe(0);
+    expect(response.entries).toEqual([earning]);
   });
   it('continues only the same authenticated scope without exposing raw session ID', async () => {
     const rpc = vi.fn(async (_name: string, args: { p_after_entry_id: string | null }) => ({ data: args.p_after_entry_id ? page([], { ...input, limit: 1 }) : page([earning], { ...input, limit: 1 }, true), error: null }));

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, formatFinalResetCatalogFailure, inspectFinalResetCatalog, runFinalResetCatalog } from '../scripts/test-reset-final-catalog.mjs';
+import { DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, DEFERRED_PERFORMER_LEDGER, formatFinalResetCatalogFailure, inspectFinalResetCatalog, runFinalResetCatalog } from '../scripts/test-reset-final-catalog.mjs';
 import { fingerprint } from '../scripts/db-validation-gate.mjs';
 import { RESET_RELATION_NAMES } from '../scripts/reset-relation-classification.mjs';
 import { RESET_ROW_RULE_FINGERPRINT, resetRowDispositionExpression } from '../scripts/reset-row-policy.mjs';
@@ -76,6 +76,27 @@ function catalogWithRoomImportKey() {
       immediate: true, partial: false, expressions: false }] });
   return c;
 }
+function catalogWithPerformerLedger() {
+  const c = catalogWithRoomImportKey(), name = DEFERRED_PERFORMER_LEDGER;
+  const columns = ['id','cleaning_target_id','assignment_id','attempt_id','submission_id','previous_maid_id','new_maid_id','actor_id',
+    'reason','revision','created_at','stage','source_week','settlement_week','previous_delta','new_delta'];
+  const types = {reason:'text',revision:'int8',created_at:'timestamptz',stage:'text',source_week:'date',settlement_week:'date',
+    previous_delta:'int8',new_delta:'int8'};
+  c.relations.push({name,kind:'r',rls:true,forceRls:true,columns:columns.map((col,i)=>({name:col,position:i+1,
+    type:'pg_catalog.'+(types[col] ?? 'uuid'),nullable:['attempt_id','submission_id'].includes(col)})),
+    keys:[{name:'cleaning_performer_corrections_pkey',columns:['id'],primary:true,valid:true,immediate:true,partial:false,expressions:false}]});
+  const pay = c.relations.find(r=>r.name==='public.payroll_adjustments');
+  pay.columns.push({name:'performer_correction_id',position:pay.columns.length+1,type:'pg_catalog.uuid',nullable:true});
+  for (const [i,target] of ['cleaning_targets','cleaning_assignments','cleaning_attempts','cleaning_submissions','profiles','profiles','profiles',name].entries()) {
+    const incoming=target===name, source=incoming?pay.name:name, to=incoming?name:'public.'+target;
+    const column=incoming?'performer_correction_id':columns[i+1];
+    c.foreignKeys.push({source,target:to,name:source.split('.')[1]+'_'+column+'_fkey',definition:'synthetic correction edge',
+      sourceColumns:[column],targetColumns:['id'],targetKey:to.split('.')[1]+'_pkey',match:'s',onDelete:'a',onUpdate:'a',
+      validated:true,deferrable:false,initiallyDeferred:false});
+  }
+  c.triggers.push({...c.triggers[0],relation:name,name:'cleaning_performer_corrections_immutable'});
+  return c;
+}
 const head = 'a'.repeat(40);
 function runner() {
   const tree = `100644 blob ${'b'.repeat(40)}\tpackage.json\0`, repository = 'wrongstory/room-management-system-backend';
@@ -86,7 +107,7 @@ function runner() {
     head: { ref: 'release/v1.0.0', repo: { full_name: repository } } } };
   const baseline = { format: 'baseline122-local-oracle-v1', head, inputFingerprint: fingerprint(tree),
     runId: '123', runAttempt: '1', exactFinalHistoryIdentitiesObserved: true };
-  const readCatalog = vi.fn(() => catalogWithRoomImportKey()), execute = vi.fn((_program, args) => args[0] === 'rev-parse' ? head : args[0] === 'ls-tree' ? tree : '');
+  const readCatalog = vi.fn(() => catalogWithPerformerLedger()), execute = vi.fn((_program, args) => args[0] === 'rev-parse' ? head : args[0] === 'ls-tree' ? tree : '');
   const read = vi.fn(path => JSON.stringify(path === env.GITHUB_EVENT_PATH ? event : baseline));
   return { env, event, baseline, deps: { env, args: [], platform: 'linux', read, list: () => [], execute, readCatalog } };
 }
@@ -141,6 +162,13 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
       fullCatalogReadPlan: 'BLOCKED_UNCLASSIFIED_TEST_PUSH', fullCatalogProtectionPlan: 'BLOCKED_RELATION_COVERAGE' });
     c.relations.find(row => row.name === DEFERRED_TEST_PUSH).forceRls = false;
     expect(() => inspectFinalResetCatalog(c, head)).toThrow(/^RESET_FINAL_CATALOG_REJECTED$/);
+  });
+  it('retains the performer ledger and its inbound payroll reference outside executable reset coverage', () => {
+    const c=catalogWithPerformerLedger();
+    expect(inspectFinalResetCatalog(c,head)).toMatchObject({deferredRelationCount:4,executionEnabled:false,
+      fullCatalogReadPlan:'BLOCKED_UNCLASSIFIED_PERFORMER_LEDGER'});
+    c.foreignKeys.find(fk=>fk.target===DEFERRED_PERFORMER_LEDGER).onDelete='c';
+    expect(()=>inspectFinalResetCatalog(c,head)).toThrow('RESET_FINAL_CATALOG_REJECTED');
   });
   it('keeps the #632 signing key out of every compiled read or removal plan', () => {
     const result = inspectFinalResetCatalog(catalogWithRoomImportKey(), head);
@@ -232,7 +260,7 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
       }
     }
     expect(new Set(names).size).toBe(names.length);
-    expect(names.sort()).toEqual([...RESET_RELATION_NAMES, DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY].sort());
+    expect(names.sort()).toEqual([...RESET_RELATION_NAMES, DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, DEFERRED_PERFORMER_LEDGER].sort());
   }, 30_000);
   it('only labels catalog observation after the exact final CI gate and current-run checkpoint', () => {
     const f = runner(), result = runFinalResetCatalog(f.deps);

@@ -1583,5 +1583,35 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "ROOM_CATALOG_IMPORT_632"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cleaning/performer-corrections/preview",
+    "routeId": "previewCleaningPerformerCorrection",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": null,
+    "commandName": null,
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "READ_ONLY",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "CLEANING_PERFORMER_CORRECTION_657"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cleaning/performer-corrections",
+    "routeId": "confirmCleaningPerformerCorrection",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "confirm_cleaning_performer_correction",
+    "commandName": "cleaning.performer_correction",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "CLEANING_PERFORMER_CORRECTION_657"
   }
 ]

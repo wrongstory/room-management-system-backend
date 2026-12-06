@@ -386,5 +386,86 @@ select throws_ok($$update public.payroll_adjustments set amount=1$$,'55000','PAY
 select throws_ok($$delete from public.payroll_offset_settlements$$,'55000','PAYROLL_LEDGER_IMMUTABLE',
   'offset settlements are append-only');
 
+-- #657. An actual completed payment must keep its immutable snapshot even
+-- across multiple changes. Reuse this test's approved-earning fixture, then
+-- use only the exposed command RPCs for responsibility and financial writes.
+update public.profiles set status='active' where id=pg_temp.pid(2);
+select pg_temp.add_earning(80,2,pg_temp.week(-20),13500);
+select public.start_payroll_cycle(pg_temp.pid(1),pg_temp.pid(2),pg_temp.week(-20),0,
+  'performer-start-original',repeat('9',64));
+select public.record_payroll_payment_paid(pg_temp.pid(1),p.id,c.version,'bank_transfer','PERF-ORIG-80',
+  'performer-pay-original',repeat('8',64)) from public.payroll_cycles c
+  join public.payroll_payment_attempts p on p.payroll_cycle_id=c.id
+  where c.maid_profile_id=pg_temp.pid(2) and c.week_start=pg_temp.week(-20);
+
+create temp table performer_evidence as select
+  (select to_jsonb(c) from public.payroll_cycles c where c.maid_profile_id=pg_temp.pid(2) and c.week_start=pg_temp.week(-20)) as paid,
+  (select to_jsonb(e) from public.earnings e where e.id=pg_temp.pid(5080)) as earning,
+  (select to_jsonb(s) from public.cleaning_submissions s where s.id=pg_temp.pid(4080)) as submission,
+  (select to_jsonb(d) from public.inspection_decisions d where d.submission_id=pg_temp.pid(4080)) as inspection;
+create temp table performer_commands (key text primary key, preview jsonb, receipt jsonb);
+insert into performer_commands values('first',public.preview_cleaning_performer_correction(
+  pg_temp.pid(1),pg_temp.pid(901),null,pg_temp.pid(4080),pg_temp.pid(3),'배정 정정'),null);
+select is((select preview->>'stage' from performer_commands where key='first'),'paid','paid work is selectable by submission ID');
+select is((select (preview->>'settlementWeekStart')::date from performer_commands where key='first'),pg_temp.week(-19),
+  'closed original week selects the next open settlement week');
+select is((select (preview->>'newDelta')::integer from performer_commands where key='first'),13500,'preview includes full cleaning fee');
+select throws_ok($$select public.preview_cleaning_performer_correction(pg_temp.pid(2),pg_temp.pid(902),null,
+  pg_temp.pid(4080),pg_temp.pid(3),'not authorized')$$,'42501','ADMIN_REQUIRED','maid cannot preview a transfer');
+update performer_commands set receipt=public.confirm_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(901),
+  preview->>'previewToken','performer-transfer-80-a',repeat('7',64)) where key='first';
+select is((select public.confirm_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(901),preview->>'previewToken',
+  'performer-transfer-80-a',repeat('7',64)) from performer_commands where key='first'),
+  (select receipt from performer_commands where key='first'),'confirmation retries replay the exact receipt');
+select is((select count(*)::integer from public.payroll_adjustments where root_earning_id=pg_temp.pid(5080)),2,
+  'one outgoing and one incoming adjustment after replay');
+select is((select sum(amount)::integer from public.payroll_adjustments where root_earning_id=pg_temp.pid(5080)
+  and maid_profile_id=pg_temp.pid(2)),-13500,'original maid carries the negative difference');
+select is((select sum(amount)::integer from public.payroll_adjustments where root_earning_id=pg_temp.pid(5080)
+  and maid_profile_id=pg_temp.pid(3)),13500,'new maid can receive positive amount with no original earning');
+select is((private.project_payroll_cycle_bounded(pg_temp.week(-20),pg_temp.pid(2),1)->>'performerAccrualAmount')::bigint,
+  0::bigint,'source-week attribution removes the old performer without changing paid snapshots');
+select is((private.project_payroll_cycle_bounded(pg_temp.week(-20),pg_temp.pid(3),1)->>'performerExpectedAmount')::bigint,
+  13500::bigint,'new performer sees actual earned-week value although settlement occurs one week later');
+select is((select count(*)::integer from public.notifications where event_family='payroll.performer_corrected'
+  and source_entity_id=(select receipt->>'correctionId' from performer_commands where key='first')),2,
+  'one notification per affected maid, even after replay');
+select is(public.list_cleaning_performer_corrections(pg_temp.pid(3),pg_temp.pid(903),null,pg_temp.pid(4080))->'items'->0->>'reason',
+  '배정 정정','receiving maid can see the reason through scoped history');
+select throws_ok($$select public.list_cleaning_performer_corrections(pg_temp.pid(5),pg_temp.pid(905),null,pg_temp.pid(4080))$$,
+  '42501','CAPABILITY_ACCESS_REQUIRED','developer cannot read another maid payroll history');
+
+-- Change the original source value after transfer. The immutable root still
+-- belongs to A, but the -500 entitlement difference follows B.
+select public.record_payroll_correction(pg_temp.pid(1),pg_temp.pid(5080),null,-500,
+  (select version from public.payroll_adjustment_books where maid_profile_id=pg_temp.pid(2)),
+  'performer-fee-correction',repeat('6',64));
+select is((select sum(amount)::integer from public.payroll_adjustments where root_earning_id=pg_temp.pid(5080)
+  and maid_profile_id=pg_temp.pid(3)),13000,'later fee correction follows the current economic owner');
+insert into performer_commands values('back',public.preview_cleaning_performer_correction(
+  pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(2080),null,pg_temp.pid(2),'원 담당 복귀'),null);
+select is((select (preview->>'previousDelta')::integer from performer_commands where key='back'),-13000,
+  'return to the original maid transfers the remaining net entitlement only');
+update performer_commands set receipt=public.confirm_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(901),
+  preview->>'previewToken','performer-transfer-80-b',repeat('5',64)) where key='back';
+set constraints payroll_performer_pair_validate immediate;
+select is((select sum(amount)::integer from public.payroll_adjustments where root_earning_id=pg_temp.pid(5080)
+  and maid_profile_id=pg_temp.pid(3)),0,'A to B to A leaves B with zero');
+select is((select 13500+sum(amount)::integer from public.payroll_adjustments where root_earning_id=pg_temp.pid(5080)
+  and maid_profile_id=pg_temp.pid(2)),13000,'A receives the final fee once');
+select ok((select paid=(select to_jsonb(c) from public.payroll_cycles c where c.maid_profile_id=pg_temp.pid(2)
+    and c.week_start=pg_temp.week(-20)) and earning=(select to_jsonb(e) from public.earnings e where e.id=pg_temp.pid(5080))
+    and submission=(select to_jsonb(s) from public.cleaning_submissions s where s.id=pg_temp.pid(4080))
+    and inspection=(select to_jsonb(d) from public.inspection_decisions d where d.submission_id=pg_temp.pid(4080))
+  from performer_evidence),'paid amount, physical author, original earning and audit evidence are preserved');
+select is(public.list_cleaning_performer_corrections(pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(2080),null,null,1)
+  ->>'nextBeforeRevision','2','bounded history gives a stable exclusive revision cursor');
+
+select pg_temp.add_earning(81,2,pg_temp.week(-22),100);
+select pg_temp.add_earning(82,3,pg_temp.week(-22),2147483600);
+select throws_ok($$select public.preview_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(901),
+  null,pg_temp.pid(4081),pg_temp.pid(3),'금액 범위 확인')$$,'22003','INVALID_PAYROLL_AMOUNT',
+  'preview rejects an individually valid fee that would make the receiver payment impossible to lock');
+
 select * from finish();
 rollback;

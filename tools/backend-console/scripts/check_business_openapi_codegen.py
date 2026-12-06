@@ -46,6 +46,92 @@ print('Python complaint intake codegen: both typed request variants serialize co
     subprocess.run([sys.executable, "-c", source, str(destination)], check=True)  # noqa: S603
 
 
+def check_performer_correction_roundtrip(destination: Path) -> None:
+    source = """\
+import sys
+from datetime import date
+from typing import get_args, get_type_hints
+from uuid import UUID
+
+sys.path.insert(0, sys.argv[1])
+from generated.api.assignments.preview_cleaning_performer_correction import _get_kwargs
+from generated.models.assignment_performer_correction_preview_input import (
+    AssignmentPerformerCorrectionPreviewInput,
+)
+from generated.models.submission_performer_correction_preview_input import (
+    SubmissionPerformerCorrectionPreviewInput,
+)
+from generated.models.performer_correction_history import PerformerCorrectionHistory
+from generated.models.performer_correction_preview import PerformerCorrectionPreview
+from generated.models.performer_correction_receipt import PerformerCorrectionReceipt
+
+previous, current, work = [str(UUID(int=n)) for n in (1, 2, 3)]
+assert set(get_args(get_type_hints(_get_kwargs)["body"])) == {
+    AssignmentPerformerCorrectionPreviewInput,
+    SubmissionPerformerCorrectionPreviewInput,
+}
+for model, key in [
+    (AssignmentPerformerCorrectionPreviewInput, "assignmentId"),
+    (SubmissionPerformerCorrectionPreviewInput, "submissionId"),
+]:
+    body = {key: work, "maidProfileId": current, "reason": "handoff"}
+    assert _get_kwargs(body=model.from_dict(body))["json"] == body
+base = dict(
+    targetId=work,
+    assignmentId=work,
+    submissionId=None,
+    previousMaidProfileId=previous,
+    maidProfileId=current,
+    previousDelta=-3000,
+    newDelta=3000,
+    sourceWeekStart="2026-11-02",
+    settlementWeekStart="2026-11-09",
+    stage="paid",
+)
+preview = PerformerCorrectionPreview.from_dict(
+    {
+        **base,
+        "previewToken": "signed-preview",
+        "expiresAt": "2026-11-02T10:00:00+00:00",
+        "canConfirm": True,
+    }
+)
+assert preview.can_confirm is True and preview.to_dict()["canConfirm"] is True
+assert preview.source_week_start == date(2026, 11, 2)
+assert preview.settlement_week_start == date(2026, 11, 9) and preview.previous_delta == -3000
+receipt = PerformerCorrectionReceipt.from_dict(
+    {**base, "correctionId": work, "operationalAssignmentId": None}
+)
+assert receipt.correction_id == UUID(work) and receipt.to_dict()["operationalAssignmentId"] is None
+history = PerformerCorrectionHistory.from_dict(
+    {
+        "items": [
+            {
+                **base,
+                "correctionId": work,
+                "revision": 2,
+                "reason": "handoff",
+                "recordedAt": "2026-11-02T10:00:00+00:00",
+                "postedPreviousDelta": 0,
+                "postedNewDelta": 3000,
+                "lastPostedWeekStart": "2026-11-09",
+            }
+        ],
+        "hasMore": False,
+        "nextBeforeRevision": None,
+    }
+)
+assert history.items[0].posted_previous_delta == 0 and history.items[
+    0
+].last_posted_week_start == date(2026, 11, 9)
+assert history.to_dict()["items"][0]["postedNewDelta"] == 3000
+print(
+    "Python performer correction codegen: both selectors, signed amounts and settlement dates PASS"
+)
+"""
+    subprocess.run([sys.executable, "-c", source, str(destination)], check=True)  # noqa: S603
+
+
 def check_reset_preview_roundtrip(repository_root: Path, destination: Path) -> None:
     node = shutil.which("node")
     if not node:
@@ -195,8 +281,15 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 377
-        or len(set(codes)) != 377
+        len(codes) != 382
+        or len(set(codes)) != 382
+        or not {
+            "PERFORMER_CORRECTION_FAILED",
+            "PERFORMER_CORRECTION_INVALID",
+            "PERFORMER_CORRECTION_NOT_FOUND",
+            "PERFORMER_CORRECTION_CONFLICT",
+            "PERFORMER_CORRECTION_STALE",
+        }.issubset(codes)
         or "ATTEMPT_SUMMARY_QUERY_FAILED" not in codes
         or not {"INVALID_COMPLAINT_SOURCE_QUERY", "COMPLAINT_SOURCE_NOT_INSPECTED"}.issubset(codes)
         or not {"INVALID_ROOM_IMPORT", "DEVELOPER_ROOM_CATALOG_FAILED"}.issubset(codes)
@@ -211,7 +304,7 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
             "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록·"
-            "컴플레인 접수 오류를 포함해 376개여야 합니다."
+            "신규 업무 오류를 포함해 382개여야 합니다."
         )
 
 
@@ -707,8 +800,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 173:
-        raise RuntimeError("전체 source OpenAPI path 수가 173개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 175:
+        raise RuntimeError("전체 source OpenAPI path 수가 175개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -717,8 +810,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 188:
-        raise RuntimeError("전체 source OpenAPI operation 수가 188개와 다릅니다.")
+    if operation_count != 191:
+        raise RuntimeError("전체 source OpenAPI operation 수가 191개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),
@@ -1118,6 +1211,7 @@ def main() -> None:
                 raise RuntimeError(f"사진 템플릿 게시 codegen 필드가 누락됐습니다: {field}")
         check_template_permutation_roundtrip(npm, repository_root, destination)
         check_complaint_create_roundtrip(destination)
+        check_performer_correction_roundtrip(destination)
         check_reset_preview_roundtrip(repository_root, destination)
         check_room_type_fee_roundtrip(destination)
         check_room_ready_roundtrip(destination)
