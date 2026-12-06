@@ -26,8 +26,10 @@ describe('#660 deployed frontend rejection capability probe', () => {
     const nullable = { type: ['string', 'null'], maxLength: 500 };
     const inspection = schemas.InspectionDecisionEnvelope.properties.inspection;
     expect(inspection.properties.reasonText).toMatchObject(nullable);
-    expect(inspection.if.properties.decision.const).toBe('rejected');
-    expect(inspection.then.required).toEqual(['reasonText']);
+    expect(inspection.oneOf).toEqual([
+      { properties: { decision: { const: 'approved' } } },
+      { properties: { decision: { const: 'rejected' } }, required: ['reasonText'] }
+    ]);
     expect(schemas.CleaningSubmission.properties.inspectionReasonText).toMatchObject(nullable);
     expect(schemas.CleaningHistorySubmission.properties.inspectionReasonText).toMatchObject(nullable);
   });

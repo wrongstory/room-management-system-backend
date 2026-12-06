@@ -8023,8 +8023,13 @@ export const openApiDocument = {
               "recleanTargetId",
               "recleanAssignmentId",
             ],
-            if: { properties: { decision: { const: "rejected" } } },
-            then: { required: ["reasonText"] },
+            oneOf: [
+              { properties: { decision: { const: "approved" } } },
+              {
+                properties: { decision: { const: "rejected" } },
+                required: ["reasonText"],
+              },
+            ],
             properties: {
               submissionId: { type: "string", format: "uuid" },
               decisionId: { type: "string", format: "uuid" },
