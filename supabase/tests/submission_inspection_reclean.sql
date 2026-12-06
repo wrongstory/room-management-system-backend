@@ -29,7 +29,7 @@ select pg_temp.pid(202),id,'checkout',6,'published',30,pg_temp.slots(),pg_temp.p
 insert into public.cleaning_template_versions(id,room_type_id,cleaning_kind,version,status,duration_minutes,photo_slots,created_by)
 select pg_temp.pid(203),id,'stayover',6,'published',30,pg_temp.slots(),pg_temp.pid(1) from public.room_types where code='standard';
 
-create function pg_temp.fixture(n integer,p_maid integer default 2,p_status public.attempt_status default 'field_completed',p_fee integer default 12000,p_kind public.cleaning_kind default 'additional',p_started timestamptz default null)
+create function pg_temp.fixture(n integer,p_maid integer default 2,p_status public.attempt_status default 'field_completed',p_fee integer default 12000,p_kind public.cleaning_kind default 'additional',p_started timestamptz default null,p_work_day date default current_date)
 returns void language plpgsql as $$
 declare room_row public.rooms; snapshot jsonb; started timestamptz:=coalesce(p_started,clock_timestamp()-interval '2 hours');
 begin
@@ -37,12 +37,12 @@ begin
  snapshot:=jsonb_build_object('id',case when p_kind='stayover' then pg_temp.pid(203) else pg_temp.pid(200) end,'version',6,'durationMinutes',30,'photoSlots',pg_temp.slots());
  insert into public.cleaning_targets(id,room_id,cleaning_kind,source,source_key,original_service_date,effective_service_date,
    available_from,due_at,status,assignment_version,room_type_snapshot,fee_snapshot,template_snapshot,created_by)
- values(pg_temp.pid(300+n),room_row.id,p_kind,case when p_kind='stayover' then 'stayover_request' else 'manual_room_request' end,'submission-target-'||n,current_date,current_date,
+ values(pg_temp.pid(300+n),room_row.id,p_kind,case when p_kind='stayover' then 'stayover_request' else 'manual_room_request' end,'submission-target-'||n,p_work_day,p_work_day,
    started-interval '1 hour',clock_timestamp()+interval '1 day','notified',2,
    jsonb_build_object('id',(select id from public.room_types where code='standard'),'code','standard'),
    p_fee,snapshot,pg_temp.pid(1));
  insert into public.cleaning_assignments(id,cleaning_target_id,maid_profile_id,service_date,sequence_number,revision,is_current,notified_at,changed_by)
- values(pg_temp.pid(400+n),pg_temp.pid(300+n),pg_temp.pid(p_maid),current_date,n+1,2,true,started-interval '1 hour',pg_temp.pid(1));
+ values(pg_temp.pid(400+n),pg_temp.pid(300+n),pg_temp.pid(p_maid),p_work_day,n+1,2,true,started-interval '1 hour',pg_temp.pid(1));
  insert into public.cleaning_attempts(id,cleaning_target_id,assignment_id,maid_profile_id,attempt_number,status,assignment_revision,
    started_at,field_completed_at,ended_at,template_snapshot,room_snapshot)
  values(pg_temp.pid(500+n),pg_temp.pid(300+n),pg_temp.pid(400+n),pg_temp.pid(p_maid),1,p_status,2,
@@ -292,6 +292,13 @@ select ok(not (public.get_cleaning_submission(pg_temp.pid(1),(select (value->>'i
   'admin photo projection contains no provider locator, hash, file name or request hash');
 select throws_ok($$select public.approve_cleaning_submission(pg_temp.pid(1),(select (value->>'id')::uuid from submission_results where label='first-v'),
  'QUALITY_OK','stale-review-key',repeat('f',64))$$,'40001','STALE_VERSION','stale submission review is rejected with the product contract code');
+select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),
+  (select (value->>'id')::uuid from submission_results where label='first-v'),
+  'QUALITY_REWORK','stale-written-rejection',repeat('f',64),'바닥 확인')$$,
+  '40001','STALE_VERSION','written rejection of a superseded submission fails with the HTTP 409 conflict code');
+select ok(not exists(select from public.inspection_decisions where submission_id=
+  (select (value->>'id')::uuid from submission_results where label='first-v')),
+  'a stale written rejection records no decision or reason');
 select throws_ok($$select public.approve_cleaning_submission(pg_temp.pid(1),(select (value->>'id')::uuid from submission_results where label='approve'),
  'ARBITRARY_BUT_VALID_FORMAT','invalid-reason-key',repeat('9',64))$$,'55000','INSPECTION_INVALID_TRANSITION','regex-valid unapproved inspection reason is rejected');
 
@@ -469,6 +476,8 @@ select is(
 -- It becomes visible immediately but #28 remains the only attempt activation owner.
 insert into submission_results values('rejected',public.reject_cleaning_submission(pg_temp.pid(1),(select (value->>'id')::uuid from submission_results where label='reject-submission'),
  'QUALITY_REWORK','reject-key',repeat('5',64)));
+select is((select value->'reasonText' from submission_results where label='rejected'),'null'::jsonb,
+  'legacy five-argument rejection returns an explicit null written reason');
 select ok((select target.cleaning_kind='reclean' and target.source='inspection_reclean' and target.status='notified'
   and target.fee_snapshot=0 and target.reclean_maid_profile_id=pg_temp.pid(2)
   and target.reclean_of_attempt_id=pg_temp.pid(502) and target.reclean_of_submission_id=(select (value->>'id')::uuid from submission_results where label='reject-submission')
@@ -701,7 +710,8 @@ end $fixture$;
 create function pg_temp.reject_scheduled() returns jsonb language sql as $$
   select public.reject_cleaning_submission(pg_temp.pid(1),
     (select (value->>'id')::uuid from submission_results where label='scheduled-pending'),
-    'QUALITY_REWORK','reclean-scheduled-reject',repeat('4',64))
+    'QUALITY_REWORK','reclean-scheduled-reject',repeat('4',64),
+    E' \t욕실 바닥을 다시 확인해 주세요.\r\n수건  2장 & 컵 <2개> 🧹\n ')
 $$;
 select is((select count(*) from public.cleaning_template_versions v join public.room_types rt on rt.id=v.room_type_id
   where rt.code='premium' and v.cleaning_kind='reclean'),0::bigint,
@@ -714,7 +724,58 @@ select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(2),
   (select (value->>'id')::uuid from submission_results where label='scheduled-pending'),
   'QUALITY_REWORK','reclean-maid-reject',repeat('b',64))$$,'42501','ADMIN_REQUIRED',
   'removing the criteria prerequisite does not give the maid inspection authority');
+create function pg_temp.scheduled_submission_id() returns uuid language sql stable as $$
+  select (value->>'id')::uuid from submission_results where label='scheduled-pending'
+$$;
+create function pg_temp.expected_reason() returns text language sql immutable as $$
+  select E'욕실 바닥을 다시 확인해 주세요.\r\n수건  2장 & 컵 <2개> 🧹'
+$$;
+select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),pg_temp.scheduled_submission_id(),
+  'QUALITY_REWORK','reclean-invalid-blank',repeat('6',64),E' \t\n　')$$,
+  '22023','INSPECTION_REASON_TEXT_INVALID','a whitespace-only reason leaves the submission pending');
+select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),pg_temp.scheduled_submission_id(),
+  'QUALITY_REWORK','reclean-invalid-length',repeat('6',64),repeat('가',501))$$,
+  '22023','INSPECTION_REASON_TEXT_INVALID','overlong reason leaves the submission pending');
+select ok(not exists(select from public.inspection_decisions where submission_id=pg_temp.scheduled_submission_id()),
+  'invalid text writes no decision');
 insert into submission_results values('scheduled-rejection',pg_temp.reject_scheduled());
+select is((select value->>'reasonText' from submission_results where label='scheduled-rejection'),pg_temp.expected_reason(),
+  'rejection returns the normalized multiline Korean text with interior whitespace and Unicode intact');
+select is((select reason_detail from public.inspection_decisions where submission_id=pg_temp.scheduled_submission_id()),
+  pg_temp.expected_reason(),'original immutable decision stores the exact normalized reason');
+select is(public.get_cleaning_submission(pg_temp.pid(1),pg_temp.scheduled_submission_id())->>'inspectionReasonText',
+  pg_temp.expected_reason(),'administrator can retrieve the reason on the original submission');
+select is((select item->>'inspectionReasonText' from public.list_cleaning_submissions(pg_temp.pid(2),pg_temp.pid(863),false) item
+  where item->>'id'=pg_temp.scheduled_submission_id()::text),pg_temp.expected_reason(),
+  'original maid sees the written reason on the rejected attempt');
+select is(public.get_cleaning_history_submission(pg_temp.pid(2),pg_temp.pid(202),pg_temp.scheduled_submission_id())->>'inspectionReasonText',
+  pg_temp.expected_reason(),'original maid history displays the same written reason');
+select is(public.get_cleaning_history_submission(pg_temp.pid(1),pg_temp.pid(201),pg_temp.scheduled_submission_id())->>'inspectionReasonText',
+  pg_temp.expected_reason(),'admin history displays the same written reason');
+select throws_ok($$select item from public.list_cleaning_submissions(pg_temp.pid(3),pg_temp.pid(863),false) item$$,
+  '42501','SUBMISSION_ACCESS_REQUIRED','another maid cannot read the original attempt');
+select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),pg_temp.scheduled_submission_id(),
+  'QUALITY_REWORK','reclean-scheduled-reject',repeat('4',64),'변경된 사유')$$,
+  '23505','IDEMPOTENCY_KEY_REUSED','same key cannot change stored text even if provided the same hash');
+select ok(not exists(select from public.audit_events where entity_id=(select (value->>'decisionId')::uuid
+  from submission_results where label='scheduled-rejection') and after_state::text like '%욕실 바닥%'),
+  'the narrative is absent from inspection audit payloads');
+select ok(not has_function_privilege('anon','public.reject_cleaning_submission(uuid,uuid,text,text,text,text)','execute')
+  and not has_function_privilege('authenticated','public.reject_cleaning_submission(uuid,uuid,text,text,text,text)','execute')
+  and has_function_privilege('service_role','public.reject_cleaning_submission(uuid,uuid,text,text,text,text)','execute'),
+  'only the backend can invoke the written-reason rejection RPC');
+select set_config('test.written_reason_submission_id',pg_temp.scheduled_submission_id()::text,true);
+set local role authenticated;
+select set_config('request.jwt.claim.sub',pg_temp.pid(102)::text,true);
+select is((select reason_detail from public.inspection_decisions
+  where submission_id=current_setting('test.written_reason_submission_id')::uuid),pg_temp.expected_reason(),
+  'raw decision RLS allows the original maid to see her own rejection');
+select set_config('request.jwt.claim.sub',pg_temp.pid(103)::text,true);
+select is((select count(*) from public.inspection_decisions
+  where submission_id=current_setting('test.written_reason_submission_id')::uuid),0::bigint,
+  'raw decision RLS hides another maid’s rejection even when the submission ID is known');
+reset role;
+select set_config('request.jwt.claim.sub',pg_temp.pid(102)::text,true);
 select is(pg_temp.reject_scheduled(),(select value from submission_results where label='scheduled-rejection'),
   'repeated rejection of the same premium checkout reuses its decision');
 select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),
@@ -853,6 +914,8 @@ select ok(not exists(select 1 from unnest(array['INSERT','UPDATE','DELETE','TRUN
 
 -- #330: a different maid can adjust a room after an actual approved submission.
 insert into auth.sessions(id,user_id) values(pg_temp.pid(203),pg_temp.pid(103));
+select throws_ok($$select public.get_cleaning_history_submission(pg_temp.pid(3),pg_temp.pid(203),pg_temp.scheduled_submission_id())$$,
+  '42501','CLEANING_HISTORY_ACCESS_REQUIRED','another active maid using her own session cannot read this rejection reason');
 create temporary table candle_preserved_snapshots as
 select 'submission' as kind,to_jsonb(s) as value from public.cleaning_submissions s
 union all select 'inspection',to_jsonb(d) from public.inspection_decisions d
@@ -877,5 +940,101 @@ select is((select count(*) from (
  union all select 'earning',to_jsonb(e) from public.earnings e
  union all select 'photo',to_jsonb(p) from private.submission_photo_bindings p)
 ) changed),0::bigint,'submission/photo/inspection/earning snapshots unchanged');
+-- #657: real commands on synthetic work spanning a KST week, using each actor's own attempt.
+select pg_temp.fixture(18,p_status=>'scheduled',p_started=>now()-interval '8 days',
+  p_work_day=>(now() at time zone 'Asia/Seoul')::date-8);
+select is(private.rollover_assignment_midnight_at(pg_temp.pid(1),pg_temp.pid(318),clock_timestamp(),2)->>'status',
+ 'blocked','published unstarted work stays assigned after eight days');
+select public.start_cleaning_attempt(pg_temp.pid(2),pg_temp.pid(518),1,pg_temp.pid(418),2,'late-start-18',repeat('8',64));
+select public.complete_cleaning_attempt_field_work(pg_temp.pid(2),pg_temp.pid(518),2,pg_temp.pid(418),2,'late-complete-18',repeat('8',64));
+select private.record_validated_attempt_photo(pg_temp.pid(2),pg_temp.pid(518),pg_temp.slot(18),0,repeat('8',64),
+  'image/jpeg',100,clock_timestamp());
+select is((pg_temp.submit(18)->>'status'),'submitted','original notified maid submits the carried assignment after eight days');
+select is((select submitted_by from public.cleaning_submissions where cleaning_attempt_id=pg_temp.pid(518)),
+  pg_temp.pid(2),'late submission keeps the original performer');
+
+select pg_temp.fixture(19,p_status=>'scheduled');
+select public.start_cleaning_attempt(pg_temp.pid(2),pg_temp.pid(519),1,pg_temp.pid(419),2,'transfer-start-19',repeat('9',64));
+create temp table transfer_stages(stage text primary key, result jsonb);
+insert into transfer_stages
+ select 'running',public.confirm_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(201),
+    public.preview_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(201),pg_temp.pid(419),null,pg_temp.pid(3),'Shift change')->>'previewToken',
+    'transfer-running-19',repeat('9',64));
+select is((select count(*) from private.attempt_handover_events h join public.cleaning_attempts a on a.id=h.next_attempt_id
+ where h.previous_attempt_id=pg_temp.pid(519) and a.maid_profile_id=pg_temp.pid(3) and a.status='scheduled'),1::bigint,
+ 'in-progress transfer preserves interrupted A and a linked new B attempt');
+select throws_ok($$select public.complete_cleaning_attempt_field_work(pg_temp.pid(2),pg_temp.pid(519),2,pg_temp.pid(419),2,
+  'former-owner-complete-19',repeat('9',64))$$,'40001','ASSIGNMENT_VERSION_CONFLICT','A cannot complete a transferred attempt');
+select public.start_cleaning_attempt(pg_temp.pid(3),x.id,1,x.assignment_id,x.assignment_revision,'transfer-b-start-19',repeat('9',64))
+ from public.cleaning_attempts x where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='running');
+select public.complete_cleaning_attempt_field_work(pg_temp.pid(3),x.id,2,x.assignment_id,x.assignment_revision,'transfer-b-complete-19',repeat('9',64))
+ from public.cleaning_attempts x where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='running');
+select private.record_validated_attempt_photo(pg_temp.pid(3),x.id,pg_temp.slot(19),0,repeat('a',64),'image/jpeg',100,clock_timestamp())
+ from public.cleaning_attempts x where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='running');
+insert into transfer_stages
+ select 'field',public.confirm_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(201),
+  public.preview_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(201),(result->>'operationalAssignmentId')::uuid,
+  null,pg_temp.pid(2),'Submission handoff')->>'previewToken','transfer-field-19',repeat('8',64))
+ from transfer_stages where stage='running';
+select ok((select old.status='superseded' and successor.status='field_completed' and old.field_completed_at=successor.field_completed_at
+  and old.maid_profile_id=pg_temp.pid(3) and successor.maid_profile_id=pg_temp.pid(2)
+  and exists(select 1 from private.attempt_photo_versions v where v.cleaning_attempt_id=old.id)
+  from public.cleaning_attempts old cross join public.cleaning_attempts successor
+  where old.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='running')
+    and successor.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='field')),
+  'field-complete transfer keeps actual completion time and original photo on the prior performer');
+select is((select public.authorize_photo_read(pg_temp.pid(1),pg_temp.pid(201),v.id)->>'photoId'
+  from private.attempt_photo_versions v join public.cleaning_attempts x on x.id=v.cleaning_attempt_id
+  where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='running')),
+  (select v.id::text from private.attempt_photo_versions v join public.cleaning_attempts x on x.id=v.cleaning_attempt_id
+  where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='running')),
+  'administrator can read the original verified evidence after transfer');
+select throws_ok($$select public.authorize_photo_read(pg_temp.pid(2),pg_temp.pid(202),v.id)
+  from private.attempt_photo_versions v join public.cleaning_attempts x on x.id=v.cleaning_attempt_id
+  where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='running')$$,
+  '42501','PHOTO_ACCESS_REQUIRED','successor cannot read private predecessor media');
+select private.record_validated_attempt_photo(pg_temp.pid(2),x.id,pg_temp.slot(19),0,repeat('b',64),'image/jpeg',100,clock_timestamp())
+ from public.cleaning_attempts x where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='field');
+select is((select public.create_cleaning_submission(pg_temp.pid(2),x.id,gen_random_uuid(),0,0,
+    'transfer-field-submit-19',repeat('a',64))->>'status' from public.cleaning_attempts x
+    where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='field')),
+  'submitted','successor submits their own verified evidence without repeating prior physical work');
+select is((select s.submitted_by from public.cleaning_submissions s join public.cleaning_attempts x on x.id=s.cleaning_attempt_id
+  where x.assignment_id=(select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='field')),
+  pg_temp.pid(2),'submission records the actual submitter of successor evidence');
+select is((select count(*) from public.notifications n where n.cleaning_target_id=pg_temp.pid(319)
+  and n.event_family in ('assignment.prestart_old_revoked','assignment.prestart_new_notified')),4::bigint,
+  'each explicit handoff notifies both affected maids once');
+-- Responsibility changes once more after A submits. Approving the immutable
+-- original submission must credit B through the real earning INSERT path.
+create temp table submitted_transfer as select s.id submission_id,s.submitted_by,s.photo_manifest from public.cleaning_submissions s
+  join public.cleaning_attempts x on x.id=s.cleaning_attempt_id where x.assignment_id=(
+    select (result->>'operationalAssignmentId')::uuid from transfer_stages where stage='field');
+insert into transfer_stages select 'submitted',public.confirm_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(201),
+  public.preview_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(201),null,submission_id,pg_temp.pid(3),
+    '검수 대기 중 담당자 정정')->>'previewToken','performer-submitted-19',repeat('b',64)) from submitted_transfer;
+select is((select result->>'stage' from transfer_stages where stage='submitted'),'submitted','admin corrects a submitted item');
+select is((select result->>'newDelta' from transfer_stages where stage='submitted'),'0','unapproved work posts no entitlement');
+insert into auth.users(id) values(pg_temp.pid(107));
+insert into public.profiles(id,auth_user_id,display_name,display_name_normalized,login_id,login_id_normalized,
+  login_sequence,role,status,must_change_password)
+  values(pg_temp.pid(7),pg_temp.pid(107),'submission-7','submission-7','submission-7','submission-7',0,'maid','active',false);
+insert into transfer_stages select 'forward',public.confirm_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(201),
+  public.preview_cleaning_performer_correction(pg_temp.pid(1),pg_temp.pid(201),null,submission_id,pg_temp.pid(7),
+    '검수 전 최종 담당 변경')->>'previewToken','performer-submitted-forward-19',repeat('d',64)) from submitted_transfer;
+select public.approve_cleaning_submission(pg_temp.pid(1),submission_id,'QUALITY_OK','performer-submitted-approve-19',
+  repeat('c',64)) from submitted_transfer;
+select is((select count(*)::integer from public.payroll_adjustments where performer_correction_id=(
+  select (result->>'correctionId')::uuid from transfer_stages where stage='forward')),2,
+  'later real approval allocates exactly one balanced transfer pair');
+select is((select (public.list_cleaning_performer_corrections(pg_temp.pid(1),pg_temp.pid(201),null,submission_id)
+  ->'items'->0->>'postedNewDelta')::integer from submitted_transfer),
+  (select e.total_amount from public.earnings e join submitted_transfer s on s.submission_id=e.submission_id),
+  'scoped history exposes the actual monetary impact of approval after a zero preview');
+select is((select public.list_cleaning_performer_corrections(pg_temp.pid(1),pg_temp.pid(201),null,submission_id)
+  ->'items'->0->>'postedPreviousDelta' from submitted_transfer),'0',
+  'intermediate B never pays a debit when A authored and C holds the entitlement at approval');
+select ok((select s.submitted_by=f.submitted_by and s.photo_manifest=f.photo_manifest from submitted_transfer f
+  join public.cleaning_submissions s on s.id=f.submission_id),'corrected approval preserves the original author and photo references');
 select * from finish();
 rollback;

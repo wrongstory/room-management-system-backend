@@ -2,6 +2,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const roomReadyExtension = {
+  previewCleaningPerformerCorrection: { path: '/v1/cleaning/performer-corrections/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null },
+  confirmCleaningPerformerCorrection: { path: '/v1/cleaning/performer-corrections', hashMode: 'CALLER', rpc: 'confirm_cleaning_performer_correction', commandName: 'cleaning.performer_correction' },
+  createManualPayrollAddition: { path: '/v1/payroll/manual-additions', hashMode: 'CALLER', rpc: 'create_manual_payroll_addition', commandName: 'payroll.manual_addition' },
   previewDeveloperRoomCatalogImport: { path: '/v1/developer/room-catalog/import/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null },
   applyDeveloperRoomCatalogImport: { path: '/v1/developer/room-catalog/import/apply', hashMode: 'CALLER', rpc: 'apply_developer_room_catalog_import', commandName: 'developer.room_catalog.import' },
   publishRecleanTemplate: { path: '/v1/admin/reclean-templates', hashMode: 'CALLER', rpc: 'publish_reclean_cleaning_template', commandName: 'cleaning_template.publish_reclean' },
@@ -33,6 +36,9 @@ export function admissionRouteRows(routes) {
     if (route.sqlExtension !== undefined) {
       const expected = roomReadyExtension[route.routeId];
       const extensionName = {
+        previewCleaningPerformerCorrection: 'CLEANING_PERFORMER_CORRECTION_657',
+        confirmCleaningPerformerCorrection: 'CLEANING_PERFORMER_CORRECTION_657',
+        createManualPayrollAddition: 'MANUAL_PAYROLL_ADDITION_658',
         previewDeveloperRoomCatalogImport: 'ROOM_CATALOG_IMPORT_632',
         applyDeveloperRoomCatalogImport: 'ROOM_CATALOG_IMPORT_632',
         publishRecleanTemplate: 'RECLEAN_TEMPLATE_PUBLICATION_633',

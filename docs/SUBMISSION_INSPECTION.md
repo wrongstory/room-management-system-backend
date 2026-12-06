@@ -32,6 +32,10 @@ memo를 불변 보관한다. 최초 submission에 seal된 신고·증빙은 다�
 
 ## 검수와 재청소
 
+관리자는 반려 요청의 `reasonCode`와 함께 선택 필드 `reasonText`를 보낼 수 있다. 양끝 공백을 제거한 뒤 유니코드 문자 1~500자를 허용한다. 문장 안의 공백과 줄바꿈은 그대로 보존한다. 반려·사유 저장·재청소 생성은 한 트랜잭션이며 동일 키와 같은 정규화 본문은 기존 결정을 반환한다. 동일 키로 사유를 바꾸거나 이미 결정된 제출에 새 명령을 보내면 409다.
+
+반려 응답은 `inspection.reasonText`, 관리자 원 제출 상세·담당자의 회차별 제출·청소 이력 상세는 `inspectionReasonText`를 제공한다. 코드만 기록된 반려의 값은 `null`이다. 다른 메이드가 해당 제출을 조회할 수 없으며 알림·감사 기록에는 사유 원문을 싣지 않는다.
+
 active password-complete business admin의 live session만 pending queue/detail/decision을 사용한다. stale current submission은
 `STALE_VERSION`으로 거부하며, 같은 command scope의 retry는 canonical request hash receipt로
 재생하고 다른 payload는 충돌 처리한다. queue는 `(submittedAt ASC, id ASC)` keyset으로 oldest-first

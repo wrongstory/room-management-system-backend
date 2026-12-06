@@ -1,4 +1,5 @@
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
+import { performerPayrollAmounts } from "./payroll-work-details-core.ts";
 import {
   assertPayrollCursorConfigured,
   assertPayrollResponseSize,
@@ -345,6 +346,14 @@ export function payrollDatabaseError(
 ): EdgeError {
   const message = error?.message ?? "";
   const mappings: Array<[string, number, string]> = [
+    ["PAYROLL_ADDITION_INVALID", 400, "금액과 지급 사유를 확인해 주세요."],
+    [
+      "PAYROLL_AMOUNT_LIMIT_EXCEEDED",
+      409,
+      "주급 금액이 허용 범위를 초과합니다.",
+    ],
+    ["SESSION_REVOKED", 401, "로그인 세션이 만료되었습니다."],
+    ["PASSWORD_CHANGE_REQUIRED", 403, "비밀번호 변경이 필요합니다."],
     ["PAYROLL_ACCESS_REQUIRED", 403, "주급 조회 권한이 필요합니다."],
     ["ADMIN_REQUIRED", 403, "관리자만 주급 지급 처리를 시작할 수 있습니다."],
     ["PAYROLL_MAID_NOT_FOUND", 404, "메이드 계정을 찾을 수 없습니다."],
@@ -606,6 +615,7 @@ function projection(value: unknown): InternalProjection {
       accrualAmount: row.accrualAmount === undefined
         ? null
         : integer(row.accrualAmount),
+      ...performerPayrollAmounts(row),
       expectedAmount: row.expectedAmount === undefined
         ? null
         : integer(row.expectedAmount),
@@ -773,13 +783,29 @@ function adjustmentProjection(value: unknown): Record<string, unknown> {
       "earning_reversal",
       "adjustment_reversal",
       "late_earning_carry",
+      "performer_transfer_out",
+      "performer_transfer_in",
+      "MANUAL_PAYROLL_ADDITION",
     ].includes(reasonCode)
+  ) throw payrollDatabaseError(null);
+  if (
+    item.currency !== undefined &&
+    (item.rootEarningId === undefined) === (item.manualAdditionId === undefined)
   ) throw payrollDatabaseError(null);
   return {
     adjustmentId: projectedUuid(item.adjustmentId),
     availableWeekStart: projectedDate(item.availableWeekStart),
     amount: signedInteger(item.amount),
     reasonCode,
+    ...(reasonCode === "MANUAL_PAYROLL_ADDITION"
+      ? {
+        reason: text(item.reason),
+        weekStart: projectedDate(item.weekStart),
+        paidWeekStart: item.paidWeekStart === null
+          ? null
+          : projectedDate(item.paidWeekStart),
+      }
+      : {}),
     alreadyClaimed: item.alreadyClaimed === undefined
       ? false
       : boolean(item.alreadyClaimed),
@@ -790,6 +816,9 @@ function adjustmentProjection(value: unknown): Record<string, unknown> {
       ? {}
       : { bookVersion: integer(item.bookVersion) }),
     ...(item.currency === undefined ? {} : { currency: krw(item.currency) }),
+    ...(item.manualAdditionId === undefined
+      ? {}
+      : { manualAdditionId: projectedUuid(item.manualAdditionId) }),
     ...(item.rootEarningId === undefined
       ? {}
       : { rootEarningId: projectedUuid(item.rootEarningId) }),
@@ -992,6 +1021,63 @@ function adjustmentSource(body: Record<string, unknown>): {
       ? uuid(body.sourceAdjustmentId, "sourceAdjustmentId")
       : null,
     expectedVersion: nonNegativeInteger(body.expectedVersion),
+  };
+}
+
+export async function createManualPayrollAddition(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+  sessionId: string,
+) {
+  admin(actor);
+  noQuery(request);
+  const body = await readJsonBody(request);
+  exactFields(body, ["maidProfileId", "weekStart", "amount", "reason"]);
+  const maidProfileId = uuid(body.maidProfileId, "maidProfileId");
+  const weekStart = date(body.weekStart);
+  const amount = body.amount;
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  if (
+    typeof amount !== "number" || !Number.isInteger(amount) || amount < 1 ||
+    amount > 2147483647 ||
+    !/^[^\p{Cc}\p{Cs}]{1,200}$/u.test(reason)
+  ) invalid();
+  const { data, error } = await clients.admin.rpc(
+    "create_manual_payroll_addition",
+    {
+      p_actor_profile_id: actor.profileId,
+      p_session_id: sessionId,
+      p_maid_profile_id: maidProfileId,
+      p_week_start: weekStart,
+      p_amount: amount,
+      p_reason: reason,
+      p_idempotency_key: idempotencyKey(request),
+      p_request_hash: await requestHash({
+        command: "payroll.manual_addition",
+        actorProfileId: actor.profileId,
+        maidProfileId,
+        weekStart,
+        amount,
+        reason,
+      }),
+    },
+  );
+  if (error || !data) throw payrollDatabaseError(error);
+  const row = object(object(data).addition);
+  if (
+    row.maidProfileId !== maidProfileId || row.weekStart !== weekStart ||
+    row.amount !== amount || row.reason !== reason
+  ) throw payrollDatabaseError(null);
+  return {
+    addition: {
+      id: projectedUuid(row.id),
+      maidProfileId,
+      weekStart,
+      amount,
+      reason,
+      availableWeekStart: projectedDate(row.availableWeekStart),
+    },
   };
 }
 

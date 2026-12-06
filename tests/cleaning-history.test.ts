@@ -16,7 +16,7 @@ const next = {
 
 describe('cleaning history service', () => {
   it('reads a single submission using the authenticated session and rejects other roles', async () => {
-    const data = { id: next.attemptId, photos: [], roomIssues: [] };
+    const data = { id: next.attemptId, inspectionReasonText: '탁자 먼지\n다시 확인해 주세요.', photos: [], roomIssues: [] };
     const rpc = vi.fn(async () => ({ data, error: null }));
     const service = new SupabaseCleaningHistoryService({ admin: { rpc } } as never);
     expect(await service.detail(maid, next.attemptId)).toEqual({ submission: data });

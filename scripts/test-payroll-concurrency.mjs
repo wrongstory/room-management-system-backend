@@ -16,7 +16,7 @@ const psqlArgs = [
   '-v', 'ON_ERROR_STOP=1'
 ];
 
-export async function testPayrollConcurrency(client, adminProfileId) {
+export async function testPayrollConcurrency(client, adminProfileId, adminSessionId) {
   const url = new URL(client.supabaseUrl);
   assert(
     ['localhost', '127.0.0.1'].includes(url.hostname),
@@ -158,7 +158,7 @@ export async function testPayrollConcurrency(client, adminProfileId) {
     `"instanceCount":1}]','${adminProfileId}');`
   );
 
-  const weeks = [-1, -3, -5, -7, -9, -11, -12, -13, -15, -17].map((offset) => sql(
+  const weeks = [-1, -3, -5, -7, -9, -11, -12, -13, -15, -17, -21, -23].map((offset) => sql(
     `select (date_trunc('week',clock_timestamp() at time zone 'Asia/Seoul')::date` +
     `${offset < 0 ? `-${Math.abs(offset * 7)}` : `+${offset * 7}`})::text;`
   ));
@@ -598,6 +598,39 @@ export async function testPayrollConcurrency(client, adminProfileId) {
     `where attempt.id='${checkPaidReopenAttempt}';`
   ) === 't', 'CHECK paid versus reopen preserves check plus one coherent terminal result');
 
+  const manualMaid = await createMaid();
+  const manualStatement = (week, amount, key) =>
+    `select public.create_manual_payroll_addition('${adminProfileId}','${adminSessionId}',` +
+    `'${manualMaid}','${week}',${amount},'Extra shift','${key}',repeat('e',64))`;
+  const freezeManual = (week) =>
+    `select public.start_payroll_cycle('${adminProfileId}','${manualMaid}',` +
+    `'${week}',0,'manual-freeze-${randomUUID()}',repeat('f',64))`;
+  async function serializeManual(firstStatement, nextStatement) {
+    const app = `payroll-manual-${randomUUID()}`;
+    const release = await hold(firstStatement);
+    const waiting = execute(nextStatement, app);
+    try {
+      await assertBlocked(app);
+    } finally {
+      await release();
+    }
+    assert((await waiting).success, 'queued manual payroll writer succeeds after the first transaction commits');
+  }
+  const sameKey = `manual-replay-${randomUUID()}`;
+  const baseline = manualStatement(weeks[10], 1700, sameKey);
+  await serializeManual(baseline, baseline);
+  assert(sql(`select count(*)=1 from public.payroll_adjustments where maid_profile_id='${manualMaid}'`) === 't',
+    'concurrent identical manual additions insert once');
+  await serializeManual(manualStatement(weeks[10], 100, `manual-first-${randomUUID()}`), freezeManual(weeks[10]));
+  assert(sql(`select locked_amount=1800 from public.payroll_cycles where maid_profile_id='${manualMaid}' and week_start='${weeks[10]}'`) === 't',
+    'addition committed before payment is included exactly once in the snapshot');
+  sql(manualStatement(weeks[11], 2100, `manual-baseline-${randomUUID()}`));
+  await serializeManual(freezeManual(weeks[11]), manualStatement(weeks[11], 300, `manual-later-${randomUUID()}`));
+  assert(sql(`select locked_amount=2100 and exists(select 1 from public.payroll_adjustments a where ` +
+    `a.maid_profile_id='${manualMaid}' and a.manual_week_start='${weeks[11]}' and a.available_week_start='${weeks[11]}'::date+7` +
+    ` and a.amount=300 and not exists(select 1 from public.payroll_adjustment_items i where i.adjustment_id=a.id))` +
+    ` from public.payroll_cycles where maid_profile_id='${manualMaid}' and week_start='${weeks[11]}'`) === 't',
+    'payment committed first preserves the snapshot and defers only the unpaid addition');
   console.log(
     'Payroll concurrency passed: exact-one start, approval/start, prior-late/freeze, correction/reversal/start, and payment-result races; SQLSTATE 40P01=0, generic errors=0, and only stable domain losers.'
   );

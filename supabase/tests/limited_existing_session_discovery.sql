@@ -55,6 +55,12 @@ insert into limited_session_caller_extensions values
 insert into limited_session_caller_extensions values
   ('public.list_complaint_inspection_sources(uuid,uuid,date,uuid,uuid,integer)','public.list_complaint_inspection_sources','snapshot','s','service-only'),
   ('public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)','public.create_inspected_complaint_case','fresh','v','service-only');
+-- #657. Exact snapshot readers, fresh admin confirm, and restricted physical handoff helper.
+insert into limited_session_caller_extensions values
+  ('public.preview_cleaning_performer_correction(uuid,uuid,uuid,uuid,uuid,text)','public.preview_cleaning_performer_correction','snapshot','s','service-only'),
+  ('public.list_cleaning_performer_corrections(uuid,uuid,uuid,uuid,bigint,integer)','public.list_cleaning_performer_corrections','snapshot','s','service-only'),
+  ('public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)','public.confirm_cleaning_performer_correction','fresh','v','service-only'),
+  ('private.performer_transfer_active(uuid,uuid,uuid,uuid,uuid,timestamptz)','private.performer_transfer_active','fresh','v','owner-only');
 -- Exact approved later callers (130/137/141/143), never a name/count wildcard.
 insert into limited_session_caller_extensions values
   ('public.get_room_board_arrival_projection(uuid,uuid,date,uuid)','public.get_room_board_arrival_projection','snapshot','s','service-only'),
@@ -94,7 +100,8 @@ select ok(coalesce((select p.prokind='f' and l.lanname='plpgsql' and p.provolati
     then 'private.assert_attempt_actor_session(' else 'private.assert_attempt_actor_session_fresh(' end,'')))
     /length(case when e.helper_kind='snapshot' then 'private.assert_attempt_actor_session('
       else 'private.assert_attempt_actor_session_fresh(' end)=case
-      when e.signature='public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)' then 3
+      when e.signature in ('public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',
+        'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)') then 3
       when e.signature in (
         'public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)',
         'public.preview_room_ready_correction(uuid,uuid,uuid,text)',
