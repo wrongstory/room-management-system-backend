@@ -35,7 +35,7 @@ export function submissionDatabaseError(error: { message?: string } | null): App
     PASSWORD_CHANGE_REQUIRED: 403,
     PHOTO_EVIDENCE_INCOMPLETE: 409, PHOTO_RETENTION_DELETE_PREPARED: 409, BOMB_EVIDENCE_INVALID: 409, BOMB_REPORT_NOT_ALLOWED: 409, BOMB_REPORT_SEALED: 409,
     SUBMISSION_VERSION_CONFLICT: 409, STALE_VERSION: 409, SUBMISSION_INVALID_TRANSITION: 409,
-    BOMB_DECISION_REQUIRED: 409, BOMB_DECISION_ALREADY_RECORDED: 409, BOMB_REPORT_NOT_FOUND: 404, INSPECTION_INVALID_TRANSITION: 409,
+    BOMB_DECISION_REQUIRED: 409, BOMB_DECISION_ALREADY_RECORDED: 409, BOMB_REPORT_NOT_FOUND: 404, INSPECTION_INVALID_TRANSITION: 409, INSPECTION_REASON_TEXT_INVALID: 400,
     RECLEAN_ORIGINAL_MAID_UNAVAILABLE: 409, RECLEAN_TEMPLATE_NOT_CONFIGURED: 409, RECLEAN_WINDOW_NOT_AVAILABLE: 409,
     IDEMPOTENCY_KEY_REUSED: 409, INVALID_BOMB_REPORT: 400, INVALID_BOMB_DECISION: 400,
     SUBMISSION_NOT_FOUND: 404, CHECKOUT_INCIDENT_OPEN: 409,
@@ -68,7 +68,7 @@ export interface SubmissionService {
   listPending(actor: SubmissionActor, input: InspectionListInput): Promise<InspectionListPage>;
   detail(actor: SubmissionActor, submissionId: string): Promise<unknown>;
   decideBomb(actor: SubmissionActor, submissionId: string, decision: 'approved' | 'rejected', reasonCode: string, idempotencyKey: string): Promise<unknown>;
-  decide(actor: SubmissionActor, submissionId: string, decision: 'approve' | 'reject', reasonCode: string, idempotencyKey: string): Promise<unknown>;
+  decide(actor: SubmissionActor, submissionId: string, decision: 'approve' | 'reject', reasonCode: string, idempotencyKey: string, reasonText?: string): Promise<unknown>;
 }
 
 export class SupabaseSubmissionService implements SubmissionService {
@@ -87,10 +87,11 @@ export class SupabaseSubmissionService implements SubmissionService {
     const row = value as Record<string, unknown>;
     return Object.fromEntries(allowed.filter((field) => Object.hasOwn(row, field)).map((field) => [field, row[field]]));
   }
-  private submissionProjection(value: unknown, includeBombDetail = false): Record<string, unknown> {
+  private submissionProjection(value: unknown, { includeBombDetail = false, includeInspectionReason = false } = {}): Record<string, unknown> {
     const row = this.project(value, [
       'id', 'attemptId', 'version', 'status', 'submittedBy', 'submittedAt', 'currentRevision', 'current',
-      'photoCount', 'candleCount', 'bombReportId', 'bombDecision', 'inspectionDecision', 'inspectionReasonCode', 'decidedAt'
+      'photoCount', 'candleCount', 'bombReportId', 'bombDecision', 'inspectionDecision', 'inspectionReasonCode', 'decidedAt',
+      ...(includeInspectionReason ? ['inspectionReasonText'] : [])
     ]);
     if (includeBombDetail && value && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, 'bombReport')) {
       row.bombReport = this.project((value as Record<string, unknown>).bombReport, [
@@ -150,7 +151,10 @@ export class SupabaseSubmissionService implements SubmissionService {
   async list(actor: SubmissionActor, attemptId?: string) {
     const value = await this.rpc('list_cleaning_submissions', { p_actor_profile_id: actor.profileId, p_attempt_id: attemptId ?? null, p_pending_only: attemptId === undefined });
     if (!Array.isArray(value)) throw submissionDatabaseError(null);
-    return value.map((row) => this.submissionProjection(row, attemptId === undefined));
+    return value.map((row) => this.submissionProjection(row, {
+      includeBombDetail: attemptId === undefined,
+      includeInspectionReason: attemptId !== undefined
+    }));
   }
   async listPending(actor: SubmissionActor, input: InspectionListInput): Promise<InspectionListPage> {
     if (actor.role !== 'admin') throw submissionDatabaseError({ message: 'ADMIN_REQUIRED' });
@@ -178,7 +182,7 @@ export class SupabaseSubmissionService implements SubmissionService {
     if (!Array.isArray(page.submissions) || typeof page.hasMore !== 'boolean') {
       throw submissionDatabaseError(null);
     }
-    const submissions = page.submissions.map((row) => this.submissionProjection(row, true));
+    const submissions = page.submissions.map((row) => this.submissionProjection(row, { includeBombDetail: true }));
     if (!page.hasMore) return { submissions, hasMore: false, nextCursor: null };
     if (
       typeof page.lastSubmittedAt !== 'string'
@@ -197,14 +201,25 @@ export class SupabaseSubmissionService implements SubmissionService {
     };
   }
   async detail(actor: SubmissionActor, submissionId: string) {
-    return this.submissionProjection(await this.rpc('get_cleaning_submission', { p_actor_profile_id: actor.profileId, p_submission_id: submissionId }), true);
+    const value = await this.rpc('get_cleaning_submission', { p_actor_profile_id: actor.profileId, p_submission_id: submissionId });
+    return this.submissionProjection(value, { includeBombDetail: true, includeInspectionReason: true });
   }
   async decideBomb(actor: SubmissionActor, submissionId: string, decision: 'approved' | 'rejected', reasonCode: string, key: string) {
     const input = { actorProfileId: actor.profileId, submissionId, decision, reasonCode };
     return this.project(await this.rpc('decide_bomb_room', { p_actor_profile_id: actor.profileId, p_submission_id: submissionId, p_decision: decision, p_reason_code: reasonCode, p_idempotency_key: key, p_request_hash: requestHash(input) }), ['id', 'submissionId', 'decision', 'reasonCode', 'decidedAt']);
   }
-  async decide(actor: SubmissionActor, submissionId: string, decision: 'approve' | 'reject', reasonCode: string, key: string) {
-    const input = { actorProfileId: actor.profileId, submissionId, decision, reasonCode };
-    return this.project(await this.rpc(decision === 'approve' ? 'approve_cleaning_submission' : 'reject_cleaning_submission', { p_actor_profile_id: actor.profileId, p_submission_id: submissionId, p_reason_code: reasonCode, p_idempotency_key: key, p_request_hash: requestHash(input) }), ['submissionId', 'decisionId', 'decision', 'reasonCode', 'decidedAt', 'earningId', 'recleanTargetId', 'recleanAssignmentId']);
+  async decide(actor: SubmissionActor, submissionId: string, decision: 'approve' | 'reject', reasonCode: string, key: string, reasonText?: string) {
+    const input = { actorProfileId: actor.profileId, submissionId, decision, reasonCode, reasonText };
+    const result = await this.rpc(decision === 'approve' ? 'approve_cleaning_submission' : 'reject_cleaning_submission', {
+      p_actor_profile_id: actor.profileId, p_submission_id: submissionId, p_reason_code: reasonCode,
+      ...(reasonText === undefined ? {} : { p_reason_text: reasonText }),
+      p_idempotency_key: key, p_request_hash: requestHash(input)
+    });
+    const inspection = this.project(result, ['submissionId', 'decisionId', 'decision', 'reasonCode', 'decidedAt', 'earningId', 'recleanTargetId', 'recleanAssignmentId', ...(decision === 'reject' ? ['reasonText'] : [])]);
+    if (decision === 'reject') {
+      inspection.reasonText ??= null;
+      if (inspection.reasonText !== null && typeof inspection.reasonText !== 'string') throw submissionDatabaseError(null);
+    }
+    return inspection;
   }
 }

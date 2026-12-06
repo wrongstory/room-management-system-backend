@@ -78,6 +78,25 @@ describe('#658 추가 급여 HTTP 계약', () => {
       expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
     } finally { await app.close(); }
   });
+  it('counts supplementary Unicode characters once up to the 200-character reason limit', async () => {
+    const symbol = String.fromCodePoint(0x1f9f9);
+    const reason = symbol.repeat(200);
+    const rpc = vi.fn().mockResolvedValue({ data: { addition: { ...receipt, reason } }, error: null });
+    const { app } = await httpApp(admin, undefined, payroll(rpc));
+    const postReason = (value: string) => app.inject({
+      method: 'POST', url: post, headers: { ...headers, 'idempotency-key': key },
+      payload: { ...body, reason: value }
+    });
+    try {
+      const accepted = await postReason('  ' + reason + '  ');
+      expect(accepted.statusCode).toBe(201);
+      expect(accepted.json().addition.reason).toBe(reason);
+      for (const invalid of [reason + symbol, '\uD800']) {
+        expect((await postReason(invalid)).statusCode).toBe(400);
+      }
+      expect(rpc).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
   it.each([{amount:0}, {amount:-1}, {amount:1.5}, {amount:2147483648}, {reason:'   '},
     {reason:'a\nb'}, {assignmentId:receipt.id}, {weekStart:'2026-02-31'}])('거부된 입력은 원장 RPC를 호출하지 않는다 %o', async change => {
     const rpc = vi.fn(); const {app} = await httpApp(admin, undefined, payroll(rpc));

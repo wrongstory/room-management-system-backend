@@ -63,9 +63,12 @@ const reclean = document.paths['/v1/admin/reclean-templates'];
 const rejection = document.paths['/v1/inspections/{submissionId}/reject'].post;
 const rejectionBody = resolveRef(rejection.requestBody.content['application/json'].schema);
 assert(rejection.operationId === 'rejectSubmission' && rejectionBody.additionalProperties === false
-  && Object.keys(rejectionBody.properties).join(',') === 'reasonCode'
+  && rejectionBody.required.join(',') === 'reasonCode'
+  && Object.keys(rejectionBody.properties).sort().join(',') === 'reasonCode,reasonText'
+  && rejectionBody.properties.reasonText.type === 'string'
+  && rejectionBody.properties.reasonText.minLength === 1 && rejectionBody.properties.reasonText.maxLength === 500
   && rejectionBody.properties.reasonCode.enum.includes('QUALITY_REWORK'),
-  'An admin can request rework with just the inspection reason and no template input.');
+  'Rejection must support the existing code-only request and advertise an optional 1-500 character written reason.');
 assert(reclean?.get?.operationId === 'listRecleanTemplates' && reclean?.post?.operationId === 'publishRecleanTemplate'
   && [reclean.get, reclean.post].every(op => op['x-required-roles']?.join(',') === 'admin'), 'Reclean template management must remain admin-only.');
 const recleanRequest = resolveRef(reclean.post.requestBody.content['application/json'].schema);

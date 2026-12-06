@@ -632,6 +632,54 @@ Deno.test("manual pay accepts a zero-cleaning week and replays the same normaliz
   );
 });
 
+Deno.test("manual pay counts Unicode scalars at the 200-character boundary", async () => {
+  const symbol = String.fromCodePoint(0x1f9f9);
+  const reason = symbol.repeat(200);
+  const body = {
+    maidProfileId: maid.profileId,
+    weekStart: "2026-09-28",
+    amount: 3500,
+  };
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const database = clients(calls, {
+    addition: {
+      ...body,
+      reason,
+      id: bookSessionId,
+      availableWeekStart: body.weekStart,
+    },
+  });
+  const post = (value: string) =>
+    createManualPayrollAddition(
+      new Request("http://localhost/v1/payroll/manual-additions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "synthetic-addition-unicode",
+        },
+        body: JSON.stringify({ ...body, reason: value }),
+      }),
+      database,
+      admin,
+      bookSessionId,
+    );
+  const accepted = await post("  " + reason + "  ");
+  assert(accepted.addition.reason === reason, "200 characters preserved");
+  for (const invalid of [reason + symbol, "\uD800"]) {
+    let failure: unknown;
+    try {
+      await post(invalid);
+    } catch (error) {
+      failure = error;
+    }
+    assert(
+      failure instanceof EdgeError && failure.status === 400,
+      "invalid reason rejected",
+    );
+  }
+  assert(calls.length === 1, "only the valid reason reaches the ledger");
+});
+
 Deno.test("payroll adjustment commands keep typed source and fixed command hashes", async () => {
   const calls: Array<[string, Record<string, unknown>]> = [];
   const adjustment = {

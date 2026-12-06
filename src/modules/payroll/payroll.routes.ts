@@ -187,7 +187,7 @@ export function createPayrollRoutes(service: PayrollService): FastifyPluginAsync
       const input = z.object({
         maidProfileId: z.uuid().transform(value => value.toLowerCase()), weekStart: dateSchema,
         amount: z.int().positive().max(2147483647),
-        reason: z.string().trim().min(1).max(200).refine(value => !/\p{Cc}/u.test(value))
+        reason: z.string().trim().regex(/^[^\p{Cc}\p{Cs}]{1,200}$/u)
       }).strict().parse(request.body);
       const addition = await service.createManualAddition(request.actor, input, idempotencyKey(request));
       return reply.code(201).send({ addition });

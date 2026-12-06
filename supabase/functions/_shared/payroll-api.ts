@@ -1037,7 +1037,7 @@ export async function createManualPayrollAddition(
   if (
     typeof amount !== "number" || !Number.isInteger(amount) || amount < 1 ||
     amount > 2147483647 ||
-    !reason || reason.length > 200 || /\p{Cc}/u.test(reason)
+    !/^[^\p{Cc}\p{Cs}]{1,200}$/u.test(reason)
   ) invalid();
   const { data, error } = await clients.admin.rpc(
     "create_manual_payroll_addition",

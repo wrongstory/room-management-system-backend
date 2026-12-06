@@ -1888,7 +1888,7 @@ export const openApiDocument = {
           content: {
             "application/json": {
               schema: {
-                $ref: "#/components/schemas/InspectionDecisionRequest",
+                $ref: "#/components/schemas/InspectionRejectionRequest",
               },
             },
           },
@@ -7432,14 +7432,29 @@ export const openApiDocument = {
         properties: {
           reasonCode: {
             type: "string",
+            enum: ["QUALITY_OK"],
+          },
+        },
+      },
+      InspectionRejectionRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["reasonCode"],
+        properties: {
+          reasonCode: {
+            type: "string",
             enum: [
-              "QUALITY_OK",
               "QUALITY_REWORK",
               "EVIDENCE_INCOMPLETE",
               "CLEANING_INCOMPLETE",
             ],
+          },
+          reasonText: {
+            type: "string",
+            minLength: 1,
+            maxLength: 500,
             description:
-              "approve는 QUALITY_OK만, reject는 나머지 재작업 코드만 허용합니다.",
+              "선택 입력. 앞뒤 공백을 정리한 뒤 1~500자여야 하며 본문 안의 줄바꿈을 보존합니다. 같은 요청을 재시도할 때는 같은 본문과 멱등성 키를 사용합니다.",
           },
         },
       },
@@ -7483,6 +7498,12 @@ export const openApiDocument = {
             enum: ["approved", "rejected", null],
           },
           inspectionReasonCode: { type: ["string", "null"] },
+          inspectionReasonText: {
+            type: ["string", "null"],
+            maxLength: 500,
+            description:
+              "검수 관리자 또는 해당 제출 담당자의 상세 조회에 제공하는 반려 문장. 코드만 기록했으면 null입니다.",
+          },
           decidedAt: { type: ["string", "null"], format: "date-time" },
           bombReport: {
             type: "object",
@@ -7682,6 +7703,8 @@ export const openApiDocument = {
             type: "string",
             enum: ["submitted", "superseded", "approved", "rejected"],
           },
+          inspectionReasonCode: { type: ["string", "null"] },
+          inspectionReasonText: { type: ["string", "null"], maxLength: 500 },
           roomIssues: { $ref: "#/components/schemas/SubmissionRoomIssues" },
           fieldCompletedAt: { type: ["string", "null"], format: "date-time" },
           submittedAt: { type: "string", format: "date-time" },
@@ -8033,11 +8056,24 @@ export const openApiDocument = {
               "recleanTargetId",
               "recleanAssignmentId",
             ],
+            oneOf: [
+              { properties: { decision: { const: "approved" } } },
+              {
+                properties: { decision: { const: "rejected" } },
+                required: ["reasonText"],
+              },
+            ],
             properties: {
               submissionId: { type: "string", format: "uuid" },
               decisionId: { type: "string", format: "uuid" },
               decision: { type: "string", enum: ["approved", "rejected"] },
               reasonCode: { type: "string" },
+              reasonText: {
+                type: ["string", "null"],
+                maxLength: 500,
+                description:
+                  "반려 응답에 포함되는 문장. 코드만 보낸 반려는 null입니다.",
+              },
               decidedAt: { type: "string", format: "date-time" },
               earningId: { type: ["string", "null"], format: "uuid" },
               recleanTargetId: { type: ["string", "null"], format: "uuid" },
