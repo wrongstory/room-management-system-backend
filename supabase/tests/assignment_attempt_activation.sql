@@ -225,6 +225,8 @@ select throws_ok($$update public.cleaning_assignments set maid_profile_id=pg_tem
   where id=pg_temp.pid(409)$$,'23514','RECLEAN_MAID_IMMUTABLE',
   'reclean assignment cannot be changed to another maid before activation');
 
+-- The later occupancy probe needs this same reclean before it has started.
+savepoint late_reclean_execution;
 select is(private.rollover_assignment_midnight_at(pg_temp.pid(1),pg_temp.pid(309),'2037-10-11 09:00+09',2)->>'status',
   'blocked','published inspection reclean retains its original notified owner for eight days');
 select lives_ok($$select private.execute_cleaning_attempt_at(pg_temp.pid(3),x.id,1,pg_temp.pid(409),2,
@@ -240,6 +242,13 @@ select ok((select x.status='field_completed' and x.field_completed_at='2037-10-1
   from public.cleaning_attempts x join public.cleaning_targets t on t.id=x.cleaning_target_id
   join public.cleaning_assignments a on a.id=x.assignment_id where a.id=pg_temp.pid(409)),
   'late reclean completion leaves its source date, zero fee and assignment intact');
+rollback to savepoint late_reclean_execution;
+release savepoint late_reclean_execution;
+select ok((select t.status='notified' and x.status='scheduled' and a.is_current
+  from public.cleaning_targets t join public.cleaning_assignments a on a.cleaning_target_id=t.id
+  join public.cleaning_attempts x on x.assignment_id=a.id
+  where t.id=pg_temp.pid(309) and a.id=pg_temp.pid(409)),
+  'occupancy probe starts with the notified reclean and its scheduled attempt');
 
 -- Planned checkout remains attempt-zero until the same planned target is materialized.
 insert into public.cleaning_template_versions(
