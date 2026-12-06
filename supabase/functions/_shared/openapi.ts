@@ -3826,6 +3826,47 @@ export const openApiDocument = {
         },
       },
     },
+    "/v1/attempts/current/batch": {
+      post: {
+        tags: ["Attempts"],
+        operationId: "listCurrentAttemptSummaries",
+        summary: "내 업무 카드의 현재 수행 상태 일괄 조회",
+        description:
+          "본인에게 현재 통보된 배정만 입력 순서로 반환합니다. 수행 회차 생성 전이면 attempt는 null입니다. 권한이 없거나 회수된 배정 및 미존재 ID는 항목을 생략합니다. 대소문자만 다른 중복 ID도 거부합니다. 최대 64 KiB JSON의 읽기 전용 요청입니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["maid"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/CurrentAttemptBatchRequest",
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "접근 가능한 배정의 수행 상태와 버전",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/CurrentAttemptBatchResponse",
+                },
+              },
+            },
+          },
+          "400": error,
+          "401": error,
+          "403": error,
+          "413": error,
+          "415": error,
+          "500": error,
+          "503": error,
+        },
+      },
+    },
     "/v1/attempts/current": {
       get: {
         tags: ["Attempts"],
@@ -4833,6 +4874,35 @@ export const openApiDocument = {
           "403": complaintErrorResponse,
           "500": complaintErrorResponse,
           "503": complaintErrorResponse,
+        },
+      },
+    },
+    "/v1/notifications/unread-count": {
+      get: {
+        tags: ["Notifications"],
+        operationId: "getNotificationUnreadCount",
+        summary: "본인 알림 배지의 정확한 미읽음 수 조회",
+        description:
+          "현재 세션 수신자의 readAt이 null인 개별 알림 수입니다. 해결 여부와 관계없이 세며 알림 목록, 그룹, 커서 또는 본문을 반환하지 않습니다. 요청 매개변수는 없습니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin", "maid"],
+        responses: {
+          "200": {
+            description: "정확한 미읽음 수 (없으면 0)",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/NotificationUnreadCount",
+                },
+              },
+            },
+          },
+          "400": error,
+          "401": error,
+          "403": error,
+          "500": error,
+          "503": error,
         },
       },
     },
@@ -9148,6 +9218,7 @@ export const openApiDocument = {
             "ATTEMPT_INVALID_TRANSITION",
             "MAID_ALREADY_IN_PROGRESS",
             "ATTEMPT_COMMAND_FAILED",
+            "ATTEMPT_SUMMARY_QUERY_FAILED",
             "CAPABILITY_ACCESS_REQUIRED",
             "LIMITED_DISCOVERY_LIMIT_EXCEEDED",
             "LIMITED_SESSION_LIMIT_EXCEEDED",
@@ -11518,6 +11589,82 @@ export const openApiDocument = {
         },
         description:
           "직전 조회의 수행 version과 본인 배정 ID/revision만 보냅니다. 사용자 ID·시각·사진·PIN·lease·오프라인 payload는 서버가 받지 않습니다.",
+      },
+      CurrentAttemptBatchRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["assignmentIds"],
+        properties: {
+          assignmentIds: {
+            type: "array",
+            minItems: 1,
+            maxItems: 1000,
+            uniqueItems: true,
+            items: uuid,
+          },
+        },
+      },
+      CurrentAttemptBatchResponse: {
+        type: "object",
+        additionalProperties: false,
+        required: ["items"],
+        properties: {
+          items: {
+            type: "array",
+            maxItems: 1000,
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["assignmentId", "assignmentRevision", "attempt"],
+              properties: {
+                assignmentId: uuid,
+                assignmentRevision: { type: "integer", minimum: 1 },
+                attempt: {
+                  anyOf: [
+                    { $ref: "#/components/schemas/CurrentAttemptSummary" },
+                    { type: "null" },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+      CurrentAttemptSummary: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "attemptId",
+          "status",
+          "executionVersion",
+          "startedAt",
+          "fieldCompletedAt",
+        ],
+        properties: {
+          attemptId: uuid,
+          status: {
+            type: "string",
+            enum: [
+              "scheduled",
+              "in_progress",
+              "field_completed",
+              "upload_pending",
+              "submitted",
+              "approved",
+              "rejected",
+              "interrupted",
+            ],
+          },
+          executionVersion: { type: "integer", minimum: 1 },
+          startedAt: timestamp,
+          fieldCompletedAt: timestamp,
+        },
+      },
+      NotificationUnreadCount: {
+        type: "object",
+        additionalProperties: false,
+        required: ["unreadCount"],
+        properties: { unreadCount: integer },
       },
       AttemptExecution: {
         type: "object",

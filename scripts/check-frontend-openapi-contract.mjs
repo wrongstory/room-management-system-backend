@@ -32,9 +32,22 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 171, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 186, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 173, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 188, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const complaintSources = document.paths['/v1/complaints/sources']?.get;
+const attempts = document.paths['/v1/attempts/current/batch']?.post;
+const badge = document.paths['/v1/notifications/unread-count']?.get;
+assert(attempts?.operationId === 'listCurrentAttemptSummaries' && attempts['x-required-roles'].join(',') === 'maid',
+  'Attempt summaries must be a maid-only batch read.');
+const ids = resolveRef(attempts.requestBody.content['application/json'].schema).properties.assignmentIds;
+assert(ids.uniqueItems && ids.minItems === 1 && ids.maxItems === 1000 && ids.items.format === 'uuid',
+  'The client needs the bounded, unique assignment ID contract.');
+assert(badge?.operationId === 'getNotificationUnreadCount' && badge['x-required-roles'].join(',') === 'admin,maid',
+  'Unread counts must use the caller’s inbox.');
+const unread = resolveRef(badge.responses['200'].content['application/json'].schema);
+assert(unread.additionalProperties === false && Object.keys(unread.properties).join() === 'unreadCount'
+  && unread.required.join() === 'unreadCount' && unread.properties.unreadCount.minimum === 0,
+  'The badge response must only contain an exact nonnegative count.');
 const complaintCreate = resolveRef(document.paths['/v1/complaints'].post.requestBody.content['application/json'].schema);
 assert(complaintSources?.operationId === 'listComplaintInspectionSources'
   && complaintSources['x-required-roles'].join(',') === 'admin', 'Inspection sources must be admin-only.');
@@ -95,7 +108,7 @@ const allowedWithoutIdempotency = new Set([
   'previewRoomPinImport', 'login', 'runDeveloperDiagnostics', 'syncOfflineCompletion', 'previewAssignments',
   'previewDeveloperRoomTypeCapacity', 'previewDeveloperRoomDeactivation', 'previewDeveloperRoomCatalogImport',
   'previewReservationBookability', 'previewReservationRoomMove', 'previewRoomReadyCorrection',
-  'confirmAssignmentDurationPolicy', 'markNotificationRead', 'revealRoomPin',
+  'confirmAssignmentDurationPolicy', 'listCurrentAttemptSummaries', 'markNotificationRead', 'revealRoomPin',
 ]);
 const missingIdempotency = [];
 for (const { operation, pathItem } of operations.filter(({ method }) => method !== 'get')) {

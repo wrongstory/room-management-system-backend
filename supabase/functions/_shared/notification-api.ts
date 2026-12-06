@@ -239,6 +239,23 @@ export async function listNotifications(
   return response;
 }
 
+export async function getNotificationUnreadCount(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+): Promise<{ unreadCount: number }> {
+  reader(actor);
+  exactQuery(request, []);
+  const count = await rpc(clients, "get_notification_unread_count", {
+    p_actor_profile_id: actor.profileId,
+    p_session_id: verifiedRequestSessionId(request),
+  });
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+    throw databaseError(null);
+  }
+  return { unreadCount: count };
+}
+
 export async function markNotificationRead(
   request: Request,
   clients: EdgeClients,

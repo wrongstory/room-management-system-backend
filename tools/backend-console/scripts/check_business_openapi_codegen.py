@@ -195,8 +195,9 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 376
-        or len(set(codes)) != 376
+        len(codes) != 377
+        or len(set(codes)) != 377
+        or "ATTEMPT_SUMMARY_QUERY_FAILED" not in codes
         or not {"INVALID_COMPLAINT_SOURCE_QUERY", "COMPLAINT_SOURCE_NOT_INSPECTED"}.issubset(codes)
         or not {"INVALID_ROOM_IMPORT", "DEVELOPER_ROOM_CATALOG_FAILED"}.issubset(codes)
         or "POST_APPROVAL_ROOM_ISSUE_EVIDENCE_RETRY_REQUIRED" not in codes
@@ -706,8 +707,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 171:
-        raise RuntimeError("전체 source OpenAPI path 수가 171개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 173:
+        raise RuntimeError("전체 source OpenAPI path 수가 173개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -716,8 +717,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 186:
-        raise RuntimeError("전체 source OpenAPI operation 수가 186개와 다릅니다.")
+    if operation_count != 188:
+        raise RuntimeError("전체 source OpenAPI operation 수가 188개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),
