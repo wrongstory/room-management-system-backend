@@ -196,11 +196,17 @@ insert into comp_results values('other-base-activated',private.activate_cleaning
   (select (value#>>'{assignment,id}')::uuid from comp_results where label='other-base'),1));
 select is((select value->>'status' from comp_results where label='other-base-activated'),'activated',
   'penalty-only correction still permits real assignment activation');
+select activation.value->>'attemptId' as attempt_id, materialization.value#>>'{assignment,id}' as assignment_id
+from comp_results activation cross join comp_results materialization
+where activation.label='other-base-activated' and materialization.label='other-base' \gset complaint_rework_
+set local role service_role;
+select throws_ok(format($sql$select public.start_cleaning_attempt(%L,%L,1,%L,1,
+  'comp-start-other-maid',repeat('6',64))$sql$,pg_temp.cid(2),:'complaint_rework_attempt_id',:'complaint_rework_assignment_id'),
+  '42501','ATTEMPT_ACCESS_REQUIRED','the original maid cannot start complaint rework assigned to another maid');
 select lives_ok(format($sql$select public.start_cleaning_attempt(%L,%L,1,%L,1,
-  'comp-start-after-penalty',repeat('5',64))$sql$,pg_temp.cid(3),
-  (select (value->>'attemptId')::uuid from comp_results where label='other-base-activated'),
-  (select (value#>>'{assignment,id}')::uuid from comp_results where label='other-base')),
-  'penalty-only correction still permits the assigned maid to start');
+  'comp-start-after-penalty',repeat('5',64))$sql$,pg_temp.cid(3),:'complaint_rework_attempt_id',:'complaint_rework_assignment_id'),
+  'the service RPC lets the assigned maid start complaint rework after a penalty-only correction');
+reset role;
 select lives_ok($$select public.correct_complaint_decision(pg_temp.cid(1),
   (select (value->>'id')::uuid from comp_results where label='other-base-case'),5,
   'false',0,false,'comp-poststart-correct',repeat('6',64))$$,

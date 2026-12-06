@@ -361,7 +361,7 @@ export function validatePostApprovalUpgradeSource(manifest, entries) {
   }
   if (validated.length >= 169) {
     assert.equal(validated[168].file, '20261206082748_retain_notified_cleaning_performer.sql');
-    assert.equal(validated[168].sha256, 'a89a011dc77e4ae8f50505d90efab5bd4f6bb785feb200c1f505b7e219f76425',
+    assert.equal(validated[168].sha256, '2875ca49352d43a5f524d6e9adf486c00c695e80348cc54f0923d3fec5644033',
       'Only the reviewed notified cleaning performer carryover migration is permitted');
   }
   if (validated.length >= 170) {

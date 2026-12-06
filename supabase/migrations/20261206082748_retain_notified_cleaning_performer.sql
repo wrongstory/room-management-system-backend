@@ -52,6 +52,79 @@ revoke all on function private.is_corrected_performer(uuid,uuid,uuid,bigint)
   from public,anon,authenticated,service_role;
 grant execute on function private.is_corrected_performer(uuid,uuid,uuid,bigint) to service_role;
 
+-- An invoker trigger can run without USAGE on its own schema. Resolve the
+-- private helper only in the branch that can use a confirmed correction.
+create or replace function private.enforce_cleaning_assignment_contract()
+returns trigger language plpgsql security invoker set search_path='' as $$
+declare
+  v_target public.cleaning_targets;
+  v_expected_maid uuid;
+  v_rejection_reason text;
+  v_corrected boolean := false;
+begin
+  if not exists(select 1 from public.profiles p where p.id=new.maid_profile_id
+    and p.role='maid' and p.status='active') then
+    raise exception using errcode='23514',message='ACTIVE_MAID_REQUIRED';
+  end if;
+  select * into v_target from public.cleaning_targets where id=new.cleaning_target_id;
+  if v_target.source='inspection_reclean' then
+    v_expected_maid:=v_target.reclean_maid_profile_id;
+    v_rejection_reason:='RECLEAN_MAID_IMMUTABLE';
+  elsif v_target.source='post_approval_complaint_reclean' then
+    select assignee_maid_profile_id into v_expected_maid from public.complaint_compensation_decisions
+      where id=v_target.complaint_compensation_decision_id;
+    if not found then
+      raise exception using errcode='23514',message='COMPLAINT_REWORK_ASSIGNEE_IMMUTABLE';
+    end if;
+    v_rejection_reason:='COMPLAINT_REWORK_ASSIGNEE_IMMUTABLE';
+  else
+    return new;
+  end if;
+  if new.maid_profile_id is not distinct from v_expected_maid then return new; end if;
+  if pg_catalog.has_schema_privilege(current_user,'private','USAGE') then
+    if pg_catalog.has_function_privilege(current_user,'private.is_corrected_performer(uuid,uuid,uuid,bigint)','EXECUTE') then
+      v_corrected:=private.is_corrected_performer(v_target.id,new.id,new.maid_profile_id,new.revision);
+    end if;
+  end if;
+  if not v_corrected then
+    raise exception using errcode='23514',message=v_rejection_reason;
+  end if;
+  return new;
+end $$;
+
+create or replace function private.guard_complaint_rework_attempt()
+returns trigger language plpgsql security invoker set search_path='' as $$
+declare
+  v_target public.cleaning_targets;
+  v_comp public.complaint_compensation_decisions;
+  v_case public.complaint_cases;
+  v_decision public.complaint_decisions;
+  v_corrected boolean := false;
+begin
+  select * into v_target from public.cleaning_targets where id=new.cleaning_target_id;
+  if v_target.source<>'post_approval_complaint_reclean' then return new; end if;
+  if tg_op='UPDATE' and not (old.status='scheduled' and new.status='in_progress') then return new; end if;
+  select * into v_comp from public.complaint_compensation_decisions
+    where id=v_target.complaint_compensation_decision_id;
+  select * into v_case from public.complaint_cases where id=v_comp.complaint_case_id for share;
+  select * into v_decision from public.complaint_decisions where id=v_case.current_decision_id;
+  if v_comp.id is null or v_case.current_compensation_decision_id is distinct from v_comp.id
+    or v_comp.complaint_decision_id is null
+    or v_decision.finding<>'confirmed' or not v_decision.rework_required then
+    raise exception using errcode='40001',message='COMPLAINT_REWORK_DECISION_STALE';
+  end if;
+  if new.maid_profile_id is not distinct from v_comp.assignee_maid_profile_id then return new; end if;
+  if pg_catalog.has_schema_privilege(current_user,'private','USAGE') then
+    if pg_catalog.has_function_privilege(current_user,'private.is_corrected_performer(uuid,uuid,uuid,bigint)','EXECUTE') then
+      v_corrected:=private.is_corrected_performer(v_target.id,new.assignment_id,new.maid_profile_id,new.assignment_revision);
+    end if;
+  end if;
+  if not v_corrected then
+    raise exception using errcode='40001',message='COMPLAINT_REWORK_DECISION_STALE';
+  end if;
+  return new;
+end $$;
+
 do $guards$
 declare item record; definition text;
 begin
@@ -67,15 +140,6 @@ begin
     and private.assignment_current_planning_date(p_target,p_assignment)<(p_command_at at time zone 'Asia/Seoul')::date then
     return 'ASSIGNMENT_VERSION_CONFLICT';
   end if;$old$,'',1),
-    ('private.enforce_cleaning_assignment_contract()',
-      'new.maid_profile_id is distinct from v_target.reclean_maid_profile_id',
-      'new.maid_profile_id is distinct from v_target.reclean_maid_profile_id and not private.is_corrected_performer(v_target.id,new.id,new.maid_profile_id,new.revision)',1),
-    ('private.enforce_cleaning_assignment_contract()',
-      'new.maid_profile_id is distinct from v_comp.assignee_maid_profile_id',
-      '(new.maid_profile_id is distinct from v_comp.assignee_maid_profile_id and not private.is_corrected_performer(v_target.id,new.id,new.maid_profile_id,new.revision))',1),
-    ('private.guard_complaint_rework_attempt()',
-      'new.maid_profile_id is distinct from v_comp.assignee_maid_profile_id',
-      '(new.maid_profile_id is distinct from v_comp.assignee_maid_profile_id and not private.is_corrected_performer(v_target.id,new.assignment_id,new.maid_profile_id,new.assignment_revision))',1),
     ('private.activation_reason_at_before_stay_segments(public.cleaning_targets,public.cleaning_assignments,timestamptz)',
       'p_target.reclean_maid_profile_id is distinct from p_assignment.maid_profile_id',
       '(p_target.reclean_maid_profile_id is distinct from p_assignment.maid_profile_id and not private.is_corrected_performer(p_target.id,p_assignment.id,p_assignment.maid_profile_id,p_assignment.revision))',1),
