@@ -1,8 +1,8 @@
 begin;
 
-select plan(66);
+select plan(67);
 
-select is((select count(*) from private.notification_event_catalog),63::bigint,
+select is((select count(*) from private.notification_event_catalog),64::bigint,
   'source-controlled catalog contains every approved event family');
 select is((select to_jsonb(c) from private.notification_event_catalog c
   where event_family='post_approval_room_issue.reported_admin'),
@@ -11,6 +11,12 @@ select is((select to_jsonb(c) from private.notification_event_catalog c
     "requires_action":false,"push_eligible":true,"resolver_kind":"none","deep_link_kind":"submission",
     "group_family":"post_approval_room_issue_reported","group_scope_kind":"room","contract_version":1}'::jsonb,
   'post-approval family has exactly the approved eleven metadata fields');
+select is((select to_jsonb(c) from private.notification_event_catalog c where event_family='payroll.performer_corrected'),
+  '{"event_family":"payroll.performer_corrected","category":"payroll_adjustment_recorded",
+  "source_entity_kind":"performer_correction","recipient_capability":"maid.payroll_owner","requires_action":false,
+  "push_eligible":true,"resolver_kind":"none","deep_link_kind":"payrollProfile","group_family":"payroll_adjustment_recorded",
+  "group_scope_kind":"payrollProfile","contract_version":1}'::jsonb,
+  'performer correction notification preserves its exact recipient and deep link contract');
 select is((select count(distinct category) from private.notification_event_catalog),45::bigint,
   'event families map to exactly 45 public categories');
 select ok(bool_and(deep_link_kind in ('cleaningTarget','assignmentRequest','submission','complaintCase','payrollCycle','payrollProfile','availabilityRequest')),
@@ -25,7 +31,7 @@ select ok((select bool_and(push_eligible and not requires_action)
   'approved informational events are push eligible without becoming actionable');
 
 select ok((select bool_and(push_eligible) from private.notification_event_catalog),
-  'all 63 notification families are eligible for PC and phone push');
+  'all 64 notification families are eligible for PC and phone push');
 
 insert into auth.users(id) values
   ('10900000-0000-4000-8000-000000000001'),

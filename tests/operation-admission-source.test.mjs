@@ -13,7 +13,7 @@ const receipt = routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.has
 describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
-    expect(receipt).toHaveLength(73);
+    expect(receipt).toHaveLength(74);
     expect(routes.find(r => r.routeId === 'applyDeveloperRoomCatalogImport')).toMatchObject({
       path: '/v1/developer/room-catalog/import/apply', rpc: 'apply_developer_room_catalog_import',
       commandName: 'developer.room_catalog.import', authority: 'ACTIVE_SESSION', hashMode: 'CALLER',
@@ -27,7 +27,7 @@ describe('finite HTTP admission SQL contract', () => {
       path: '/v1/rooms/{roomId}/pin-recovery/confirm-sheet', method: 'POST',
       hashMode: 'NONE', rpc: null, authority: 'ACTIVE_SESSION', sqlExtension: 'ROOM_PIN_RECOVERY_625',
     });
-    expect(routes.filter(r => r.hashMode === 'READ_ONLY')).toHaveLength(9);
+    expect(routes.filter(r => r.hashMode === 'READ_ONLY')).toHaveLength(10);
     expect(routes.find(r => r.routeId === 'listCurrentAttemptSummaries')).toMatchObject({
       method: 'POST', path: '/v1/attempts/current/batch', hashMode: 'READ_ONLY', rpc: null, commandName: null,
     });

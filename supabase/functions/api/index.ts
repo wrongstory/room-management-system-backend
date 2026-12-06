@@ -1,3 +1,4 @@
+import { performerCorrection } from "../_shared/performer-correction-api.ts";
 import { setRoomTypeCleaningFee } from "../_shared/room-api.ts";
 import { handleRoomCatalogImport } from "../_shared/room-catalog-import-api.ts";
 import { roomFixedMemo } from "../_shared/room-api.ts";
@@ -1518,6 +1519,32 @@ async function handleApiRequestCore(
       );
     }
 
+    if (
+      request.method === "POST" &&
+      path === "/v1/cleaning/performer-corrections/preview"
+    ) {
+      return jsonResponse(
+        await performerCorrection(request, clients, actor, "preview"),
+        200,
+        corsHeaders,
+      );
+    }
+    if (
+      path === "/v1/cleaning/performer-corrections" &&
+      ["POST", "GET"].includes(request.method)
+    ) {
+      const confirm = request.method === "POST";
+      return jsonResponse(
+        await performerCorrection(
+          request,
+          clients,
+          actor,
+          confirm ? "confirm" : "history",
+        ),
+        confirm ? 201 : 200,
+        corsHeaders,
+      );
+    }
     if (request.method === "POST" && path === "/v1/attempts/current/batch") {
       return jsonResponse(
         await listCurrentAttemptSummaries(request, clients, actor),

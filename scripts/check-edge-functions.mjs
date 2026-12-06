@@ -16,6 +16,8 @@ const sourcePaths = [
   'src/modules/rooms/room-fixed-memo-contract.ts',
   'src/modules/assignments/force-recall.ts',
   'src/modules/assignments/current-attempt-batch.ts',
+  'src/modules/assignments/performer-corrections.ts',
+  'supabase/functions/_shared/performer-correction-api.ts',
   'src/modules/rooms/room-type-fee-contract.ts',
   'supabase/functions/_shared/http-admission.ts',
   'supabase/functions/_shared/http-admission-api.ts',
@@ -122,6 +124,7 @@ const sourcePaths = [
 const testPaths = [
   'supabase/functions/photo-purge/index.deno.ts',
   'supabase/functions/_shared/pin-worker-admission.deno.ts',
+  'supabase/functions/_shared/performer-correction-api.deno.ts',
   'supabase/functions/reservation-scheduler/index.deno.ts',
   'supabase/functions/reservation-backup-monitor/index.deno.ts',
   'supabase/functions/_shared/room-pin-transfer-api.deno.ts',

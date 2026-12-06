@@ -20,6 +20,34 @@ import type { PostApprovalRoomIssueModuleServices } from '../src/modules/post-ap
 import { SupabaseResetPreviewService } from '../src/modules/developer-reset/reset-preview.routes.js';
 import { resetRelationGroups } from '../src/modules/developer-reset/reset-preview-groups.js';
 
+describe('#657 registered performer correction routes', () => {
+  it('provides scoped history, denies maid mutations, and rejects invalid content before the write', async () => {
+    const sessionId='a6570000-0000-4000-8000-000000000004', profileId='a6570000-0000-4000-8000-000000000003';
+    const token='header.'+Buffer.from(JSON.stringify({session_id:sessionId})).toString('base64url')+'.sig';
+    const actor={authUserId:profileId,profileId,displayName:'합성',accessToken:token,role:'maid' as const,mustChangePassword:false};
+    const appServices=services();
+    vi.mocked(appServices.auth.authenticate).mockResolvedValue(actor);
+    const rpc=vi.fn().mockResolvedValue({data:{items:[],hasMore:false,nextBeforeRevision:null},error:null});
+    appServices.performerCorrectionRpc=rpc;
+    const app=await buildApp({env,services:appServices,logger:false});
+    const path='/v1/cleaning/performer-corrections', headers={authorization:'Bearer '+token};
+    try {
+      const read=await app.inject({method:'GET',url:path+'?assignmentId='+profileId,headers});
+      expect(read.statusCode).toBe(200);
+      expect(read.headers['cache-control']).toBe('no-store');
+      expect(rpc).toHaveBeenCalledWith('list_cleaning_performer_corrections',expect.objectContaining({p_actor_profile_id:profileId,p_session_id:sessionId}));
+      for (const url of [path,path+'/preview']) {
+        const result=await app.inject({method:'POST',url,headers,payload:{previewToken:'x'}});
+        expect(result.statusCode).toBe(403);
+      }
+      vi.mocked(appServices.auth.authenticate).mockResolvedValue({...actor,role:'admin'});
+      for (const [type,payload,status] of [['application/json','{',400],['text/plain','text',415],['application/json','x'.repeat(32769),413]] as const)
+        expect((await app.inject({method:'POST',url:path,headers:{...headers,'content-type':type},payload})).statusCode).toBe(status);
+      expect(rpc).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+});
+
 describe('#654 maid current attempt summaries HTTP', () => {
   it('validates the body, media type and role at the registered Fastify route before one scoped read', async () => {
     const assignmentId = 'ac000000-0000-4000-8000-000000000654';

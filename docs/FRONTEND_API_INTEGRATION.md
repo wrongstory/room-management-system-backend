@@ -1,3 +1,13 @@
+## v1.0.17 운영 반영 대기
+
+이 후보는 [검수 반려 사유](https://github.com/wrongstory/room-management-system-backend/pull/661), [청소 이월·담당 변경](https://github.com/wrongstory/room-management-system-backend/pull/662), [추가 급여](https://github.com/wrongstory/room-management-system-backend/pull/663)를 함께 제공한다. 통합 소스 OpenAPI는 176경로·192연산이다. 운영 반영 여부는 배포 후 운영 `/openapi.json`과 API 버전으로 확인한다.
+
+- 반려 사유 입력란은 반려 요청 스키마의 `reasonText.type`이 `string`인지 확인한다. 기존 `reasonCode` 단독 제출도 가능하다.
+- 담당 변경은 미리보기 후 같은 건을 확정한다. `PERFORMER_CORRECTION_STALE`이면 새 미리보기를 받는다. 교대 전 미제출 사진은 원 수행에 남고, 후임자는 자신의 증빙을 제출한다.
+- 추가 급여는 관리자 등록 요청에 같은 `Idempotency-Key`로 재시도한다. 명세에서 `weekStart`는 대상 주차, `availableWeekStart`는 정산 가능 주차, `paidWeekStart`는 실제 지급 주차다. 청소 0건인 주도 표시하고, 상세 조정 금액은 서버가 계산한 `payableAmount`에 다시 더하지 않는다.
+
+배포 순서와 운영 확인 항목은 [v1.0.17 릴리스 문서](./RELEASE_V1.0.17.md)에 기록한다.
+
 ## #654 메이드 업무 상태와 알림 배지 (개발 후보)
 
 운영 API와 DB 166번 반영을 확인한 뒤 활성화한다. 두 조회는 로그인 사용자 전용이며 응답을 공용 캐시에 보관하지 않는다.

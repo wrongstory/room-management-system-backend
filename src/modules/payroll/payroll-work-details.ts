@@ -17,6 +17,8 @@ export interface PayrollWorkPosition {
   entryId: string;
 }
 export interface PayrollWorkSummary {
+  performerAccrualAmount: number | null;
+  performerExpectedAmount: number | null;
   cycleId: string | null;
   cycleStatus: "open" | "paying" | "check" | "paid";
   cycleVersion: number;
@@ -139,6 +141,20 @@ function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail();
   return value as Record<string, unknown>;
 }
+export function performerPayrollAmounts(row: Record<string, unknown>): {
+  performerAccrualAmount?: number;
+  performerExpectedAmount?: number;
+} {
+  if (
+    !Object.hasOwn(row, "performerAccrualAmount") &&
+    !Object.hasOwn(row, "performerExpectedAmount")
+  ) return {};
+  const performerAccrualAmount = integer(row.performerAccrualAmount);
+  const performerExpectedAmount = integer(row.performerExpectedAmount);
+  if (performerExpectedAmount < performerAccrualAmount) fail();
+  return { performerAccrualAmount, performerExpectedAmount };
+}
+
 function exact(row: Record<string, unknown>, fields: readonly string[]): void {
   if (
     Object.keys(row).length !== fields.length ||
@@ -424,7 +440,9 @@ export function payrollWorkProjection(
     !Array.isArray(page.entries) || page.entries.length > input.limit
   ) fail();
   const rawSummary = object(page.summary);
+  const performerAmounts = performerPayrollAmounts(rawSummary);
   exact(rawSummary, [
+    ...Object.keys(performerAmounts),
     "cycleId",
     "cycleStatus",
     "cycleVersion",
@@ -442,6 +460,8 @@ export function payrollWorkProjection(
     "lockedAmount",
   ]);
   const summary: PayrollWorkSummary = {
+    performerAccrualAmount: performerAmounts.performerAccrualAmount ?? null,
+    performerExpectedAmount: performerAmounts.performerExpectedAmount ?? null,
     cycleId: nullableUuid(rawSummary.cycleId),
     cycleStatus: enumValue(rawSummary.cycleStatus, [
       "open",

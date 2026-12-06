@@ -254,6 +254,21 @@ describe('today current assignment backlog', () => {
   const todayRow = { ...assignments[1], service_date: '2026-09-21' } as Row;
   const currentTargets = targets.map((row, index) => ({ ...row, status: index === 1 ? 'approved' : 'submitted' }));
 
+  it.each(['checkout', 'stayover', 'additional', 'reclean'])('keeps a notified %s visible to its original maid after a week', async (kind) => {
+    const source = kind === 'reclean' ? 'inspection_reclean' : targets[kinds.indexOf(kind)]?.source;
+    const current = { ...assignments[0], service_date: '2026-09-20' } as Row;
+    const ended = { ...current, id: assignmentIds[1], revision: 1, is_current: false, ended_at: '2026-09-19T00:00:00Z' };
+    const target = { ...targets[0], cleaning_kind: kind, source, status: 'notified' };
+    const subject = service({
+      cleaning_assignments: [current, ended], cleaning_targets: [target], cleaning_submissions: [],
+      cleaning_attempts: [{ id: 'existing', assignment_id: current.id, attempt_number: 1, status: 'scheduled' }]
+    }, () => new Date('2026-09-27T15:01:00Z'));
+    const cards = await subject.list(maid, { serviceDate: '2026-09-28' });
+    expect(cards).toMatchObject([{ assignmentId: current.id, maidProfileId: maid.profileId, serviceDate: '2026-09-20',
+      isCurrent: true, targetStatus: 'notified', attemptStatus: 'scheduled', cleaningKind: kind }]);
+    expect(await subject.list({ ...maid, profileId: otherMaidId }, { serviceDate: '2026-09-28' })).toEqual([]);
+  });
+
   it('includes past unfinished and today terminal rows without changing original dates or snapshots', async () => {
     const result = await service({ cleaning_assignments: [todayRow, oldRow], cleaning_targets: currentTargets }, midnight)
       .list(maid, { serviceDate: '2026-09-21' });

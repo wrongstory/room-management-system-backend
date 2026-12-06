@@ -3,7 +3,7 @@ import { AppError } from '../../lib/app-error.js';
 import { requestHash } from '../../lib/command.js';
 import { PayrollWorkCursorCodec } from './payroll-work-details-cursor.js';
 import { normalizePayrollWorkInput, payrollWorkDatabaseErrorCode, PayrollWorkDetailsError, payrollWorkErrorStatus,
-  payrollWorkProjection, type PayrollWorkInput, type PayrollWorkPage } from './payroll-work-details.js';
+  payrollWorkProjection, performerPayrollAmounts, type PayrollWorkInput, type PayrollWorkPage } from './payroll-work-details.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
 import { SupabasePayrollRemittance } from './payroll-remittance-service.js';
 import type { RemittanceInput, RemittanceCommand, RemittanceSetInput, RemittanceProjection,
@@ -32,7 +32,7 @@ export type PayrollEntryKind = 'items' | 'lateEarnings' | 'adjustments';
 export interface PayrollItem { earningId: string; earnedOn: string; amount: number; alreadyClaimed: boolean }
 export interface PayrollLateEarning { earningId: string; earnedOn: string; amount: number }
 export type PayrollAdjustmentReason = 'earning_correction' | 'adjustment_correction' |
-  'earning_reversal' | 'adjustment_reversal' | 'late_earning_carry' | 'MANUAL_PAYROLL_ADDITION';
+  'earning_reversal' | 'adjustment_reversal' | 'late_earning_carry' | 'performer_transfer_out' | 'performer_transfer_in' | 'MANUAL_PAYROLL_ADDITION';
 export interface PayrollAdjustmentEntry {
   adjustmentId: string; availableWeekStart: string; amount: number;
   reasonCode: PayrollAdjustmentReason; alreadyClaimed: boolean; weekStart?: string; reason?: string; paidWeekStart?: string | null;
@@ -49,6 +49,7 @@ export interface PayrollCycleProjection {
   paidAt: string | null; checkReasonCode: 'TRANSFER_RESULT_UNCERTAIN' | null;
   lastReopenReasonCode: 'NO_TRANSFER_CONFIRMED' | null;
   accrualAmount?: number | null; expectedAmount?: number | null; pendingAmount?: number | null; pendingCount?: number | null;
+  performerAccrualAmount?: number; performerExpectedAmount?: number;
 }
 export interface PayrollListInput {
   weekStart: string;
@@ -197,7 +198,7 @@ function lateEarning(value: unknown): PayrollLateEarning {
 function adjustment(value: unknown): PayrollAdjustmentEntry {
   const row = object(value);
   const reasonCode = text(row.reasonCode);
-  if (!['earning_correction', 'adjustment_correction', 'earning_reversal', 'adjustment_reversal', 'late_earning_carry', 'MANUAL_PAYROLL_ADDITION'].includes(reasonCode)) throw payrollDatabaseError(null);
+  if (!['earning_correction', 'adjustment_correction', 'earning_reversal', 'adjustment_reversal', 'late_earning_carry', 'performer_transfer_out', 'performer_transfer_in', 'MANUAL_PAYROLL_ADDITION'].includes(reasonCode)) throw payrollDatabaseError(null);
   return { adjustmentId: uuid(row.adjustmentId), availableWeekStart: date(row.availableWeekStart),
     amount: signedInteger(row.amount), reasonCode: reasonCode as PayrollAdjustmentReason,
     alreadyClaimed: boolean(row.alreadyClaimed),
@@ -270,6 +271,7 @@ function internalCycle(value: unknown): InternalPayrollCycle {
       lockedAmount: row.lockedAmount === null ? null : integer(row.lockedAmount), paymentStartedAt: nullableTimestamp(row.paymentStartedAt),
       itemCount: integer(row.itemCount), totalAmount: integer(row.totalAmount), items: row.items.map(item), itemsNextCursor: null,
       accrualAmount: row.accrualAmount === undefined ? null : integer(row.accrualAmount),
+      ...performerPayrollAmounts(row),
       expectedAmount: row.expectedAmount === undefined ? null : integer(row.expectedAmount),
       pendingAmount: row.pendingAmount === undefined ? null : integer(row.pendingAmount),
       pendingCount: row.pendingCount === undefined ? null : integer(row.pendingCount),

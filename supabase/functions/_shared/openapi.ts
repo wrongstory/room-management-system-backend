@@ -1236,6 +1236,44 @@ const roomImportErrors = {
   "503": errorResponse,
 };
 
+const performerUuid = { type: "string", format: "uuid" };
+const performerNullableUuid = { type: ["string", "null"], format: "uuid" };
+const performerWeek = { type: "string", format: "date" };
+const performerDelta = { type: "integer" };
+const performerTime = { type: "string", format: "date-time" };
+function performerResult<T extends Record<string, unknown>>(fields: T) {
+  const properties = {
+    targetId: performerUuid,
+    assignmentId: performerUuid,
+    submissionId: performerNullableUuid,
+    previousMaidProfileId: performerUuid,
+    maidProfileId: performerUuid,
+    previousDelta: performerDelta,
+    newDelta: performerDelta,
+    sourceWeekStart: performerWeek,
+    settlementWeekStart: performerWeek,
+    stage: {
+      type: "string",
+      enum: [
+        "unstarted",
+        "in_progress",
+        "field_completed",
+        "submitted",
+        "rejected",
+        "approved",
+        "paid",
+      ],
+    },
+    ...fields,
+  };
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: Object.keys(properties),
+    properties,
+  };
+}
+
 export const openApiDocument = {
   openapi: "3.1.1",
   info: {
@@ -3823,6 +3861,195 @@ export const openApiDocument = {
               schema: { $ref: "#/components/schemas/AttemptExecutionRequest" },
             },
           },
+        },
+      },
+    },
+    "/v1/cleaning/performer-corrections/preview": {
+      "post": {
+        "tags": [
+          "Assignments",
+        ],
+        "operationId": "previewCleaningPerformerCorrection",
+        "summary": "청소 담당 변경 미리보기",
+        "description":
+          "배정 ID 또는 제출 ID 중 하나와 새 메이드 및 사유를 전달합니다. 금액은 부호가 있는 원 단위입니다. 토큰 유효기간은 5분입니다.",
+        "security": [
+          {
+            "bearerAuth": [],
+          },
+        ],
+        "x-required-roles": [
+          "admin",
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PerformerCorrectionPreviewInput",
+              },
+            },
+          },
+        },
+        "responses": {
+          "200": {
+            "description": "청소 담당 변경 미리보기",
+            "headers": {
+              "Cache-Control": noStoreHeader,
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PerformerCorrectionPreview",
+                },
+              },
+            },
+          },
+          "400": error,
+          "401": error,
+          "403": error,
+          "404": error,
+          "409": error,
+          "413": error,
+          "415": error,
+          "500": error,
+          "503": error,
+        },
+      },
+    },
+    "/v1/cleaning/performer-corrections": {
+      "post": {
+        "tags": [
+          "Assignments",
+        ],
+        "operationId": "confirmCleaningPerformerCorrection",
+        "summary": "청소 담당 변경 확정",
+        "description":
+          "마지막 미리보기 토큰과 요청 키로 확정합니다. 상태가 달라졌다면 새 미리보기를 요청합니다.",
+        "security": [
+          {
+            "bearerAuth": [],
+          },
+        ],
+        "x-required-roles": [
+          "admin",
+        ],
+        "parameters": [
+          idempotencyHeader,
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PerformerCorrectionConfirmInput",
+              },
+            },
+          },
+        },
+        "responses": {
+          "201": {
+            "description": "청소 담당 변경 확정",
+            "headers": {
+              "Cache-Control": noStoreHeader,
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PerformerCorrectionReceipt",
+                },
+              },
+            },
+          },
+          "400": error,
+          "401": error,
+          "403": error,
+          "404": error,
+          "409": error,
+          "413": error,
+          "415": error,
+          "500": error,
+          "503": error,
+        },
+      },
+      "get": {
+        "tags": [
+          "Assignments",
+        ],
+        "operationId": "listCleaningPerformerCorrections",
+        "summary": "업무별 담당 변경 이력",
+        "description":
+          "배정 ID 또는 제출 ID 중 하나를 지정합니다. 메이드는 자신이 참여한 변경 이력만 조회합니다.",
+        "security": [
+          {
+            "bearerAuth": [],
+          },
+        ],
+        "x-required-roles": [
+          "admin",
+          "maid",
+        ],
+        "parameters": [
+          {
+            "name": "assignmentId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+            },
+          },
+          {
+            "name": "submissionId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+            },
+          },
+          {
+            "name": "beforeRevision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+            },
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50,
+            },
+          },
+        ],
+        "responses": {
+          "200": {
+            "description": "업무별 담당 변경 이력",
+            "headers": {
+              "Cache-Control": noStoreHeader,
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PerformerCorrectionHistory",
+                },
+              },
+            },
+          },
+          "400": error,
+          "401": error,
+          "403": error,
+          "404": error,
+          "409": error,
+          "500": error,
+          "503": error,
         },
       },
     },
@@ -9288,6 +9515,11 @@ export const openApiDocument = {
             "MAID_ALREADY_IN_PROGRESS",
             "ATTEMPT_COMMAND_FAILED",
             "ATTEMPT_SUMMARY_QUERY_FAILED",
+            "PERFORMER_CORRECTION_FAILED",
+            "PERFORMER_CORRECTION_INVALID",
+            "PERFORMER_CORRECTION_NOT_FOUND",
+            "PERFORMER_CORRECTION_CONFLICT",
+            "PERFORMER_CORRECTION_STALE",
             "CAPABILITY_ACCESS_REQUIRED",
             "LIMITED_DISCOVERY_LIMIT_EXCEEDED",
             "LIMITED_SESSION_LIMIT_EXCEEDED",
@@ -11660,6 +11892,97 @@ export const openApiDocument = {
         },
         description:
           "직전 조회의 수행 version과 본인 배정 ID/revision만 보냅니다. 사용자 ID·시각·사진·PIN·lease·오프라인 payload는 서버가 받지 않습니다.",
+      },
+      "PerformerCorrectionPreviewInput": {
+        "oneOf": [
+          {
+            "$ref":
+              "#/components/schemas/AssignmentPerformerCorrectionPreviewInput",
+          },
+          {
+            "$ref":
+              "#/components/schemas/SubmissionPerformerCorrectionPreviewInput",
+          },
+        ],
+      },
+      AssignmentPerformerCorrectionPreviewInput: {
+        type: "object",
+        additionalProperties: false,
+        required: ["assignmentId", "maidProfileId", "reason"],
+        properties: {
+          assignmentId: uuid,
+          maidProfileId: uuid,
+          reason: { type: "string", minLength: 1, maxLength: 200 },
+        },
+      },
+      SubmissionPerformerCorrectionPreviewInput: {
+        type: "object",
+        additionalProperties: false,
+        required: ["submissionId", "maidProfileId", "reason"],
+        properties: {
+          submissionId: uuid,
+          maidProfileId: uuid,
+          reason: { type: "string", minLength: 1, maxLength: 200 },
+        },
+      },
+      "PerformerCorrectionConfirmInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "previewToken",
+        ],
+        "properties": {
+          "previewToken": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192,
+          },
+        },
+      },
+      PerformerCorrectionPreview: performerResult({
+        previewToken: { type: "string", minLength: 1, maxLength: 8192 },
+        expiresAt: performerTime,
+        canConfirm: { type: "boolean", const: true },
+      }),
+      PerformerCorrectionReceipt: performerResult({
+        correctionId: performerUuid,
+        operationalAssignmentId: performerNullableUuid,
+      }),
+      PerformerCorrectionHistoryItem: performerResult({
+        correctionId: performerUuid,
+        revision: { type: "integer", minimum: 1 },
+        reason: { type: "string", minLength: 1, maxLength: 200 },
+        recordedAt: performerTime,
+        postedPreviousDelta: performerDelta,
+        postedNewDelta: performerDelta,
+        lastPostedWeekStart: { type: ["string", "null"], format: "date" },
+      }),
+      "PerformerCorrectionHistory": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "hasMore",
+          "nextBeforeRevision",
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PerformerCorrectionHistoryItem",
+            },
+          },
+          "hasMore": {
+            "type": "boolean",
+          },
+          "nextBeforeRevision": {
+            "type": [
+              "integer",
+              "null",
+            ],
+            "minimum": 1,
+          },
+        },
       },
       CurrentAttemptBatchRequest: {
         type: "object",
@@ -16162,6 +16485,18 @@ export const openApiDocument = {
             description:
               "승인 수익과 통보된 유상 청소 예상액. 반려·재청소·취소는 제외합니다.",
           },
+          performerAccrualAmount: {
+            type: "integer",
+            minimum: 0,
+            description:
+              "실제 완료 주차에 현재 담당자에게 귀속되는 청소 수익(KRW). 청소비 정정·반전을 포함합니다.",
+          },
+          performerExpectedAmount: {
+            type: "integer",
+            minimum: 0,
+            description:
+              "현재 담당자의 귀속 청소 수익과 미승인 유상 업무 예상액의 합계(KRW). 지급 주차의 실제 차액은 payableAmount에 반영합니다.",
+          },
           pendingAmount: {
             type: ["integer", "null"],
             minimum: 0,
@@ -16303,6 +16638,8 @@ export const openApiDocument = {
           "earning_reversal",
           "adjustment_reversal",
           "late_earning_carry",
+          "performer_transfer_out",
+          "performer_transfer_in",
           "MANUAL_PAYROLL_ADDITION",
         ],
       },
@@ -16591,6 +16928,8 @@ export const openApiDocument = {
           "cycleVersion",
           "accrualAmount",
           "expectedAmount",
+          "performerAccrualAmount",
+          "performerExpectedAmount",
           "pendingAmount",
           "pendingCount",
           "totalAmount",
@@ -16608,6 +16947,18 @@ export const openApiDocument = {
           cycleVersion: payrollWorkAmount,
           accrualAmount: payrollWorkAmount,
           expectedAmount: payrollWorkAmount,
+          performerAccrualAmount: {
+            type: ["integer", "null"],
+            minimum: 0,
+            description:
+              "원 수행 주차의 현재 담당자 기준 확정 청소 수익(KRW). 이전 DB 버전에서는 null.",
+          },
+          performerExpectedAmount: {
+            type: ["integer", "null"],
+            minimum: 0,
+            description:
+              "현재 담당자의 청소 수익과 미승인 유상 업무 예상액(KRW). 이전 DB 버전에서는 null.",
+          },
           pendingAmount: payrollWorkAmount,
           pendingCount: payrollWorkAmount,
           totalAmount: payrollWorkAmount,

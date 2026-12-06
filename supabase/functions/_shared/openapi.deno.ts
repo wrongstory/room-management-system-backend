@@ -2,6 +2,44 @@ import type { openApiDocument } from "./openapi.ts";
 import { openApiResponse, swaggerUiResponse } from "./openapi.ts";
 import { previewStrategies } from "./assignment-preview-core.ts";
 
+Deno.test("served OpenAPI enables written rejection reasons only on rejection", async () => {
+  const document = await openApiResponse({}).json() as typeof openApiDocument;
+  const schemas = document.components.schemas;
+  const reject = document.paths["/v1/inspections/{submissionId}/reject"].post;
+  const approve = document.paths["/v1/inspections/{submissionId}/approve"].post;
+  assert(
+    reject.requestBody.content["application/json"].schema.$ref ===
+        "#/components/schemas/InspectionRejectionRequest" &&
+      approve.requestBody.content["application/json"].schema.$ref ===
+        "#/components/schemas/InspectionDecisionRequest",
+    "separate request schemas for approve and reject",
+  );
+  const request = schemas.InspectionRejectionRequest;
+  const reason = request.properties.reasonText;
+  assert(
+    request.required.join() === "reasonCode" && reason.type === "string" &&
+      reason.minLength === 1 && reason.maxLength === 500 &&
+      !Object.hasOwn(
+        schemas.InspectionDecisionRequest.properties,
+        "reasonText",
+      ),
+    "optional rejection reason discoverable by the frontend capability probe",
+  );
+  for (
+    const field of [
+      schemas.InspectionDecisionEnvelope.properties.inspection.properties
+        .reasonText,
+      schemas.CleaningSubmission.properties.inspectionReasonText,
+      schemas.CleaningHistorySubmission.properties.inspectionReasonText,
+    ]
+  ) {
+    assert(
+      field.type.join() === "string,null" && field.maxLength === 500,
+      "nullable written reason on the decision and submission reads",
+    );
+  }
+});
+
 Deno.test("payroll adjustment book has an exact admin-only global CAS read contract", async () => {
   const document = await openApiResponse({}).json() as typeof openApiDocument;
   const operation = document.paths["/v1/payroll/adjustment-book"].get;
@@ -417,13 +455,13 @@ Deno.test("photo OpenAPI collection operations retain raw body boundary, CAS and
     "limited cannot read original ID",
   );
   assert(
-    Object.keys(document.paths).length === 174 &&
+    Object.keys(document.paths).length === 176 &&
       Object.values(document.paths).flatMap((item) =>
           Object.keys(item).filter((method) =>
             ["get", "post", "put", "patch", "delete"].includes(method)
           )
-        ).length === 189,
-    "combined source contract 174/189 (not hosted deployment)",
+        ).length === 192,
+    "combined source contract 176/192 (not hosted deployment)",
   );
 });
 
