@@ -5,6 +5,7 @@ import {
   notificationCursorScope,
 } from "./notification-cursor.ts";
 import {
+  getNotificationUnreadCount,
   listNotifications,
   markNotificationRead,
   notificationReadPath,
@@ -56,6 +57,53 @@ const notice = {
   resolvedAt: null,
   occurredAt: "2026-09-11T01:00:00Z",
 };
+
+Deno.test("unread badge returns only an exact recipient count from one RPC", async () => {
+  let calls = 0;
+  const clients = {
+    admin: {
+      rpc(name: string, args: Record<string, unknown>) {
+        calls++;
+        assert(name === "get_notification_unread_count", "badge-only RPC");
+        assert(
+          args.p_actor_profile_id === actor.profileId &&
+            args.p_session_id === sessionId && Object.keys(args).length === 2,
+          "authenticated recipient and exact live session",
+        );
+        return Promise.resolve({ data: calls === 1 ? 0 : 104, error: null });
+      },
+    },
+  } as unknown as EdgeClients;
+  const req = request("GET", "/v1/notifications/unread-count");
+  const empty = await getNotificationUnreadCount(req, clients, actor);
+  const full = await getNotificationUnreadCount(req, clients, {
+    ...actor,
+    role: "admin",
+  });
+  assert(JSON.stringify(empty) === '{"unreadCount":0}', "zero only");
+  assert(JSON.stringify(full) === '{"unreadCount":104}', "all unread rows");
+  assert(calls === 2, "one query per badge");
+  for (
+    const [url, viewer, code] of [
+      ["?limit=100", actor, "VALIDATION_ERROR"],
+      ["?actor=foreign", actor, "VALIDATION_ERROR"],
+      ["", { ...actor, role: "developer" }, "NOTIFICATION_ACCESS_REQUIRED"],
+      ["", { ...actor, mustChangePassword: true }, "PASSWORD_CHANGE_REQUIRED"],
+    ] as const
+  ) {
+    try {
+      await getNotificationUnreadCount(
+        request("GET", "/v1/notifications/unread-count" + url),
+        clients,
+        viewer,
+      );
+      throw new Error("badge should reject");
+    } catch (error) {
+      assert(error instanceof EdgeError && error.code === code, code);
+    }
+  }
+  assert(calls === 2, "invalid scopes never reached RPC");
+});
 
 Deno.test("notification cursor is dedicated, signed, and actor-role-stream-sort bound", async () => {
   Deno.env.set(

@@ -740,6 +740,20 @@
   },
   {
     "method": "POST",
+    "path": "/v1/attempts/current/batch",
+    "routeId": "listCurrentAttemptSummaries",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": null,
+    "commandName": null,
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "READ_ONLY",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key"
+  },
+  {
+    "method": "POST",
     "path": "/v1/assignments/preview",
     "routeId": "previewAssignments",
     "kind": "BUSINESS_WRITE",

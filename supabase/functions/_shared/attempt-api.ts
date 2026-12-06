@@ -1,10 +1,15 @@
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
+import {
+  currentAttemptBatchBodyLimit,
+  readCurrentAttemptSummaries,
+} from "../../../src/modules/assignments/current-attempt-batch.ts";
 import { parseInstructionMemoRead } from "./assignment-instruction-memo.ts";
 import {
   type EdgeActor,
   type EdgeClients,
   EdgeError,
   requirePasswordChanged,
+  verifiedRequestSessionId,
 } from "./runtime.ts";
 
 export type AttemptAction = "start" | "complete-field-work";
@@ -197,6 +202,34 @@ export async function currentAttempt(
   const projected = projectAttempt(data, actor);
   if (projected.assignmentId !== assignmentId) throw attemptDatabaseError(null);
   return projected;
+}
+
+export async function listCurrentAttemptSummaries(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+) {
+  maidOnly(actor);
+  if (new URL(request.url).search) invalid();
+  const sessionId = verifiedRequestSessionId(request);
+  if (
+    request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !==
+      "application/json"
+  ) {
+    throw new EdgeError(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "JSON 요청이 필요합니다.",
+    );
+  }
+  const body = await readJsonBody(request, currentAttemptBatchBodyLimit);
+  return readCurrentAttemptSummaries(
+    (name, args) => clients.admin.rpc(name, args),
+    actor.profileId,
+    sessionId,
+    body,
+    (status, code, message) => new EdgeError(status, code, message),
+  );
 }
 
 export async function executeAttempt(

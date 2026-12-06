@@ -275,7 +275,7 @@ describe('operation admission control and terminal evidence', () => {
   it('does not accumulate leases for read-only previews or the retired 410 policy', async () => {
     const f = fixture();
     for (const path of ['/v1/reservations/bookability/preview', '/v1/reservations/id/room-change/preview',
-      '/v1/assignments/preview', '/v1/assignment-preview/duration-policy', '/v1/notifications/id/read']) {
+      '/v1/assignments/preview', '/v1/attempts/current/batch', '/v1/assignment-preview/duration-policy', '/v1/notifications/id/read']) {
       expect(await beginHttpAdmission({ ...f.input, route: httpAdmissionRoute('POST', path) })).toBeUndefined();
     }
     expect(f.rpc).not.toHaveBeenCalled(); expect(f.identity).not.toHaveBeenCalled();

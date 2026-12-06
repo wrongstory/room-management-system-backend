@@ -86,6 +86,8 @@ select throws_ok($$select pg_temp.recall(2)$$,'40001','ASSIGNMENT_VERSION_CONFLI
 select throws_ok($$select public.force_recall_cleaning_assignment(pg_temp.uid(2),pg_temp.uid(202),pg_temp.uid(301),
   pg_temp.uid(401),2,pg_temp.uid(501),3,'force-recall-maid',repeat('a',64))$$,'42501','ADMIN_REQUIRED','maid cannot force recall');
 create temp table recalled as select pg_temp.recall(3) as result;
+select is(public.list_current_cleaning_attempt_summaries(pg_temp.uid(2),pg_temp.uid(202),array[pg_temp.uid(401)]),
+  '[]'::jsonb,'recall immediately removes the former assignee from the current attempt batch');
 select is((select result->>'status' from recalled),'unassigned','target can now be reassigned');
 select is(pg_temp.recall(3),(select result from recalled),'lost response replays the original receipt');
 select ok((select a.status='superseded' and not private.attempt_blocks_assignment(a)
@@ -118,5 +120,8 @@ select public.commit_and_notify_assignments(pg_temp.uid(1),(select effective_ser
   'successor-notified',repeat('e',64)) from impact;
 select ok(exists(select 1 from public.cleaning_assignments where cleaning_target_id=pg_temp.uid(301) and maid_profile_id=pg_temp.uid(4)
   and is_current and notified_at is not null),'new maid owns a separate notified revision');
+select is((select public.list_current_cleaning_attempt_summaries(pg_temp.uid(2),pg_temp.uid(202),array[pg_temp.uid(401),a.id])
+  from public.cleaning_assignments a where a.cleaning_target_id=pg_temp.uid(301) and a.is_current),
+  '[]'::jsonb,'the former maid cannot discover the new owner or attempt after reassignment');
 select * from finish();
 rollback;

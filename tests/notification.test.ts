@@ -92,6 +92,30 @@ describe('notification cursor and service', () => {
     });
   });
 
+  it('reads one exact badge scalar for the authenticated recipient and session', async () => {
+    const rpc = vi.fn().mockResolvedValueOnce({ data: 0, error: null }).mockResolvedValueOnce({ data: 104, error: null });
+    const service = new SupabaseNotificationService({ admin: { rpc } } as never, secret);
+    await expect(service.unreadCount(actor)).resolves.toEqual({ unreadCount: 0 });
+    await expect(service.unreadCount({ ...actor, role: 'admin' })).resolves.toEqual({ unreadCount: 104 });
+    expect(rpc.mock.calls).toEqual(Array(2).fill([
+      'get_notification_unread_count', { p_actor_profile_id: actor.profileId, p_session_id: sessionId }
+    ]));
+    await expect(service.unreadCount({ ...actor, role: 'developer' })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.unreadCount({ ...actor, accessToken: token('invalid') })).rejects.toMatchObject({ statusCode: 401 });
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves badge access errors and never substitutes zero for an invalid count', async () => {
+    const rpc = vi.fn();
+    const service = new SupabaseNotificationService({ admin: { rpc } } as never, secret);
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'NOTIFICATION_ACCESS_REQUIRED' } });
+    await expect(service.unreadCount(actor)).rejects.toMatchObject({ code: 'NOTIFICATION_ACCESS_REQUIRED' });
+    for (const data of [null, -1, 1.5, '2', { unreadCount: 1 }, Number.MAX_SAFE_INTEGER + 1]) {
+      rpc.mockResolvedValueOnce({ data, error: null });
+      await expect(service.unreadCount(actor)).rejects.toMatchObject({ code: 'NOTIFICATION_QUERY_FAILED' });
+    }
+  });
+
   it('maps cross-recipient absence to the stable 404 and enforces 128 KiB', async () => {
     const service = new SupabaseNotificationService({
       admin: { rpc: vi.fn(async () => ({ data: null, error: { message: 'NOTIFICATION_NOT_FOUND' } })) }
@@ -167,12 +191,20 @@ describe('notification Fastify routes', () => {
   it('uses the exact list/read routes, no-store, and accepts no client timestamp', async () => {
     const service: NotificationService = {
       list: vi.fn(async () => ({ notifications: [notice], nextCursor: null })),
+      unreadCount: vi.fn(async () => ({ unreadCount: 104 })),
       markRead: vi.fn(async () => ({ ...notice, readAt: '2026-09-11T02:00:00Z' }))
     };
     const instance = await app(service);
     const listed = await instance.inject({ method: 'GET', url: '/v1/notifications?limit=50' });
     expect(listed.statusCode).toBe(200);
     expect(listed.headers['cache-control']).toBe('no-store');
+    const badge = await instance.inject({ method: 'GET', url: '/v1/notifications/unread-count' });
+    expect(badge.statusCode).toBe(200);
+    expect(badge.json()).toEqual({ unreadCount: 104 });
+    expect(badge.headers['cache-control']).toBe('no-store');
+    expect((await instance.inject({ method: 'GET', url: '/v1/notifications/unread-count?recipientProfileId=other' })).statusCode).toBe(400);
+    expect(service.unreadCount).toHaveBeenCalledTimes(1);
+    expect(service.list).toHaveBeenCalledTimes(1);
     const marked = await instance.inject({ method: 'POST', url: `/v1/notifications/${notice.id}/read`, payload: {} });
     expect(marked.statusCode).toBe(200);
     expect(marked.headers['cache-control']).toBe('no-store');
@@ -193,6 +225,7 @@ describe('notification Fastify routes', () => {
 
     const crossRecipient = await app({
       list: vi.fn(async () => ({ notifications: [], nextCursor: null })),
+      unreadCount: vi.fn(async () => ({ unreadCount: 0 })),
       markRead: vi.fn(async () => {
         throw new AppError(404, 'NOTIFICATION_NOT_FOUND', '알림을 찾을 수 없습니다.');
       })

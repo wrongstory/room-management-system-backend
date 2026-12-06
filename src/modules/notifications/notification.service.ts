@@ -14,6 +14,7 @@ export interface NotificationListInput {
 
 export interface NotificationService {
   list(actor: Actor, input: NotificationListInput): Promise<unknown>;
+  unreadCount(actor: Actor): Promise<{ unreadCount: number }>;
   markRead(actor: Actor, notificationId: string): Promise<unknown>;
 }
 
@@ -146,6 +147,16 @@ export class SupabaseNotificationService implements NotificationService {
         ? this.cursor.encode(scope, { occurredAt: lastOccurredAt as string, id: lastId as string })
         : null
     };
+  }
+
+  async unreadCount(actor: Actor): Promise<{ unreadCount: number }> {
+    reader(actor);
+    const count = await this.rpc('get_notification_unread_count', {
+      p_actor_profile_id: actor.profileId,
+      p_session_id: sessionId(actor)
+    });
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) throw databaseError(null);
+    return { unreadCount: count };
   }
 
   async markRead(actor: Actor, notificationId: string): Promise<unknown> {
