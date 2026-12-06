@@ -1244,7 +1244,7 @@ await testAttemptExecutionConcurrency(client,actorProfileId);
 await testAttemptLifecycleConcurrency(client);
 await testAttemptOfflineConcurrency(client);
 await testAttemptOfflineExpiryConcurrency(client);
-await testPayrollConcurrency(client,actorProfileId);
+await testPayrollConcurrency(client,actorProfileId,templateSessionId);
 await testComplaintConcurrency(client,actorProfileId);
 await testCheckoutIncidentConcurrency(client,actorProfileId);
 await testPhotoSubmissionConcurrency(client);

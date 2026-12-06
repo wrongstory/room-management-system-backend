@@ -13,7 +13,7 @@ const receipt = routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.has
 describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
-    expect(receipt).toHaveLength(73);
+    expect(receipt).toHaveLength(74);
     expect(routes.find(r => r.routeId === 'applyDeveloperRoomCatalogImport')).toMatchObject({
       path: '/v1/developer/room-catalog/import/apply', rpc: 'apply_developer_room_catalog_import',
       commandName: 'developer.room_catalog.import', authority: 'ACTIVE_SESSION', hashMode: 'CALLER',

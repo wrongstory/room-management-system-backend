@@ -135,6 +135,24 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
     c.boundaryRelations[0].columns.push({ name: 'synthetic_secret', position: 2, type: 'pg_catalog.text', nullable: true });
     expect(inspectFinalResetCatalog(c, head).sqlReadPlanExecuted).toBe(false);
   });
+  it('captures the standalone payroll adjustment lineage without changing the reset disposition', () => {
+    const c = catalog();
+    const name = 'public.payroll_adjustments';
+    const ledger = c.relations.find(table => table.name === name);
+    for (const [column, type] of [['root_earning_id', 'uuid'], ['manual_addition_id', 'uuid'],
+      ['manual_week_start', 'date'], ['manual_reason', 'text']]) {
+      ledger.columns.push({ name: column, position: ledger.columns.length + 1, type: 'pg_catalog.' + type, nullable: true });
+    }
+    const fk = 'payroll_adjustments_manual_addition_id_fkey';
+    c.foreignKeys.push({ ...c.foreignKeys[0], source: name, target: name, name: fk, onDelete: 'r',
+      sourceColumns: ['manual_addition_id'], targetColumns: ['id'], targetKey: ledger.keys[0].name });
+    const plan = createResetReadPlan(c, { projectRef: 'a'.repeat(20), sourceCommit: head,
+      catalogFingerprint: validateResetCatalog(c).catalogFingerprint, classificationFingerprint: RESET_ROW_RULE_FINGERPRINT });
+    const statement = plan.statements.find(row => row.relation === name);
+    expect(statement.rowsSql).toContain(fk);
+    expect(statement.rowsSql).toContain('r."manual_addition_id" IS NULL');
+    expect(inspectFinalResetCatalog(c, head)).toMatchObject({ sqlReadPlanExecuted: false, executionEnabled: false });
+  });
   it('preserves full-catalog rejection for #551 and binds the reviewed HOLD exercise separately', () => {
     const c = currentCatalog(), validated = validateResetCatalog(c);
     expect(resetRowDispositionExpression(DEFERRED_RESET_RELATION, 'r')).toBeNull();

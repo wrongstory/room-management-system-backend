@@ -250,7 +250,7 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
   });
 
   it('accepts the unchanged historical145 prefix and exact reviewed146 extension', () => {
-    expect(source.entries).toHaveLength(168);
+    expect(source.entries).toHaveLength(170);
     expect(source.entries[145]?.file).toBe('20261101235131_db_lint_source_corrections.sql');
     expect(source.entries[145]?.sha256).toBe('b7f6834b471877e8a209116e669c566320bd2d67894952947abb351149377282');
     const historical = clone(manifest) as typeof manifest & { head: string; pending: { head: string; count: number } };
@@ -278,10 +278,12 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
     [161, 'Only the reviewed catalog_checkout_criteria'],
     [162, 'Only the reviewed photo_report_room_number_width'],
     [163, 'Only the reviewed dynamic PIN sheet resync'],
-    [165, 'Only the reviewed maid screen read summaries'],
-    [166, 'Only the reviewed notified cleaning performer carryover'],
-    [167, 'Only the reviewed cleaning performer corrections'],
     [164, 'Only the reviewed inspected complaint sources'],
+    [165, 'Only the reviewed maid screen read summaries'],
+    [166, 'Only the reviewed manual payroll additions'],
+    [167, 'Only the reviewed inspection written rejection reason'],
+    [168, 'Only the reviewed notified cleaning performer carryover'],
+    [169, 'Only the reviewed cleaning performer corrections'],
   ] as const)('rejects replacement of migration at index %i even with an updated manifest digest', (index, message) => {
     const changed = clone(entries), changedManifest = clone(manifest);
     const tail = changed[index], record = changedManifest.migrations[index];

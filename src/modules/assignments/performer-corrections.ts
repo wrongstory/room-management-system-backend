@@ -30,7 +30,7 @@ const isToken = (v: unknown): v is string =>
   typeof v === "string" && v.length > 0 && v.length <= 8192 && !/\s/.test(v);
 const validReason = (v: unknown): v is string =>
   typeof v === "string" && !!v.trim() && [...v.trim()].length <= 200 &&
-  !/\p{Cc}/u.test(v);
+  !/[\p{Cc}\p{Cs}]/u.test(v);
 const validationMessage = "대상 업무와 담당 변경 입력을 확인해 주세요.";
 const failedMessage = "담당 변경 정보를 확인하지 못했습니다.";
 
