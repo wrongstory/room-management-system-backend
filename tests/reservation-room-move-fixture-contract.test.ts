@@ -6,6 +6,32 @@ const fixture = readFileSync(
   'utf8'
 ).replaceAll('\r\n', '\n');
 
+const beforeCheckin = readFileSync(
+  new URL('../supabase/tests/reservation_room_change_before_checkin.sql', import.meta.url),
+  'utf8'
+).replaceAll('\r\n', '\n');
+
+describe('#667 before-check-in room-move previews', () => {
+  it.each([
+    ['alternative_preview_context', 'success', "context.check_in_at, 'ROOM_UNAVAILABLE'"],
+    ['cancelled_preview_context', 'blocked', "null, 'GUEST_REQUEST'"]
+  ])('uses only the matched reservation and room versions from %s', (name, label, finalArgs) => {
+    const start = beforeCheckin.indexOf(`with ${name} as materialized (`);
+    expect(start).toBeGreaterThan(-1);
+    const statement = beforeCheckin.slice(start, beforeCheckin.indexOf(';', start));
+    const [input, call] = statement.split('\n)\nselect ');
+    expect(input).toContain('reservation.id = fixture.reservation_id');
+    expect(input).toContain('source.id = fixture.source_room_id');
+    expect(input).toContain('target.id = fixture.target_room_id');
+    expect(input).toContain(`where fixture.label = '${label}'`);
+    expect(input).not.toContain('public.preview_reservation_room_move(');
+    expect(call).toContain(`from ${name} context\n   cross join lateral public.preview_reservation_room_move(`);
+    expect(call).not.toMatch(/\bjoin (?:public|private)\./u);
+    expect(call).toMatch(/context\.reservation_id,\s*context\.target_room_id, context\.reservation_version, context\.source_room_version,\s*context\.target_room_version,/u);
+    expect(call).toContain(finalArgs);
+  });
+});
+
 describe('#393 inactive room-move fixture evaluation fences', () => {
   it.each([
     ['zero_length_preview_context', '000000000007', '410', 'is null'],
