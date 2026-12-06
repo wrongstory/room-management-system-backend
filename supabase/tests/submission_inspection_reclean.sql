@@ -292,6 +292,13 @@ select ok(not (public.get_cleaning_submission(pg_temp.pid(1),(select (value->>'i
   'admin photo projection contains no provider locator, hash, file name or request hash');
 select throws_ok($$select public.approve_cleaning_submission(pg_temp.pid(1),(select (value->>'id')::uuid from submission_results where label='first-v'),
  'QUALITY_OK','stale-review-key',repeat('f',64))$$,'40001','STALE_VERSION','stale submission review is rejected with the product contract code');
+select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),
+  (select (value->>'id')::uuid from submission_results where label='first-v'),
+  'QUALITY_REWORK','stale-written-rejection',repeat('f',64),'바닥 확인')$$,
+  '40001','STALE_VERSION','written rejection of a superseded submission fails with the HTTP 409 conflict code');
+select ok(not exists(select from public.inspection_decisions where submission_id=
+  (select (value->>'id')::uuid from submission_results where label='first-v')),
+  'a stale written rejection records no decision or reason');
 select throws_ok($$select public.approve_cleaning_submission(pg_temp.pid(1),(select (value->>'id')::uuid from submission_results where label='approve'),
  'ARBITRARY_BUT_VALID_FORMAT','invalid-reason-key',repeat('9',64))$$,'55000','INSPECTION_INVALID_TRANSITION','regex-valid unapproved inspection reason is rejected');
 
@@ -469,6 +476,8 @@ select is(
 -- It becomes visible immediately but #28 remains the only attempt activation owner.
 insert into submission_results values('rejected',public.reject_cleaning_submission(pg_temp.pid(1),(select (value->>'id')::uuid from submission_results where label='reject-submission'),
  'QUALITY_REWORK','reject-key',repeat('5',64)));
+select is((select value->'reasonText' from submission_results where label='rejected'),'null'::jsonb,
+  'legacy five-argument rejection returns an explicit null written reason');
 select ok((select target.cleaning_kind='reclean' and target.source='inspection_reclean' and target.status='notified'
   and target.fee_snapshot=0 and target.reclean_maid_profile_id=pg_temp.pid(2)
   and target.reclean_of_attempt_id=pg_temp.pid(502) and target.reclean_of_submission_id=(select (value->>'id')::uuid from submission_results where label='reject-submission')
@@ -701,7 +710,8 @@ end $fixture$;
 create function pg_temp.reject_scheduled() returns jsonb language sql as $$
   select public.reject_cleaning_submission(pg_temp.pid(1),
     (select (value->>'id')::uuid from submission_results where label='scheduled-pending'),
-    'QUALITY_REWORK','reclean-scheduled-reject',repeat('4',64))
+    'QUALITY_REWORK','reclean-scheduled-reject',repeat('4',64),
+    E' \t욕실 바닥을 다시 확인해 주세요.\r\n수건  2장 & 컵 <2개> 🧹\n ')
 $$;
 select is((select count(*) from public.cleaning_template_versions v join public.room_types rt on rt.id=v.room_type_id
   where rt.code='premium' and v.cleaning_kind='reclean'),0::bigint,
@@ -714,7 +724,58 @@ select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(2),
   (select (value->>'id')::uuid from submission_results where label='scheduled-pending'),
   'QUALITY_REWORK','reclean-maid-reject',repeat('b',64))$$,'42501','ADMIN_REQUIRED',
   'removing the criteria prerequisite does not give the maid inspection authority');
+create function pg_temp.scheduled_submission_id() returns uuid language sql stable as $$
+  select (value->>'id')::uuid from submission_results where label='scheduled-pending'
+$$;
+create function pg_temp.expected_reason() returns text language sql immutable as $$
+  select E'욕실 바닥을 다시 확인해 주세요.\r\n수건  2장 & 컵 <2개> 🧹'
+$$;
+select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),pg_temp.scheduled_submission_id(),
+  'QUALITY_REWORK','reclean-invalid-blank',repeat('6',64),E' \t\n　')$$,
+  '22023','INSPECTION_REASON_TEXT_INVALID','a whitespace-only reason leaves the submission pending');
+select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),pg_temp.scheduled_submission_id(),
+  'QUALITY_REWORK','reclean-invalid-length',repeat('6',64),repeat('가',501))$$,
+  '22023','INSPECTION_REASON_TEXT_INVALID','overlong reason leaves the submission pending');
+select ok(not exists(select from public.inspection_decisions where submission_id=pg_temp.scheduled_submission_id()),
+  'invalid text writes no decision');
 insert into submission_results values('scheduled-rejection',pg_temp.reject_scheduled());
+select is((select value->>'reasonText' from submission_results where label='scheduled-rejection'),pg_temp.expected_reason(),
+  'rejection returns the normalized multiline Korean text with interior whitespace and Unicode intact');
+select is((select reason_detail from public.inspection_decisions where submission_id=pg_temp.scheduled_submission_id()),
+  pg_temp.expected_reason(),'original immutable decision stores the exact normalized reason');
+select is(public.get_cleaning_submission(pg_temp.pid(1),pg_temp.scheduled_submission_id())->>'inspectionReasonText',
+  pg_temp.expected_reason(),'administrator can retrieve the reason on the original submission');
+select is((select item->>'inspectionReasonText' from public.list_cleaning_submissions(pg_temp.pid(2),pg_temp.pid(863),false) item
+  where item->>'id'=pg_temp.scheduled_submission_id()::text),pg_temp.expected_reason(),
+  'original maid sees the written reason on the rejected attempt');
+select is(public.get_cleaning_history_submission(pg_temp.pid(2),pg_temp.pid(202),pg_temp.scheduled_submission_id())->>'inspectionReasonText',
+  pg_temp.expected_reason(),'original maid history displays the same written reason');
+select is(public.get_cleaning_history_submission(pg_temp.pid(1),pg_temp.pid(201),pg_temp.scheduled_submission_id())->>'inspectionReasonText',
+  pg_temp.expected_reason(),'admin history displays the same written reason');
+select throws_ok($$select item from public.list_cleaning_submissions(pg_temp.pid(3),pg_temp.pid(863),false) item$$,
+  '42501','SUBMISSION_ACCESS_REQUIRED','another maid cannot read the original attempt');
+select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),pg_temp.scheduled_submission_id(),
+  'QUALITY_REWORK','reclean-scheduled-reject',repeat('4',64),'변경된 사유')$$,
+  '23505','IDEMPOTENCY_KEY_REUSED','same key cannot change stored text even if provided the same hash');
+select ok(not exists(select from public.audit_events where entity_id=(select (value->>'decisionId')::uuid
+  from submission_results where label='scheduled-rejection') and after_state::text like '%욕실 바닥%'),
+  'the narrative is absent from inspection audit payloads');
+select ok(not has_function_privilege('anon','public.reject_cleaning_submission(uuid,uuid,text,text,text,text)','execute')
+  and not has_function_privilege('authenticated','public.reject_cleaning_submission(uuid,uuid,text,text,text,text)','execute')
+  and has_function_privilege('service_role','public.reject_cleaning_submission(uuid,uuid,text,text,text,text)','execute'),
+  'only the backend can invoke the written-reason rejection RPC');
+select set_config('test.written_reason_submission_id',pg_temp.scheduled_submission_id()::text,true);
+set local role authenticated;
+select set_config('request.jwt.claim.sub',pg_temp.pid(102)::text,true);
+select is((select reason_detail from public.inspection_decisions
+  where submission_id=current_setting('test.written_reason_submission_id')::uuid),pg_temp.expected_reason(),
+  'raw decision RLS allows the original maid to see her own rejection');
+select set_config('request.jwt.claim.sub',pg_temp.pid(103)::text,true);
+select is((select count(*) from public.inspection_decisions
+  where submission_id=current_setting('test.written_reason_submission_id')::uuid),0::bigint,
+  'raw decision RLS hides another maid’s rejection even when the submission ID is known');
+reset role;
+select set_config('request.jwt.claim.sub',pg_temp.pid(102)::text,true);
 select is(pg_temp.reject_scheduled(),(select value from submission_results where label='scheduled-rejection'),
   'repeated rejection of the same premium checkout reuses its decision');
 select throws_ok($$select public.reject_cleaning_submission(pg_temp.pid(1),
@@ -853,6 +914,8 @@ select ok(not exists(select 1 from unnest(array['INSERT','UPDATE','DELETE','TRUN
 
 -- #330: a different maid can adjust a room after an actual approved submission.
 insert into auth.sessions(id,user_id) values(pg_temp.pid(203),pg_temp.pid(103));
+select throws_ok($$select public.get_cleaning_history_submission(pg_temp.pid(3),pg_temp.pid(203),pg_temp.scheduled_submission_id())$$,
+  '42501','CLEANING_HISTORY_ACCESS_REQUIRED','another active maid using her own session cannot read this rejection reason');
 create temporary table candle_preserved_snapshots as
 select 'submission' as kind,to_jsonb(s) as value from public.cleaning_submissions s
 union all select 'inspection',to_jsonb(d) from public.inspection_decisions d

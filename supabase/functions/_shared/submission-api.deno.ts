@@ -73,6 +73,37 @@ async function failure(run: () => Promise<unknown>) {
   throw new Error("Expected EdgeError");
 }
 
+Deno.test("rejection text is preserved in authorized detail and scoped attempts and omitted from the pending queue", async () => {
+  const row = {
+    id: submissionId,
+    inspectionReasonText: "세면대 물때를\n다시 닦아 주세요.",
+  };
+  const detail = await getSubmission(
+    request(`/v1/inspections/${submissionId}`),
+    clientsFor(row).clients,
+    admin,
+    submissionId,
+  );
+  assert(detail.inspectionReasonText === row.inspectionReasonText, "detail");
+  const attempts = await listSubmissions(
+    request(`/v1/attempts/${attemptId}/submissions`),
+    clientsFor([row, { inspectionReasonText: null }]).clients,
+    maid,
+    attemptId,
+  );
+  assert(
+    attempts[0].inspectionReasonText === row.inspectionReasonText &&
+      attempts[1].inspectionReasonText === null,
+    "owner sees original text or the stored null",
+  );
+  const queue = await listPendingInspections(
+    request("/v1/inspections"),
+    clientsFor({ submissions: [row], hasMore: false }).clients,
+    admin,
+  );
+  assert(!Object.hasOwn(queue.submissions[0], "inspectionReasonText"), "queue");
+});
+
 Deno.test("submission exact paths never alias inspection actions", () => {
   assert(
     submissionPath(`/v1/attempts/${attemptId}/submissions`)?.kind ===
@@ -489,6 +520,65 @@ Deno.test("inspection cursor rejects secrets reused by Edge keyrings and workers
       else Deno.env.set(name, value);
     }
   }
+});
+
+Deno.test("#660 rejection accepts optional Unicode text and hashes its normalized contents", async () => {
+  const text = "창틀의  먼지를\r\n다시 닦아 주세요 🧽";
+  const { clients, calls } = clientsFor({ reasonText: text, secret: true });
+  const reasonCode = "QUALITY_REWORK";
+  const decide = (
+    body: Record<string, unknown>,
+    decision: "reject" | "approve" = "reject",
+    actor = admin,
+  ) =>
+    decideSubmission(
+      request(`/v1/inspections/${submissionId}/${decision}`, body),
+      clients,
+      actor,
+      submissionId,
+      decision,
+    );
+  for (const input of [` \t${text}\n`, text]) {
+    const result = await decide({ reasonCode, reasonText: input });
+    assert(result.reasonText === text && !("secret" in result), "response");
+  }
+  assert(
+    calls[0].name === "reject_cleaning_submission" &&
+      calls[0].args.p_reason_text === text &&
+      calls[0].args.p_request_hash === calls[1].args.p_request_hash,
+    "same normalized retry",
+  );
+  await decide({ reasonCode, reasonText: "🧽".repeat(500) });
+  assert(
+    calls[0].args.p_request_hash !== calls[2].args.p_request_hash,
+    "different text binds a different request",
+  );
+  await decide({ reasonCode });
+  assert(!("p_reason_text" in calls[3].args), "legacy RPC signature");
+  for (
+    const reasonText of [
+      null,
+      42,
+      "  \t\n ",
+      "",
+      "🧽".repeat(501),
+      "a\u0000",
+      "\ud800",
+    ]
+  ) {
+    const error = await failure(() => decide({ reasonCode, reasonText }));
+    assert(error.status === 400, "invalid reason");
+  }
+  const approval = await failure(() =>
+    decide({ reasonCode: "QUALITY_OK", reasonText: text }, "approve")
+  );
+  const denied = await failure(() =>
+    decide({ reasonCode, reasonText: text }, "reject", maid)
+  );
+  assert(
+    approval.status === 400 && denied.status === 403 && calls.length === 4,
+    "unexpected fields and unauthorized writes never reach storage",
+  );
 });
 
 Deno.test("#633 legacy rejection errors do not require the admin to publish instructions", () => {

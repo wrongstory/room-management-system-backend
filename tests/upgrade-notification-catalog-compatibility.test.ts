@@ -41,26 +41,28 @@ describe('historical upgrade notification catalog compatibility', () => {
     expect(() => assertCumulativeNotificationCatalog(before, before, 152)).toThrow();
     expect(() => assertCumulativeNotificationCatalog(before, after.map(row => row.event_family === old[0]?.event_family
       ? { ...row, push_eligible: true } : row), 152)).toThrow();
-    for (const count of [77, 169, 152.5, Number.NaN]) {
+    for (const count of [77, 171, 152.5, Number.NaN]) {
       expect(() => assertCumulativeNotificationCatalog(before, after, count)).toThrow();
     }
   });
-  it('checks the exact performer notification at 168 and rejects unreviewed heads', () => {
+  it('checks the exact performer notification at 170 and rejects unreviewed heads', () => {
     const before = cumulativeBefore(), baseline = cumulativeAfter(), after = [...baseline, performer];
     for (const validate of [assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog]) {
-      expect(() => validate(before, baseline, 167)).not.toThrow();
-      expect(() => validate(before, after, 167)).toThrow();
-      expect(() => validate(before, after, 168)).not.toThrow();
-      expect(() => validate(before, baseline, 168)).toThrow();
-      expect(() => validate(before, [...after, performer], 168)).toThrow();
-      for (const key of Object.keys(performer)) {
-        expect(() => validate(before, [...baseline, { ...performer, [key]: 'unexpected' }], 168)).toThrow();
+      for (const count of [167, 168, 169]) {
+        expect(() => validate(before, baseline, count)).not.toThrow();
+        expect(() => validate(before, after, count)).toThrow();
       }
-      expect(() => validate(before, after, 169)).toThrow();
+      expect(() => validate(before, after, 170)).not.toThrow();
+      expect(() => validate(before, baseline, 170)).toThrow();
+      expect(() => validate(before, [...after, performer], 170)).toThrow();
+      for (const key of Object.keys(performer)) {
+        expect(() => validate(before, [...baseline, { ...performer, [key]: 'unexpected' }], 170)).toThrow();
+      }
+      expect(() => validate(before, after, 171)).toThrow();
     }
     const shape = [{ table: 'private.notification_event_catalog', columns: Object.keys(performer) }];
-    expect(upgradeHistorySnapshotSql(shape, 167, true)).not.toContain('payroll.performer_corrected');
-    expect(upgradeHistorySnapshotSql(shape, 168, true)).toContain("t.event_family<>'payroll.performer_corrected'");
+    expect(upgradeHistorySnapshotSql(shape, 169, true)).not.toContain('payroll.performer_corrected');
+    expect(upgradeHistorySnapshotSql(shape, 170, true)).toContain("t.event_family<>'payroll.performer_corrected'");
   });
   it('permits only the complete approved111 addition with every original whole row intact', () => {
     expect(() => assertUpgradeNotificationCatalog(old, installed(), 111)).not.toThrow();

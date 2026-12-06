@@ -1926,7 +1926,7 @@ export const openApiDocument = {
           content: {
             "application/json": {
               schema: {
-                $ref: "#/components/schemas/InspectionDecisionRequest",
+                $ref: "#/components/schemas/InspectionRejectionRequest",
               },
             },
           },
@@ -5629,6 +5629,39 @@ export const openApiDocument = {
         },
       },
     },
+    "/v1/payroll/manual-additions": {
+      post: {
+        tags: ["Payroll"],
+        operationId: "createManualPayrollAddition",
+        summary: "메이드 주급에 추가 급여 등록",
+        description:
+          "관리자가 청소 실적과 관계없이 대상 주차에 양의 원화 금액과 사유를 기록합니다. 잠긴 주차는 지급 기록을 보존하고 availableWeekStart의 미지급 항목으로 합산합니다. 같은 키와 본문은 기존 결과를 반환합니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        parameters: [idempotencyHeader],
+        requestBody: reservationRequestBody("ManualPayrollAdditionRequest"),
+        responses: {
+          "201": {
+            description: "등록한 추가 급여",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/ManualPayrollAdditionEnvelope",
+                },
+              },
+            },
+          },
+          "400": errorResponse,
+          "401": errorResponse,
+          "403": errorResponse,
+          "404": errorResponse,
+          "409": errorResponse,
+          "500": errorResponse,
+          "503": errorResponse,
+        },
+      },
+    },
     "/v1/payroll/entries": {
       get: {
         tags: ["Payroll"],
@@ -7626,14 +7659,29 @@ export const openApiDocument = {
         properties: {
           reasonCode: {
             type: "string",
+            enum: ["QUALITY_OK"],
+          },
+        },
+      },
+      InspectionRejectionRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["reasonCode"],
+        properties: {
+          reasonCode: {
+            type: "string",
             enum: [
-              "QUALITY_OK",
               "QUALITY_REWORK",
               "EVIDENCE_INCOMPLETE",
               "CLEANING_INCOMPLETE",
             ],
+          },
+          reasonText: {
+            type: "string",
+            minLength: 1,
+            maxLength: 500,
             description:
-              "approve는 QUALITY_OK만, reject는 나머지 재작업 코드만 허용합니다.",
+              "선택 입력. 앞뒤 공백을 정리한 뒤 1~500자여야 하며 본문 안의 줄바꿈을 보존합니다. 같은 요청을 재시도할 때는 같은 본문과 멱등성 키를 사용합니다.",
           },
         },
       },
@@ -7677,6 +7725,12 @@ export const openApiDocument = {
             enum: ["approved", "rejected", null],
           },
           inspectionReasonCode: { type: ["string", "null"] },
+          inspectionReasonText: {
+            type: ["string", "null"],
+            maxLength: 500,
+            description:
+              "검수 관리자 또는 해당 제출 담당자의 상세 조회에 제공하는 반려 문장. 코드만 기록했으면 null입니다.",
+          },
           decidedAt: { type: ["string", "null"], format: "date-time" },
           bombReport: {
             type: "object",
@@ -7876,6 +7930,8 @@ export const openApiDocument = {
             type: "string",
             enum: ["submitted", "superseded", "approved", "rejected"],
           },
+          inspectionReasonCode: { type: ["string", "null"] },
+          inspectionReasonText: { type: ["string", "null"], maxLength: 500 },
           roomIssues: { $ref: "#/components/schemas/SubmissionRoomIssues" },
           fieldCompletedAt: { type: ["string", "null"], format: "date-time" },
           submittedAt: { type: "string", format: "date-time" },
@@ -8227,11 +8283,24 @@ export const openApiDocument = {
               "recleanTargetId",
               "recleanAssignmentId",
             ],
+            oneOf: [
+              { properties: { decision: { const: "approved" } } },
+              {
+                properties: { decision: { const: "rejected" } },
+                required: ["reasonText"],
+              },
+            ],
             properties: {
               submissionId: { type: "string", format: "uuid" },
               decisionId: { type: "string", format: "uuid" },
               decision: { type: "string", enum: ["approved", "rejected"] },
               reasonCode: { type: "string" },
+              reasonText: {
+                type: ["string", "null"],
+                maxLength: 500,
+                description:
+                  "반려 응답에 포함되는 문장. 코드만 보낸 반려는 null입니다.",
+              },
               decidedAt: { type: "string", format: "date-time" },
               earningId: { type: ["string", "null"], format: "uuid" },
               recleanTargetId: { type: ["string", "null"], format: "uuid" },
@@ -9683,6 +9752,8 @@ export const openApiDocument = {
             "PAYROLL_PRIOR_LATE_EARNING_PENDING",
             "PAYROLL_SOURCE_NOT_FOUND",
             "PAYROLL_ADJUSTMENT_INVALID",
+            "PAYROLL_ADDITION_INVALID",
+            "PAYROLL_AMOUNT_LIMIT_EXCEEDED",
             "PAYROLL_PAYMENT_ATTEMPT_NOT_FOUND",
             "PAYROLL_PAYMENT_ATTEMPT_TERMINAL",
             "PAYROLL_PAYMENT_TRANSITION_INVALID",
@@ -16517,6 +16588,48 @@ export const openApiDocument = {
         description:
           "금액과 earning ID는 서버가 계산하므로 입력할 수 없습니다.",
       },
+      ManualPayrollAdditionRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["maidProfileId", "weekStart", "amount", "reason"],
+        properties: {
+          maidProfileId: uuid,
+          weekStart: {
+            type: "string",
+            format: "date",
+            description: "한국 시간 월요일",
+          },
+          amount: { type: "integer", minimum: 1, maximum: 2147483647 },
+          reason: { type: "string", minLength: 1, maxLength: 200 },
+        },
+      },
+      ManualPayrollAdditionEnvelope: {
+        type: "object",
+        additionalProperties: false,
+        required: ["addition"],
+        properties: {
+          addition: {
+            type: "object",
+            additionalProperties: false,
+            required: [
+              "id",
+              "maidProfileId",
+              "weekStart",
+              "amount",
+              "reason",
+              "availableWeekStart",
+            ],
+            properties: {
+              id: uuid,
+              maidProfileId: uuid,
+              weekStart: { type: "string", format: "date" },
+              amount: { type: "integer", minimum: 1, maximum: 2147483647 },
+              reason: { type: "string" },
+              availableWeekStart: { type: "string", format: "date" },
+            },
+          },
+        },
+      },
       PayrollAdjustmentReason: {
         type: "string",
         enum: [
@@ -16527,6 +16640,7 @@ export const openApiDocument = {
           "late_earning_carry",
           "performer_transfer_out",
           "performer_transfer_in",
+          "MANUAL_PAYROLL_ADDITION",
         ],
       },
       PayrollAdjustmentEntry: {
@@ -16544,11 +16658,36 @@ export const openApiDocument = {
           availableWeekStart: { type: "string", format: "date" },
           amount: { type: "integer" },
           reasonCode: { $ref: "#/components/schemas/PayrollAdjustmentReason" },
+          reason: { type: "string", description: "추가 급여 지급 사유" },
+          weekStart: {
+            type: "string",
+            format: "date",
+            description: "원 대상 주차",
+          },
+          paidWeekStart: {
+            type: ["string", "null"],
+            format: "date",
+            description: "실제 지급 처리된 주차, 미지급이면 null",
+          },
           alreadyClaimed: { type: "boolean" },
         },
       },
       PayrollAdjustment: {
         type: "object",
+        // OpenAPI 3.1 conditionals preserve the root XOR and the concrete
+        // PayrollAdjustment model used by existing generated clients.
+        not: {
+          anyOf: [
+            { required: ["rootEarningId", "manualAdditionId"] },
+            {
+              not: {
+                anyOf: [{ required: ["rootEarningId"] }, {
+                  required: ["manualAdditionId"],
+                }],
+              },
+            },
+          ],
+        },
         additionalProperties: false,
         required: [
           "adjustmentId",
@@ -16558,7 +16697,6 @@ export const openApiDocument = {
           "amount",
           "currency",
           "reasonCode",
-          "rootEarningId",
           "alreadyClaimed",
           "createdAt",
         ],
@@ -16570,6 +16708,7 @@ export const openApiDocument = {
           amount: { type: "integer" },
           currency: { const: "KRW" },
           reasonCode: { $ref: "#/components/schemas/PayrollAdjustmentReason" },
+          manualAdditionId: { type: "string", format: "uuid" },
           rootEarningId: { type: "string", format: "uuid" },
           correctionOfEarningId: { type: "string", format: "uuid" },
           correctionOfAdjustmentId: { type: "string", format: "uuid" },

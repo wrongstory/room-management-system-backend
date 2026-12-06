@@ -85,6 +85,45 @@ async function appFor(
 }
 
 describe('Fastify submission/review parity', () => {
+  it('binds the normalized rejection text to the same command and preserves code-only retry hashes', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const rpc = async (name: string, args: Record<string, unknown>) => {
+      expect(name).toBe('reject_cleaning_submission');
+      calls.push(args);
+      return { data: { reasonText: args.p_reason_text ?? null, recleanTargetId: id(9), hidden: 'private' }, error: null };
+    };
+    const backend = new SupabaseSubmissionService({ admin: { rpc } } as unknown as SupabaseClients, 'inspection-cursor-secret-tests-1234567');
+    const { app, setActor } = await appFor(actor('admin'), [], undefined, backend);
+    const reject = (body: Record<string, unknown>, decision = 'reject') => app.inject({
+      method: 'POST', url: `/v1/inspections/${id(3)}/${decision}`, headers: { 'idempotency-key': 'review-retry-01' }, payload: body
+    });
+    const reasonCode = 'QUALITY_REWORK';
+    const text = '창틀의  먼지를\r\n다시 닦아 주세요 🧽';
+    try {
+      for (const input of [` \t${text}\n`, text]) {
+        const result = await reject({ reasonCode, reasonText: input });
+        expect(result.statusCode).toBe(200);
+        expect(result.json()).toEqual({ inspection: { reasonText: text, recleanTargetId: id(9) } });
+      }
+      expect(calls[0]).toEqual(calls[1]);
+      expect(calls[0]?.p_reason_text).toBe(text);
+      expect((await reject({ reasonCode, reasonText: '🧽'.repeat(500) })).statusCode).toBe(200);
+      expect(calls[2]?.p_request_hash).not.toBe(calls[0]?.p_request_hash);
+      expect((await reject({ reasonCode })).json().inspection.reasonText).toBeNull();
+      expect(calls[3]).not.toHaveProperty('p_reason_text');
+      const legacyHash = createHash('sha256').update(JSON.stringify({
+        actorProfileId: id(91), decision: 'reject', reasonCode, submissionId: id(3)
+      })).digest('hex');
+      expect(calls[3]?.p_request_hash).toBe(legacyHash);
+      for (const reasonText of [null, 42, '  \t\n ', '', '🧽'.repeat(501), 'a\u0000', '\ud800']) {
+        expect((await reject({ reasonCode, reasonText })).statusCode).toBe(400);
+      }
+      expect((await reject({ reasonCode: 'QUALITY_OK', reasonText: text }, 'approve')).statusCode).toBe(400);
+      setActor(actor('maid'));
+      expect((await reject({ reasonCode, reasonText: text })).statusCode).toBe(403);
+      expect(calls).toHaveLength(4);
+    } finally { await app.close(); }
+  });
   it('keeps room issue reports separate, maid-only and bounded to ten images', async () => {
     const calls: string[] = [];
     const { app, setActor } = await appFor(actor('maid'), calls);
@@ -101,6 +140,23 @@ describe('Fastify submission/review parity', () => {
   it('maps a prepared purge barrier to the stable conflict contract', () => {
     expect(submissionDatabaseError({ message: 'PHOTO_RETENTION_DELETE_PREPARED' }))
       .toMatchObject({ statusCode: 409, code: 'PHOTO_RETENTION_DELETE_PREPARED' });
+  });
+  it('keeps the original rejection text in detail and scoped attempts, and out of the inspection queue', async () => {
+    const row = { id: id(3), inspectionReasonText: '세면대 물때를\n다시 닦아 주세요.' };
+    const legacy = { id: id(4), inspectionReasonText: null };
+    const clients = { admin: { rpc: async (name: string) => {
+      if (name === 'get_cleaning_submission') return { data: row };
+      if (name === 'list_cleaning_submissions') return { data: [row, legacy] };
+      if (name === 'list_cleaning_inspections_page') return { data: { submissions: [row], hasMore: false } };
+      throw new Error('Unexpected RPC');
+    } } } as unknown as SupabaseClients;
+    const service = new SupabaseSubmissionService(clients, 'inspection-cursor-secret-tests-1234567');
+    const accessToken = `header.${Buffer.from(JSON.stringify({ session_id: id(92) })).toString('base64url')}.signature`;
+    const administrator = { ...actor('admin'), accessToken };
+
+    expect(await service.detail(administrator, row.id)).toEqual(row);
+    expect(await service.list(actor('maid'), id(2))).toEqual([row, legacy]);
+    expect((await service.listPending(administrator, {})).submissions).toEqual([{ id: row.id }]);
   });
   it('allowlists nested bomb detail fields instead of exposing raw RPC state', async () => {
     const clients = {

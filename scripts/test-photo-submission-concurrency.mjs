@@ -269,6 +269,7 @@ export async function testPhotoSubmissionConcurrency(client) {
       p_actor_profile_id: admin,
       p_submission_id: inspectedSubmissionId,
       p_reason_code: 'QUALITY_REWORK',
+      p_reason_text: '바닥 확인\n수건 교체',
       p_idempotency_key: `inspection-reject-race-${randomUUID()}`,
       p_request_hash: 'f'.repeat(64)
     })

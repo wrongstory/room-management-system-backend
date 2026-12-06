@@ -42,7 +42,7 @@ export const APPROVED_ALL_PUSH_FAMILIES = Object.freeze([
 ]);
 const approvedAdditions = expectedCount => [APPROVED_UPGRADE_NOTIFICATION_CATALOG_ROW,
   ...(expectedCount >= 151 ? APPROVED_AVAILABILITY_NOTIFICATION_ROWS : []),
-  ...(expectedCount >= 168 ? [APPROVED_PERFORMER_NOTIFICATION_ROW] : [])];
+  ...(expectedCount >= 170 ? [APPROVED_PERFORMER_NOTIFICATION_ROW] : [])];
 const catalogTable = 'private.notification_event_catalog';
 const literal = value => `'${value.replaceAll("'", "''")}'`;
 
@@ -61,8 +61,8 @@ function checkExpectedCount(expectedCount) {
   // 147 removes one unused private helper argument without notification catalog changes.
   // 150 narrows exactly 33 service privileges without catalog row changes.
   // 149 only revokes destructive request-history grants; notification rows remain exact.
-  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 95 && expectedCount <= 168,
-    'Only the audited95..168 upgrade range is supported');
+  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 95 && expectedCount <= 170,
+    'Only the audited95..170 upgrade range is supported');
 }
 function catalogRows(value) {
   assert(Array.isArray(value), 'An existing baseline notification catalog is required');
@@ -81,8 +81,8 @@ function catalogRows(value) {
 
 /** The 56/73 cumulative probes allow later additions but preserve every old whole row. */
 export function assertCumulativeNotificationCatalog(before, after, expectedCount) {
-  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 78 && expectedCount <= 168,
-    'Only the audited 78..168 cumulative upgrade range is supported');
+  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 78 && expectedCount <= 170,
+    'Only the audited 78..170 cumulative upgrade range is supported');
   const previous = catalogRows(before), installed = catalogRows(after);
   assert(previous.length > 0, 'The existing cumulative baseline catalog cannot be empty');
   if (expectedCount >= 152) {
@@ -93,8 +93,8 @@ export function assertCumulativeNotificationCatalog(before, after, expectedCount
   const byFamily = new Map(installed.map(row => [row.event_family, row]));
   const performerFamily = APPROVED_PERFORMER_NOTIFICATION_ROW.event_family;
   assert(!previous.some(row => row.event_family === performerFamily), 'The baseline predates performer corrections');
-  assert.deepEqual(byFamily.get(performerFamily), expectedCount >= 168 ? APPROVED_PERFORMER_NOTIFICATION_ROW : undefined,
-    'Only migration168 adds the exact performer-correction notification row');
+  assert.deepEqual(byFamily.get(performerFamily), expectedCount >= 170 ? APPROVED_PERFORMER_NOTIFICATION_ROW : undefined,
+    'Only migration170 adds the exact performer-correction notification row');
   for (const row of previous) {
     const expected = expectedCount >= 152 && APPROVED_ALL_PUSH_FAMILIES.includes(row.event_family)
       ? { ...row, push_eligible: true } : row;

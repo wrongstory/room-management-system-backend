@@ -1,3 +1,4 @@
+import { normalizeInspectionReasonText } from "../../../src/modules/submissions/inspection-reason.ts";
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import {
   assertInspectionResponseSize,
@@ -129,6 +130,7 @@ export function submissionDatabaseError(
     BOMB_DECISION_ALREADY_RECORDED: 409,
     BOMB_REPORT_NOT_FOUND: 404,
     INSPECTION_INVALID_TRANSITION: 409,
+    INSPECTION_REASON_TEXT_INVALID: 400,
     RECLEAN_ORIGINAL_MAID_UNAVAILABLE: 409,
     RECLEAN_TEMPLATE_NOT_CONFIGURED: 409,
     RECLEAN_WINDOW_NOT_AVAILABLE: 409,
@@ -162,7 +164,7 @@ function object(value: unknown): Record<string, unknown> {
 }
 function publicProjection(
   value: unknown,
-  includeBombDetail = false,
+  { includeBombDetail = false, includeInspectionReason = false } = {},
 ): Record<string, unknown> {
   const row = object(value);
   const allowed = [
@@ -181,6 +183,7 @@ function publicProjection(
     "inspectionDecision",
     "inspectionReasonCode",
     "decidedAt",
+    ...(includeInspectionReason ? ["inspectionReasonText"] : []),
   ];
   const result: Record<string, unknown> = {};
   for (const key of allowed) {
@@ -451,8 +454,12 @@ export async function listSubmissions(
     p_pending_only: attemptId === undefined,
   });
   if (!Array.isArray(value)) throw submissionDatabaseError(null);
-  const includeAdminReviewContext = attemptId === undefined;
-  return value.map((item) => publicProjection(item, includeAdminReviewContext));
+  return value.map((item) =>
+    publicProjection(item, {
+      includeBombDetail: attemptId === undefined,
+      includeInspectionReason: attemptId !== undefined,
+    })
+  );
 }
 
 export async function listPendingInspections(
@@ -503,7 +510,7 @@ export async function listPendingInspections(
     throw submissionDatabaseError(null);
   }
   const submissions = page.submissions.map((item) =>
-    publicProjection(item, true)
+    publicProjection(item, { includeBombDetail: true })
   );
   let nextCursor: string | null = null;
   if (page.hasMore) {
@@ -537,7 +544,7 @@ export async function getSubmission(
       p_actor_profile_id: actor.profileId,
       p_submission_id: submissionId,
     }),
-    true,
+    { includeBombDetail: true, includeInspectionReason: true },
   );
 }
 
@@ -588,12 +595,18 @@ export async function decideSubmission(
   admin(actor);
   if (new URL(request.url).search) invalid();
   const body = await readJsonBody(request);
-  fields(body, ["reasonCode"]);
+  const hasText = decision === "reject" && Object.hasOwn(body, "reasonText");
+  fields(body, hasText ? ["reasonCode", "reasonText"] : ["reasonCode"]);
+  const reasonText = hasText
+    ? normalizeInspectionReasonText(body.reasonText)
+    : undefined;
+  if (reasonText === null) invalid();
   const input = {
     actorProfileId: actor.profileId,
     submissionId,
     decision,
     reasonCode: reason(body.reasonCode),
+    reasonText,
   };
   if (
     !(inspectionReasons[decision] as readonly string[]).includes(
@@ -601,29 +614,37 @@ export async function decideSubmission(
     )
   ) invalid();
   const key = idempotencyKey(request);
-  return commandProjection(
-    await rpc(
-      clients,
-      decision === "approve"
-        ? "approve_cleaning_submission"
-        : "reject_cleaning_submission",
-      {
-        p_actor_profile_id: actor.profileId,
-        p_submission_id: submissionId,
-        p_reason_code: input.reasonCode,
-        p_idempotency_key: key,
-        p_request_hash: await hash(input),
-      },
-    ),
-    [
-      "submissionId",
-      "decisionId",
-      "decision",
-      "reasonCode",
-      "decidedAt",
-      "earningId",
-      "recleanTargetId",
-      "recleanAssignmentId",
-    ],
+  const result = await rpc(
+    clients,
+    decision === "approve"
+      ? "approve_cleaning_submission"
+      : "reject_cleaning_submission",
+    {
+      p_actor_profile_id: actor.profileId,
+      p_submission_id: submissionId,
+      p_reason_code: input.reasonCode,
+      ...(reasonText === undefined ? {} : { p_reason_text: reasonText }),
+      p_idempotency_key: key,
+      p_request_hash: await hash(input),
+    },
   );
+  const inspection = commandProjection(result, [
+    "submissionId",
+    "decisionId",
+    "decision",
+    "reasonCode",
+    "decidedAt",
+    "earningId",
+    "recleanTargetId",
+    "recleanAssignmentId",
+    ...(decision === "reject" ? ["reasonText"] : []),
+  ]);
+  if (decision === "reject") {
+    inspection.reasonText ??= null;
+    if (
+      inspection.reasonText !== null &&
+      typeof inspection.reasonText !== "string"
+    ) throw submissionDatabaseError(null);
+  }
+  return inspection;
 }

@@ -61,6 +61,17 @@ describe('#657 담당자 교대와 정산 API',()=>{
     await expect(execute(rpc,'history',undefined,'assignmentId='+id(6)+'&assignmentId='+id(7))).rejects.toMatchObject({statusCode:400});
     expect(rpc).not.toHaveBeenCalled();
   });
+  it('accepts a supplementary character in a reason and rejects either half by itself before RPC', async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: preview, error: null });
+    const body = { assignmentId: id(6), maidProfileId: next };
+    const reason = String.fromCodePoint(0x1f9f9);
+    for (const invalid of ['\uD83E', '\uDDF9']) {
+      await expect(execute(rpc, 'preview', { ...body, reason: invalid })).rejects.toMatchObject({ statusCode: 400 });
+    }
+    expect(rpc).not.toHaveBeenCalled();
+    await expect(execute(rpc, 'preview', { ...body, reason })).resolves.toEqual(preview);
+    expect(rpc).toHaveBeenCalledWith('preview_cleaning_performer_correction', expect.objectContaining({ p_reason: reason }));
+  });
   it.each([['PERFORMER_PREVIEW_STALE',409],['IDEMPOTENCY_KEY_REUSED',409],['PERFORMER_WORK_NOT_FOUND',404],
     ['PERFORMER_ACCESS_REQUIRED',403],['invalid raw details',500]])('오류 응답을 구분한다 %s',async(message,statusCode)=>{
     const rpc=vi.fn().mockResolvedValue({data:null,error:{message}});

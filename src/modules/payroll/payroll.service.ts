@@ -32,10 +32,10 @@ export type PayrollEntryKind = 'items' | 'lateEarnings' | 'adjustments';
 export interface PayrollItem { earningId: string; earnedOn: string; amount: number; alreadyClaimed: boolean }
 export interface PayrollLateEarning { earningId: string; earnedOn: string; amount: number }
 export type PayrollAdjustmentReason = 'earning_correction' | 'adjustment_correction' |
-  'earning_reversal' | 'adjustment_reversal' | 'late_earning_carry' | 'performer_transfer_out' | 'performer_transfer_in';
+  'earning_reversal' | 'adjustment_reversal' | 'late_earning_carry' | 'performer_transfer_out' | 'performer_transfer_in' | 'MANUAL_PAYROLL_ADDITION';
 export interface PayrollAdjustmentEntry {
   adjustmentId: string; availableWeekStart: string; amount: number;
-  reasonCode: PayrollAdjustmentReason; alreadyClaimed: boolean;
+  reasonCode: PayrollAdjustmentReason; alreadyClaimed: boolean; weekStart?: string; reason?: string; paidWeekStart?: string | null;
 }
 export interface PayrollCycleProjection {
   cycleId: string | null; maidProfileId: string; weekStart: string; status: PayrollStatus;
@@ -68,6 +68,8 @@ export interface PayrollEntriesInput {
 export interface PayrollEntriesPage {
   kind: PayrollEntryKind; entries: Array<PayrollItem | PayrollLateEarning | PayrollAdjustmentEntry>; nextCursor: string | null;
 }
+export interface ManualPayrollAdditionInput { maidProfileId: string; weekStart: string; amount: number; reason: string }
+export interface ManualPayrollAddition extends ManualPayrollAdditionInput { id: string; availableWeekStart: string }
 export interface StartPayrollInput {
   maidProfileId: string; weekStart: string; expectedVersion: number; idempotencyKey: string;
 }
@@ -96,12 +98,13 @@ export interface PaymentPaidInput extends PaymentAttemptInput {
 }
 export interface PaymentReopenInput extends PaymentAttemptInput { reasonCode: 'NO_TRANSFER_CONFIRMED' }
 export interface PayrollAdjustmentProjection extends PayrollAdjustmentEntry {
-  maidProfileId: string; bookVersion: number; currency: 'KRW'; rootEarningId: string;
+  maidProfileId: string; bookVersion: number; currency: 'KRW'; rootEarningId?: string; manualAdditionId?: string;
   correctionOfEarningId?: string | undefined; correctionOfAdjustmentId?: string | undefined;
   reversalOfEarningId?: string | undefined; reversalOfAdjustmentId?: string | undefined;
   lateCarriedEarningId?: string | undefined; createdAt: string;
 }
 export interface PayrollService {
+  createManualAddition(actor: Actor, input: ManualPayrollAdditionInput, key: string): Promise<ManualPayrollAddition>;
   getRemittanceMarker(actor: Actor, input: RemittanceInput): Promise<RemittanceProjection>;
   setRemittanceMarker(actor: Actor, input: RemittanceSetInput): Promise<RemittanceProjection>;
   reconfirmRemittanceMarker(actor: Actor, input: RemittanceCommand): Promise<RemittanceProjection>;
@@ -195,18 +198,20 @@ function lateEarning(value: unknown): PayrollLateEarning {
 function adjustment(value: unknown): PayrollAdjustmentEntry {
   const row = object(value);
   const reasonCode = text(row.reasonCode);
-  if (!['earning_correction', 'adjustment_correction', 'earning_reversal', 'adjustment_reversal', 'late_earning_carry', 'performer_transfer_out', 'performer_transfer_in'].includes(reasonCode)) throw payrollDatabaseError(null);
+  if (!['earning_correction', 'adjustment_correction', 'earning_reversal', 'adjustment_reversal', 'late_earning_carry', 'performer_transfer_out', 'performer_transfer_in', 'MANUAL_PAYROLL_ADDITION'].includes(reasonCode)) throw payrollDatabaseError(null);
   return { adjustmentId: uuid(row.adjustmentId), availableWeekStart: date(row.availableWeekStart),
     amount: signedInteger(row.amount), reasonCode: reasonCode as PayrollAdjustmentReason,
-    alreadyClaimed: boolean(row.alreadyClaimed) };
+    alreadyClaimed: boolean(row.alreadyClaimed),
+    ...(reasonCode === 'MANUAL_PAYROLL_ADDITION' ? { reason: text(row.reason), weekStart: date(row.weekStart),
+      paidWeekStart: row.paidWeekStart === null ? null : date(row.paidWeekStart) } : {}) };
 }
 function adjustmentProjection(value: unknown): PayrollAdjustmentProjection {
   const row = object(value);
   const entry = adjustment({ ...row, alreadyClaimed: false });
   const optionalUuid = (key: string): string | undefined => row[key] === undefined ? undefined : uuid(row[key]);
-  if (row.currency !== 'KRW') throw payrollDatabaseError(null);
+  if (row.currency !== 'KRW' || (row.rootEarningId === undefined) === (row.manualAdditionId === undefined)) throw payrollDatabaseError(null);
   return { ...entry, maidProfileId: uuid(row.maidProfileId), bookVersion: integer(row.bookVersion),
-    currency: 'KRW', rootEarningId: uuid(row.rootEarningId),
+    currency: 'KRW', ...(row.manualAdditionId === undefined ? { rootEarningId: uuid(row.rootEarningId) } : { manualAdditionId: uuid(row.manualAdditionId) }),
     correctionOfEarningId: optionalUuid('correctionOfEarningId'),
     correctionOfAdjustmentId: optionalUuid('correctionOfAdjustmentId'),
     reversalOfEarningId: optionalUuid('reversalOfEarningId'),
@@ -301,6 +306,10 @@ function cursorPosition(hasMore: boolean, earnedOn: string | null, earningId: st
 export function payrollDatabaseError(error: { message?: string } | null): AppError {
   const message = error?.message ?? '';
   const mappings: Array<[string, number, string, string]> = [
+    ['PAYROLL_ADDITION_INVALID', 400, 'PAYROLL_ADDITION_INVALID', '금액과 지급 사유를 확인해 주세요.'],
+    ['PAYROLL_AMOUNT_LIMIT_EXCEEDED', 409, 'PAYROLL_AMOUNT_LIMIT_EXCEEDED', '주급 금액이 허용 범위를 초과합니다.'],
+    ['SESSION_REVOKED', 401, 'SESSION_REVOKED', '로그인 세션이 만료되었습니다.'],
+    ['PASSWORD_CHANGE_REQUIRED', 403, 'PASSWORD_CHANGE_REQUIRED', '비밀번호 변경이 필요합니다.'],
     ['PAYROLL_ACCESS_REQUIRED', 403, 'PAYROLL_ACCESS_REQUIRED', '주급 조회 권한이 필요합니다.'],
     ['ADMIN_REQUIRED', 403, 'ADMIN_REQUIRED', '관리자만 주급 지급 처리를 시작할 수 있습니다.'],
     ['PAYROLL_MAID_NOT_FOUND', 404, 'PAYROLL_MAID_NOT_FOUND', '메이드 계정을 찾을 수 없습니다.'],
@@ -478,6 +487,20 @@ export class SupabasePayrollService implements PayrollService {
     if (error || !data) throw payrollDatabaseError(error);
     const row = object(data);
     return this.projectCycle(row, actor, date(row.weekStart));
+  }
+
+  async createManualAddition(actor: Actor, input: ManualPayrollAdditionInput, key: string): Promise<ManualPayrollAddition> {
+    payrollAdmin(actor);
+    const { data, error } = await this.clients.admin.rpc('create_manual_payroll_addition', {
+      p_actor_profile_id: actor.profileId, p_session_id: payrollAdjustmentBookSessionId(actor),
+      p_maid_profile_id: input.maidProfileId, p_week_start: input.weekStart, p_amount: input.amount, p_reason: input.reason,
+      p_idempotency_key: key, p_request_hash: requestHash({ command: 'payroll.manual_addition', actorProfileId: actor.profileId, ...input })
+    });
+    if (error || !data) throw payrollDatabaseError(error);
+    const row = object(object(data).addition);
+    if (row.maidProfileId !== input.maidProfileId || row.weekStart !== input.weekStart ||
+        row.amount !== input.amount || row.reason !== input.reason) throw payrollDatabaseError(null);
+    return { ...input, id: uuid(row.id), availableWeekStart: date(row.availableWeekStart) };
   }
 
   async start(actor: Actor, input: StartPayrollInput): Promise<PayrollCycleProjection> {
