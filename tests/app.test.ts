@@ -683,6 +683,7 @@ function services(): AppServices {
       reconfirmRemittanceMarker: vi.fn(), listRemittanceMarkerHistory: vi.fn(),
       listWorkDetails: vi.fn(),
       getAdjustmentBook: vi.fn(),
+      createManualAddition: vi.fn(),
       list: vi.fn(async () => ({ payroll: [], nextCursor: null })),
       get: vi.fn(),
       listEntries: vi.fn(async () => ({

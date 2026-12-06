@@ -2,6 +2,7 @@ import {
   carryForwardPayroll,
   carryLatePayrollEarning,
   correctPayrollAdjustment,
+  createManualPayrollAddition,
   getPayrollAdjustmentBook,
   getPayrollCycle,
   listPayroll,
@@ -585,6 +586,50 @@ Deno.test("payroll payment results canonicalize references and reject client evi
       );
     }
   }
+});
+
+Deno.test("manual pay accepts a zero-cleaning week and replays the same normalized command", async () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const body = {
+    maidProfileId: maid.profileId,
+    weekStart: "2026-09-28",
+    amount: 3500,
+    reason: "추가 작업",
+  };
+  const addition = {
+    ...body,
+    id: bookSessionId,
+    availableWeekStart: "2026-10-05",
+  };
+  for (let i = 0; i < 2; i++) {
+    const request = new Request(
+      "http://localhost/v1/payroll/manual-additions",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "synthetic-addition-01",
+        },
+        body: JSON.stringify({ ...body, reason: "  추가 작업  " }),
+      },
+    );
+    const result = await createManualPayrollAddition(
+      request,
+      clients(calls, { addition }),
+      admin,
+      bookSessionId,
+    );
+    assert(
+      result.addition.amount === 3500 &&
+        result.addition.availableWeekStart === "2026-10-05",
+      "deferred receipt",
+    );
+  }
+  assert(
+    calls.length === 2 && calls[0][0] === "create_manual_payroll_addition" &&
+      JSON.stringify(calls[0]) === JSON.stringify(calls[1]),
+    "same actor, session, hash and key",
+  );
 });
 
 Deno.test("payroll adjustment commands keep typed source and fixed command hashes", async () => {

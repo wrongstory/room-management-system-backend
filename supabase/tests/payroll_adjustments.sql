@@ -386,5 +386,135 @@ select throws_ok($$update public.payroll_adjustments set amount=1$$,'55000','PAY
 select throws_ok($$delete from public.payroll_offset_settlements$$,'55000','PAYROLL_LEDGER_IMMUTABLE',
   'offset settlements are append-only');
 
+-- Use an otherwise empty historical week so a standalone entitlement has
+-- to survive both the existing statement projection and the payment writer.
+create function pg_temp.add_manual(p_week integer,p_amount integer,p_key text,p_reason text default '이사 지원')
+returns jsonb language sql as $$
+  select public.create_manual_payroll_addition(pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(10),
+    pg_temp.week(p_week),p_amount,p_reason,p_key,repeat('c',64))
+$$;
+create function pg_temp.manual_entries(p_actor integer,p_week integer)
+returns jsonb language sql as $$
+  select public.list_payroll_entries_page(pg_temp.pid(p_actor),pg_temp.week(p_week),pg_temp.pid(10),'adjustments')->'entries'
+$$;
+create temporary table manual_results(label text primary key,result jsonb);
+insert into manual_results values('first',pg_temp.add_manual(-42,8500,'manual-empty-week'));
+select is(pg_temp.add_manual(-42,8500,'manual-empty-week'),(select result from manual_results where label='first'),
+  'identical retried manual addition returns its original receipt');
+select throws_ok($$select pg_temp.add_manual(-42,8501,'manual-empty-week')$$,'23505','IDEMPOTENCY_KEY_REUSED',
+  'even a reused caller hash cannot substitute another amount for the original receipt');
+select is((select count(*) from public.audit_events where entity_id=(select (result#>>'{addition,id}')::uuid
+  from manual_results where label='first') and event_type='payroll.manual_addition'),1::bigint,'one addition emits one audit');
+select ok((select not (after_state ? 'reason') from public.audit_events where entity_id=(select (result#>>'{addition,id}')::uuid
+  from manual_results where label='first') and event_type='payroll.manual_addition'),'audit projection omits free text');
+select ok(private.project_payroll_cycle_bounded(pg_temp.week(-42),pg_temp.pid(10),1) @>
+  '{"adjustmentCount":1,"adjustmentAmount":8500,"payableAmount":8500,"itemCount":0,"totalAmount":0}'::jsonb,
+  'zero cleaning earnings and no persisted cycle still project the exact amount once');
+select is((select count(*) from public.payroll_cycles where week_start=pg_temp.week(-42) and maid_profile_id=pg_temp.pid(10)),
+  0::bigint,'no fictitious cycle is created for an open-week addition');
+select ok(pg_temp.manual_entries(10,-42) @> jsonb_build_array(jsonb_build_object('reasonCode','MANUAL_PAYROLL_ADDITION',
+  'amount',8500,'reason','이사 지원','alreadyClaimed',false,'weekStart',pg_temp.week(-42),'availableWeekStart',pg_temp.week(-42),
+  'paidWeekStart',null)),'maid sees the reason, amount and dates even in a zero-cleaning week');
+select is(pg_temp.manual_entries(1,-42),pg_temp.manual_entries(10,-42),'admin sees the same statement details');
+select throws_ok($$select pg_temp.manual_entries(3,-42)$$,'42501','PAYROLL_ACCESS_REQUIRED','another maid cannot read the reason');
+select throws_ok($$select public.create_manual_payroll_addition(pg_temp.pid(3),pg_temp.pid(903),pg_temp.pid(10),
+  pg_temp.week(-42),1,'denied','manual-add-denied',repeat('a',64))$$,'42501','ADMIN_REQUIRED','a maid cannot create additions');
+select throws_ok($$select public.create_manual_payroll_addition(pg_temp.pid(1),pg_temp.pid(903),pg_temp.pid(10),
+  pg_temp.week(-42),1,'denied','manual-add-denied',repeat('a',64))$$,'42501','SESSION_REVOKED','actor must own the session');
+select throws_ok($$select pg_temp.add_manual(-42,0,'manual-invalid-amount')$$,'22023','PAYROLL_ADDITION_INVALID','reject zero KRW');
+select throws_ok($$select pg_temp.add_manual(-42,2,'manual-invalid-reason','  ')$$,'22023','PAYROLL_ADDITION_INVALID','reject blank reason');
+select throws_ok($$select public.create_manual_payroll_addition(pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(10),
+  pg_temp.week(-42)+1,1000,'test','manual-non-monday',repeat('a',64))$$,'22023','PAYROLL_WEEK_MUST_START_MONDAY',
+  'reject a target date that is not a week start');
+select throws_ok($$select pg_temp.add_manual(1,10,'manual-future-week')$$,'22023','PAYROLL_WEEK_NOT_CLOSED',
+  'write uses the same week range as the existing statements');
+select throws_ok($$select pg_temp.add_manual(-42,2147483647,'manual-overflow')$$,'22003','PAYROLL_AMOUNT_LIMIT_EXCEEDED',
+  'reject additions that cannot settle in the integer payment snapshot');
+select lives_ok($$select public.start_payroll_cycle(pg_temp.pid(1),pg_temp.pid(10),pg_temp.week(-42),0,
+  'manual-empty-start',repeat('e',64))$$,'a standalone addition can be claimed without any cleaning');
+select lives_ok($$select pg_temp.resolve_historical_cycle(10,pg_temp.week(-42))$$,'manual-only week can complete payment');
+insert into manual_results values('deferred',pg_temp.add_manual(-42,2500,'manual-paid-week','야간 지원'));
+select ok((select result#>>'{addition,availableWeekStart}'=pg_temp.week(-41)::text from manual_results where label='deferred'),
+  'paid target week defers only the new addition to its next open week');
+select ok(private.project_payroll_cycle_bounded(pg_temp.week(-42),pg_temp.pid(10),1) @>
+  '{"status":"paid","lockedAmount":8500,"payableAmount":8500,"adjustmentCount":1}'::jsonb,
+  'amount and claim count of the original paid snapshot stay fixed');
+select ok(private.project_payroll_cycle_bounded(pg_temp.week(-41),pg_temp.pid(10),1) @>
+  '{"adjustmentCount":1,"payableAmount":2500,"itemCount":0}'::jsonb,'deferred difference is payable exactly once');
+select ok(pg_temp.manual_entries(10,-42) @> jsonb_build_array(jsonb_build_object('reason','야간 지원','alreadyClaimed',false,
+  'weekStart',pg_temp.week(-42),'availableWeekStart',pg_temp.week(-41),'paidWeekStart',null)),
+  'paid historical statement also shows the unpaid deferred difference and its payable week');
+select ok(pg_temp.manual_entries(1,-41) @> jsonb_build_array(jsonb_build_object('amount',2500,'reason','야간 지원')),
+  'the available week item identifies the same reason');
+select is(jsonb_array_length(pg_temp.manual_entries(1,-42)),2,'deferred detail appears once per view');
+select lives_ok($$select public.start_payroll_cycle(pg_temp.pid(1),pg_temp.pid(10),pg_temp.week(-41),0,
+  'manual-next-start',repeat('d',64))$$,'can pay the deferred difference');
+select lives_ok($$select public.record_payroll_payment_paid(pg_temp.pid(1),(
+  select a.id from public.payroll_payment_attempts a join public.payroll_cycles c on c.id=a.payroll_cycle_id
+  where c.maid_profile_id=pg_temp.pid(10) and c.week_start=pg_temp.week(-41)),
+  1,'bank_transfer','MANUAL.SUPP.41','manual-next-paid',repeat('a',64))$$,'deferred difference completes a separate payment');
+select ok(pg_temp.manual_entries(10,-42) @> jsonb_build_array(jsonb_build_object('reason','야간 지원','alreadyClaimed',true,
+  'paidWeekStart',pg_temp.week(-41))),'original statement can distinguish claimed/paying from actually paid');
+select is((select count(*) from public.payroll_adjustment_items where adjustment_id in (
+  select (result#>>'{addition,id}')::uuid from manual_results)),2::bigint,'one claim for each independent addition');
+select lives_ok($$select public.record_payroll_correction(pg_temp.pid(1),null,(
+  select (result#>>'{addition,id}')::uuid from manual_results where label='deferred'),-700,(
+  select version from public.payroll_adjustment_books where maid_profile_id=pg_temp.pid(10)),
+  'manual-correction',repeat('f',64))$$,'a manual entitlement can be corrected by an appended signed row');
+select throws_ok($$select public.record_payroll_correction(pg_temp.pid(1),null,(
+  select (result#>>'{addition,id}')::uuid from manual_results where label='deferred'),-1900,(
+  select version from public.payroll_adjustment_books where maid_profile_id=pg_temp.pid(10)),
+  'manual-correction-negative',repeat('b',64))$$,'23514','PAYROLL_ROOT_ENTITLEMENT_NEGATIVE',
+  'manual corrections cannot drive their independent entitlement below zero');
+select ok(not has_function_privilege('authenticated','public.create_manual_payroll_addition(uuid,uuid,uuid,date,integer,text,text,text)','execute')
+  and has_function_privilege('service_role','public.create_manual_payroll_addition(uuid,uuid,uuid,date,integer,text,text,text)','execute'),
+  'manual write is restricted to the trusted server');
+select pg_temp.add_earning(405,10,pg_temp.week(-39)+2,12000);
+select pg_temp.add_manual(-39,3500,'manual-mixed-week');
+select ok(private.project_payroll_cycle_bounded(pg_temp.week(-39),pg_temp.pid(10),1) @>
+  '{"itemCount":1,"totalAmount":12000,"adjustmentCount":1,"adjustmentAmount":3500,"payableAmount":15500}'::jsonb,
+  'a normal cleaning and a standalone addition coexist and reconcile to the payable amount');
+select is(jsonb_array_length(pg_temp.manual_entries(10,-39)),1,'mixed week exposes one separate manual amount');
+select throws_ok($$insert into public.payroll_adjustments(maid_profile_id,book_version,amount,reason_code,root_earning_id,
+  correction_of_earning_id,available_week_start,created_by) values(pg_temp.pid(10),99999,1,'unrecognized',pg_temp.pid(5405),
+  pg_temp.pid(5405),pg_temp.week(-39),pg_temp.pid(1))$$,'23514',null,'unknown discriminator cannot enter the ledger');
+select throws_ok($$insert into public.payroll_adjustments(maid_profile_id,book_version,amount,reason_code,root_earning_id,
+  correction_of_adjustment_id,available_week_start,created_by) values(pg_temp.pid(10),99999,1,'adjustment_correction',
+  pg_temp.pid(5405),(select (result#>>'{addition,id}')::uuid from manual_results where label='first'),
+  pg_temp.week(-39),pg_temp.pid(1))$$,'23514','PAYROLL_SOURCE_MISMATCH','cannot attach an earning root to a manual adjustment');
+select pg_temp.add_manual(-35,5000,'manual-check-starting-fee');
+select public.start_payroll_cycle(pg_temp.pid(1),pg_temp.pid(10),pg_temp.week(-35),0,
+  'manual-check-start',repeat('1',64));
+create temp table manual_attempt as select a.id from public.payroll_payment_attempts a join public.payroll_cycles c
+  on c.id=a.payroll_cycle_id where c.week_start=pg_temp.week(-35) and c.maid_profile_id=pg_temp.pid(10);
+select public.record_payroll_payment_check(pg_temp.pid(1),(select id from manual_attempt),1,
+  'TRANSFER_RESULT_UNCERTAIN','manual-mark-check',repeat('1',64));
+select is((pg_temp.add_manual(-35,700,'manual-during-check')#>>'{addition,availableWeekStart}')::date,pg_temp.week(-34),
+  'unresolved transfer result routes the difference to the next open week');
+select public.reopen_payroll_payment_attempt(pg_temp.pid(1),(select id from manual_attempt),2,
+  'NO_TRANSFER_CONFIRMED','manual-reopen-check',repeat('2',64));
+select is((pg_temp.add_manual(-35,800,'manual-after-reopen')#>>'{addition,availableWeekStart}')::date,pg_temp.week(-35),
+  'confirmed no transfer permits new amounts on the reopened week');
+select ok(private.project_payroll_cycle_bounded(pg_temp.week(-35),pg_temp.pid(10),1) @>
+  '{"status":"open","adjustmentAmount":5800,"payableAmount":5800}'::jsonb,
+  'reopening includes the previously claimed 5000 and new 800 only');
+select is((select locked_amount from public.payroll_payment_attempts where id=(select id from manual_attempt)),5000,
+  'the first transfer attempt retains its original locked amount');
+select is((pg_temp.add_manual(-35,700,'manual-during-check')#>>'{addition,availableWeekStart}')::date,pg_temp.week(-34),
+  'an existing receipt keeps its assigned week even after the transfer is reopened');
+select public.carry_forward_payroll_cycle(pg_temp.pid(1),pg_temp.pid(10),pg_temp.week(-31),0,
+  'manual-empty-offset',repeat('1',64));
+select is((pg_temp.add_manual(-31,400,'manual-after-offset')#>>'{addition,availableWeekStart}')::date,pg_temp.week(-30),
+  'a zero-sum offset settlement freezes even an OPEN cycle');
+insert into auth.sessions(id,user_id) values(pg_temp.pid(910),pg_temp.pid(110));
+set local role authenticated;
+set local request.jwt.claims='{"sub":"10200000-0000-4000-8000-000000000110","session_id":"10200000-0000-4000-8000-000000000910"}';
+select is((select count(*) from public.payroll_adjustments where manual_reason='야간 지원'),1::bigint,
+  'an authenticated maid can read her own manual reason directly under RLS');
+set local request.jwt.claims='{"sub":"10200000-0000-4000-8000-000000000103","session_id":"10200000-0000-4000-8000-000000000903"}';
+select is((select count(*) from public.payroll_adjustments where manual_reason='야간 지원'),0::bigint,
+  'table-level RLS also hides another maid’s manual reason');
+reset role;
+
 select * from finish();
 rollback;

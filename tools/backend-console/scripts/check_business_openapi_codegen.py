@@ -46,6 +46,56 @@ print('Python complaint intake codegen: both typed request variants serialize co
     subprocess.run([sys.executable, "-c", source, str(destination)], check=True)  # noqa: S603
 
 
+def check_manual_payroll_addition_roundtrip(destination: Path) -> None:
+    source = """\
+import sys
+from datetime import date
+from uuid import UUID
+
+sys.path.insert(0, sys.argv[1])
+from generated.api.payroll.create_manual_payroll_addition import _get_kwargs
+from generated.models.manual_payroll_addition_request import ManualPayrollAdditionRequest
+from generated.models.manual_payroll_addition_envelope import ManualPayrollAdditionEnvelope
+from generated.models.payroll_adjustment import PayrollAdjustment
+
+identifier = str(UUID(int=1))
+payload = {
+    "maidProfileId": identifier,
+    "weekStart": "2026-11-02",
+    "amount": 7300,
+    "reason": "training",
+}
+req = ManualPayrollAdditionRequest.from_dict(payload)
+assert req.week_start == date(2026, 11, 2)
+assert _get_kwargs(body=req, idempotency_key="payroll-addition-check")["json"] == payload
+receipt = {"addition": {**payload, "id": identifier, "availableWeekStart": "2026-11-09"}}
+response = ManualPayrollAdditionEnvelope.from_dict(receipt)
+assert response.addition.available_week_start == date(2026, 11, 9) and response.to_dict() == receipt
+common = {
+    "adjustmentId": identifier,
+    "maidProfileId": identifier,
+    "bookVersion": 1,
+    "availableWeekStart": "2026-11-09",
+    "amount": 7300,
+    "currency": "KRW",
+    "alreadyClaimed": False,
+    "createdAt": "2026-11-09T09:00:00+00:00",
+}
+for root, reason in [
+    ("manualAdditionId", "MANUAL_PAYROLL_ADDITION"),
+    ("rootEarningId", "earning_correction"),
+]:
+    data = {**common, root: identifier, "reasonCode": reason}
+    adjustment = PayrollAdjustment.from_dict(data)
+    assert adjustment.to_dict() == data
+    assert getattr(
+        adjustment, "manual_addition_id" if root == "manualAdditionId" else "root_earning_id"
+    ) == UUID(identifier)
+print("Python manual payroll codegen: typed request, both payroll roots and settlement week PASS")
+"""
+    subprocess.run([sys.executable, "-c", source, str(destination)], check=True)  # noqa: S603
+
+
 def check_reset_preview_roundtrip(repository_root: Path, destination: Path) -> None:
     node = shutil.which("node")
     if not node:
@@ -195,8 +245,12 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 377
-        or len(set(codes)) != 377
+        len(codes) != 379
+        or len(set(codes)) != 379
+        or not {
+            "PAYROLL_ADDITION_INVALID",
+            "PAYROLL_AMOUNT_LIMIT_EXCEEDED",
+        }.issubset(codes)
         or "ATTEMPT_SUMMARY_QUERY_FAILED" not in codes
         or not {"INVALID_COMPLAINT_SOURCE_QUERY", "COMPLAINT_SOURCE_NOT_INSPECTED"}.issubset(codes)
         or not {"INVALID_ROOM_IMPORT", "DEVELOPER_ROOM_CATALOG_FAILED"}.issubset(codes)
@@ -211,7 +265,7 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
             "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록·"
-            "컴플레인 접수 오류를 포함해 376개여야 합니다."
+            "신규 업무 오류를 포함해 379개여야 합니다."
         )
 
 
@@ -707,8 +761,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 173:
-        raise RuntimeError("전체 source OpenAPI path 수가 173개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 174:
+        raise RuntimeError("전체 source OpenAPI path 수가 174개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -717,8 +771,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 188:
-        raise RuntimeError("전체 source OpenAPI operation 수가 188개와 다릅니다.")
+    if operation_count != 189:
+        raise RuntimeError("전체 source OpenAPI operation 수가 189개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),
@@ -1118,6 +1172,7 @@ def main() -> None:
                 raise RuntimeError(f"사진 템플릿 게시 codegen 필드가 누락됐습니다: {field}")
         check_template_permutation_roundtrip(npm, repository_root, destination)
         check_complaint_create_roundtrip(destination)
+        check_manual_payroll_addition_roundtrip(destination)
         check_reset_preview_roundtrip(repository_root, destination)
         check_room_type_fee_roundtrip(destination)
         check_room_ready_roundtrip(destination)

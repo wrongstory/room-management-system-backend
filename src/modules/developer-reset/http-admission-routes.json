@@ -1583,5 +1583,20 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "ROOM_CATALOG_IMPORT_632"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/payroll/manual-additions",
+    "routeId": "createManualPayrollAddition",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "create_manual_payroll_addition",
+    "commandName": "payroll.manual_addition",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "MANUAL_PAYROLL_ADDITION_658"
   }
 ]

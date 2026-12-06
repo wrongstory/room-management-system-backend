@@ -128,6 +128,7 @@ import {
   carryForwardPayroll,
   carryLatePayrollEarning,
   correctPayrollAdjustment,
+  createManualPayrollAddition,
   getPayrollAdjustmentBook,
   getPayrollCycle,
   listPayroll,
@@ -1824,6 +1825,18 @@ async function handleApiRequestCore(
       };
       assertPayrollResponseSize(response);
       return jsonResponse(response, 200, corsHeaders);
+    }
+    if (request.method === "POST" && path === "/v1/payroll/manual-additions") {
+      const result = await createManualPayrollAddition(
+        request,
+        clients,
+        actor,
+        verifiedRequestSessionId(request),
+      );
+      return jsonResponse(result, 201, {
+        ...corsHeaders,
+        "cache-control": "no-store",
+      });
     }
     if (request.method === "POST" && path === "/v1/payroll/start") {
       const response = { payroll: await startPayroll(request, clients, actor) };

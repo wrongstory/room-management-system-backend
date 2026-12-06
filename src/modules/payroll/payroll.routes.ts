@@ -182,6 +182,17 @@ export function createPayrollRoutes(service: PayrollService): FastifyPluginAsync
       return response;
     });
 
+    app.post('/manual-additions', { preHandler: admin }, async (request, reply) => {
+      requireExactQuery(request, []);
+      const input = z.object({
+        maidProfileId: z.uuid().transform(value => value.toLowerCase()), weekStart: dateSchema,
+        amount: z.int().positive().max(2147483647),
+        reason: z.string().trim().min(1).max(200).refine(value => !/\p{Cc}/u.test(value))
+      }).strict().parse(request.body);
+      const addition = await service.createManualAddition(request.actor, input, idempotencyKey(request));
+      return reply.code(201).send({ addition });
+    });
+
     app.post('/start', { preHandler: admin }, async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
       requireExactQuery(request, []);
