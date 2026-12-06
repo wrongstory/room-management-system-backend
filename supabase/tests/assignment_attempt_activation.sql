@@ -57,7 +57,10 @@ end;
 $$;
 
 -- Today, tomorrow, inactive maid, past unassigned and past notified fixtures.
-select pg_temp.add_target(1,'notified','2037-10-01','2037-10-01 09:00+09','2037-10-01 15:00+09');
+set local role service_role;
+select lives_ok($$select pg_temp.add_target(1,'notified','2037-10-01','2037-10-01 09:00+09','2037-10-01 15:00+09')$$,
+  'service role inserts a notified ordinary cleaning assignment');
+reset role;
 select pg_temp.add_target(2,'notified','2037-10-02','2037-10-02 09:00+09','2037-10-02 15:00+09');
 select pg_temp.add_target(3,'notified','2037-10-01','2037-10-01 09:00+09','2037-10-01 15:00+09',null,4);
 update public.profiles set status='inactive' where id=pg_temp.pid(4);
@@ -130,28 +133,28 @@ select is((select count(*)::int from public.cleaning_target_schedule_revisions
   where cleaning_target_id=pg_temp.pid(304) and reason_code='ROLLED_OVER_UNASSIGNED'),1,
   'midnight appends one schedule revision');
 select ok((select original_service_date='2037-09-30' and effective_service_date='2037-09-30'
-  and carryover_count=1 and status='unassigned' from public.cleaning_targets where id=pg_temp.pid(305)),
-  'past notified target retains source schedule and releases responsibility');
-select ok((select not is_current and ended_at is not null
+  and carryover_count=0 and status='notified' from public.cleaning_targets where id=pg_temp.pid(305)),
+  'past notified target retains both original work date and responsibility');
+select ok((select is_current and ended_at is null and revision=2
   from public.cleaning_assignments where id=pg_temp.pid(405)),
-  'past notified assignment is retained as history');
-select is((select count(*)::int from public.cleaning_attempts where cleaning_target_id=pg_temp.pid(305) and status='scheduled'),0,
-  'scheduler does not activate yesterday responsibility');
-select ok((select value->>'rolledOverCount'='3' and jsonb_array_length(value->'rolloverResults')=3 from run_results where label='today'),
-  'rollover response reports unassigned, notified and scheduled cases');
-select ok((select resolved_at is not null from public.notifications where dedupe_key='activation-old-notice'),
-  'rollover resolves the old assignment notice');
+  'past notified assignment remains the current revision');
+select is((select count(*)::int from public.cleaning_attempts where cleaning_target_id=pg_temp.pid(305) and status='scheduled' and assignment_id=pg_temp.pid(405)),1,
+  'scheduler activates yesterday responsibility on its original assignment');
+select ok((select value->>'rolledOverCount'='1' and jsonb_array_length(value->'rolloverResults')=1 from run_results where label='today'),
+  'rollover response includes only the unpublished work');
+select ok((select resolved_at is null from public.notifications where dedupe_key='activation-old-notice'),
+  'retained assignment notice stays actionable');
 select is((select count(*)::int from public.notifications where cleaning_target_id=pg_temp.pid(305)
-  and category='cleaning_assignment_rolled_over'),1,'midnight emits one typed rollover notification');
+  and category='cleaning_assignment_rolled_over'),0,'midnight emits no false rollover notification');
 select is((select count(*)::int from private.notification_delivery_outbox outbox join public.notifications notice
   on notice.id=outbox.notification_id where notice.cleaning_target_id=pg_temp.pid(305)
-  and notice.category='cleaning_assignment_rolled_over'),1,'midnight enqueues one typed rollover push for the notified maid');
+  and notice.category='cleaning_assignment_rolled_over'),0,'midnight does not enqueue a removal push for the retained maid');
 select ok((select effective_service_date='2037-09-30' and carryover_count=0 from public.cleaning_targets
   where id=pg_temp.pid(306)),'physical upload workflow is excluded from rollover');
 select is((select count(*)::int from public.cleaning_targets
   where id=any(array[pg_temp.pid(320),pg_temp.pid(321),pg_temp.pid(322),pg_temp.pid(323),pg_temp.pid(324)])
-    and effective_service_date='2037-09-30' and carryover_count=0 and status='notified'),4,
-  'four physical workflow statuses are excluded; scheduled is retired');
+    and effective_service_date='2037-09-30' and carryover_count=0 and status='notified'),5,
+  'scheduled and four physical workflow stages all remain assigned');
 
 -- Once the earlier room workflow is terminal, the unchanged notified revision can activate.
 update public.cleaning_attempts set status='approved' where id=pg_temp.pid(506);
@@ -172,7 +175,7 @@ select is((select count(*)::int from public.cleaning_target_schedule_revisions
   'retry retains exactly one rollover revision');
 select is((select count(*)::int from private.notification_delivery_outbox outbox join public.notifications notice
   on notice.id=outbox.notification_id where notice.cleaning_target_id=pg_temp.pid(305)
-  and notice.category='cleaning_assignment_rolled_over'),1,'receipt replay does not duplicate the rollover push');
+  and notice.category='cleaning_assignment_rolled_over'),0,'receipt replay creates no false rollover push');
 select throws_ok($$select public.process_due_assignment_lifecycle(
   pg_temp.pid(1),'2037-10-01 11:00+09','activation-run-today',repeat('b',64)
 )$$,'23505','IDEMPOTENCY_KEY_REUSED','same key with a different hash is rejected');
@@ -185,13 +188,13 @@ insert into run_results values (
 select is((select count(*)::int from public.cleaning_attempts where cleaning_target_id=pg_temp.pid(302)),1,
   'tomorrow target activates when its KST service date arrives');
 
--- Reclean only activates for the immutable original rejected maid and zero fee.
-select pg_temp.add_target(8,'notified','2037-10-03','2037-10-03 08:00+09','2037-10-03 10:00+09',30);
+-- Reclean preserves the original rejected performer and zero fee without an explicit correction.
+select pg_temp.add_target(8,'notified','2037-10-03','2037-10-03 08:00+09','2037-10-03 10:00+09',30,3);
 insert into public.cleaning_attempts(
   id,cleaning_target_id,assignment_id,maid_profile_id,attempt_number,status,assignment_revision,
   ended_at,end_reason,template_snapshot,room_snapshot
 ) values (
-  pg_temp.pid(508),pg_temp.pid(308),pg_temp.pid(408),pg_temp.pid(2),1,'rejected',2,
+  pg_temp.pid(508),pg_temp.pid(308),pg_temp.pid(408),pg_temp.pid(3),1,'rejected',2,
   '2037-10-03 10:00+09','INSPECTION_REJECTED',jsonb_build_object('durationMinutes',60),jsonb_build_object('fixture',8)
 );
 update public.cleaning_assignments set is_current=false,ended_at='2037-10-03 10:00+09',change_reason_code='INSPECTION_REJECTED'
@@ -199,7 +202,7 @@ where id=pg_temp.pid(408);
 insert into public.cleaning_submissions(
   id,cleaning_attempt_id,client_submission_id,version,status,photo_manifest,submitted_by
 ) values (
-  pg_temp.pid(608),pg_temp.pid(508),pg_temp.pid(708),1,'rejected','{}',pg_temp.pid(2)
+  pg_temp.pid(608),pg_temp.pid(508),pg_temp.pid(708),1,'rejected','{}',pg_temp.pid(3)
 );
 insert into public.inspection_decisions(id,submission_id,decision,reason_code,decided_by)
 values(pg_temp.pid(808),pg_temp.pid(608),'rejected','QUALITY_REWORK',pg_temp.pid(1));
@@ -210,20 +213,50 @@ insert into public.cleaning_targets(
   reclean_of_submission_id,reclean_of_inspection_decision_id
 ) select pg_temp.pid(309),room_id,'reclean','inspection_reclean','activation-reclean',
   '2037-10-03','2037-10-03','2037-10-03 11:00+09','2037-10-03 14:00+09','notified',2,
-  room_type_snapshot,0,template_snapshot,pg_temp.pid(1),pg_temp.pid(508),pg_temp.pid(2),
+  room_type_snapshot,0,template_snapshot,pg_temp.pid(1),pg_temp.pid(508),pg_temp.pid(3),
   pg_temp.pid(608),pg_temp.pid(808)
   from public.cleaning_targets where id=pg_temp.pid(308);
-insert into public.cleaning_assignments(
+set local role service_role;
+select lives_ok($$insert into public.cleaning_assignments(
   id,cleaning_target_id,maid_profile_id,sequence_number,revision,changed_by,notified_at
-) values (pg_temp.pid(409),pg_temp.pid(309),pg_temp.pid(2),99,2,pg_temp.pid(1),'2037-10-03 09:00+09');
+) values (pg_temp.pid(409),pg_temp.pid(309),pg_temp.pid(3),99,2,pg_temp.pid(1),'2037-10-03 09:00+09')$$,
+  'service role assigns inspection reclean to the original maid');
+reset role;
 select lives_ok($$select public.process_due_assignment_lifecycle(
   pg_temp.pid(1),'2037-10-03 12:00+09','activation-run-reclean',repeat('d',64)
 )$$,'reclean with original maid activates');
 select is((select count(*)::int from public.cleaning_attempts where cleaning_target_id=pg_temp.pid(309)),1,
   'reclean creates exactly one scheduled attempt');
-select throws_ok($$update public.cleaning_assignments set maid_profile_id=pg_temp.pid(3)
+set local role service_role;
+select throws_ok($$update public.cleaning_assignments set maid_profile_id=pg_temp.pid(2)
   where id=pg_temp.pid(409)$$,'23514','RECLEAN_MAID_IMMUTABLE',
-  'reclean assignment cannot be changed to another maid before activation');
+  'service role cannot change a reclean maid without a confirmed correction');
+reset role;
+
+-- The later occupancy probe needs this same reclean before it has started.
+savepoint late_reclean_execution;
+select is(private.rollover_assignment_midnight_at(pg_temp.pid(1),pg_temp.pid(309),'2037-10-11 09:00+09',2)->>'status',
+  'blocked','published inspection reclean retains its original notified owner for eight days');
+select lives_ok($$select private.execute_cleaning_attempt_at(pg_temp.pid(3),x.id,1,pg_temp.pid(409),2,
+    'late-reclean-start-eight-days',repeat('9',64),'start','2037-10-11 10:00+09')
+  from public.cleaning_attempts x where x.assignment_id=pg_temp.pid(409)$$,
+  'original reclean maid starts after a KST week boundary');
+select lives_ok($$select private.execute_cleaning_attempt_at(pg_temp.pid(3),x.id,2,pg_temp.pid(409),2,
+    'late-reclean-complete-eight-days',repeat('9',64),'complete_field_work','2037-10-11 10:30+09')
+  from public.cleaning_attempts x where x.assignment_id=pg_temp.pid(409)$$,
+  'late reclean retains its attempt and actual completion time');
+select ok((select x.status='field_completed' and x.field_completed_at='2037-10-11 10:30+09'
+  and t.effective_service_date='2037-10-03' and t.fee_snapshot=0 and a.is_current and a.maid_profile_id=pg_temp.pid(3)
+  from public.cleaning_attempts x join public.cleaning_targets t on t.id=x.cleaning_target_id
+  join public.cleaning_assignments a on a.id=x.assignment_id where a.id=pg_temp.pid(409)),
+  'late reclean completion leaves its source date, zero fee and assignment intact');
+rollback to savepoint late_reclean_execution;
+release savepoint late_reclean_execution;
+select ok((select t.status='notified' and x.status='scheduled' and a.is_current
+  from public.cleaning_targets t join public.cleaning_assignments a on a.cleaning_target_id=t.id
+  join public.cleaning_attempts x on x.assignment_id=a.id
+  where t.id=pg_temp.pid(309) and a.id=pg_temp.pid(409)),
+  'occupancy probe starts with the notified reclean and its scheduled attempt');
 
 -- Planned checkout remains attempt-zero until the same planned target is materialized.
 insert into public.cleaning_template_versions(
@@ -281,6 +314,14 @@ select is((select private.activate_cleaning_attempt_at(
   'manual checkout never activates the stale pre-checkout assignment identity');
 
 -- Ledger, privilege and immutability boundaries.
+select ok(not has_schema_privilege('service_role','private','USAGE'),
+  'service writes keep the existing private schema usage boundary');
+select ok(has_function_privilege(role_name,'private.is_corrected_performer(uuid,uuid,uuid,bigint)','EXECUTE')
+  = (role_name='service_role'),role_name||' corrected-performer helper EXECUTE matches the service boundary')
+from unnest(array['anon','authenticated','service_role']) role_name;
+select ok(not has_table_privilege(role_name,'private.cleaning_performer_corrections',
+  'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'),role_name||' cannot directly access the performer correction ledger')
+from unnest(array['anon','authenticated','service_role']) role_name;
 select ok((select count(*)>=2 from public.list_developer_audit_events(
   pg_temp.pid(5),array['assignment.attempt_activated','assignment.rolled_over']
 )),'developer projection includes successful activation events');
@@ -430,7 +471,7 @@ insert into run_results values('bounded-next',public.process_due_assignment_life
 select is((select count(*)::int from public.cleaning_attempts where cleaning_target_id=pg_temp.pid(1402)),1,
   'next invocation reaches overdue eligible work despite the blocked older page');
 select ok((select jsonb_array_length(value->'activationResults')<=100
-  and jsonb_array_length(value->'rolloverResults') between 1 and 100
+  and jsonb_array_length(value->'rolloverResults') between 0 and 100
   and (value->>'rolledOverCount')::integer=jsonb_array_length(value->'rolloverResults')
   from run_results where label='bounded-next'),'wraparound bounds activation and midnight rollover independently');
 select ok(not exists(select 1 from run_results r cross join lateral jsonb_array_elements(r.value->'rolloverResults') item

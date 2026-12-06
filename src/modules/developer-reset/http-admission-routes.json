@@ -858,7 +858,9 @@
     "authority": "ACTIVE_SESSION",
     "rpc": "create_complaint_case",
     "commandName": "complaint.create",
-    "rpcAliases": ["create_inspected_complaint_case"],
+    "rpcAliases": [
+      "create_inspected_complaint_case"
+    ],
     "bindings": {},
     "hashMode": "CALLER",
     "hashArgs": {},
@@ -1583,5 +1585,50 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "ROOM_CATALOG_IMPORT_632"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cleaning/performer-corrections/preview",
+    "routeId": "previewCleaningPerformerCorrection",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": null,
+    "commandName": null,
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "READ_ONLY",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "CLEANING_PERFORMER_CORRECTION_657"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/cleaning/performer-corrections",
+    "routeId": "confirmCleaningPerformerCorrection",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "confirm_cleaning_performer_correction",
+    "commandName": "cleaning.performer_correction",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "CLEANING_PERFORMER_CORRECTION_657"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/payroll/manual-additions",
+    "routeId": "createManualPayrollAddition",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "create_manual_payroll_addition",
+    "commandName": "payroll.manual_addition",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "MANUAL_PAYROLL_ADDITION_658"
   }
 ]

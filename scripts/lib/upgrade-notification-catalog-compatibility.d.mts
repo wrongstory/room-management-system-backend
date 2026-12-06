@@ -17,6 +17,7 @@ export function upgradeHistorySnapshotSql(
   shape: UpgradeHistoryShape[], expectedCount: number, excludeApprovedAddition?: boolean
 ): string;
 
+export const APPROVED_PERFORMER_NOTIFICATION_ROW: Readonly<Record<string, string | number | boolean>>;
 export const APPROVED_AVAILABILITY_NOTIFICATION_ROWS: ReadonlyArray<Readonly<Record<string, string | number | boolean>>>;
 
 export const APPROVED_ALL_PUSH_FAMILIES: ReadonlyArray<string>;

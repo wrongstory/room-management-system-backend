@@ -21,7 +21,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 export const DEFERRED_RESET_RELATION = 'private.room_fixed_memo_revisions';
 export const DEFERRED_TEST_PUSH = 'private.web_push_test_requests';
 export const DEFERRED_ROOM_IMPORT_KEY = 'private.room_import_signing_key';
-const deferredRelations = [DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY];
+export const DEFERRED_PERFORMER_LEDGER = 'private.cleaning_performer_corrections';
+const deferredRelations = [DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, DEFERRED_PERFORMER_LEDGER];
 const phases = new Set(['INPUT', 'CATALOG_STRUCTURE', 'DEFERRED_STRUCTURE', 'FULL_CATALOG_BLOCK',
   'REVIEWED_PLAN', 'PHOTO_HOLD', 'NEGATIVE_FIXTURES', 'ENVIRONMENT', 'CHECKPOINT', 'CATALOG_READ', 'SOURCE_RECHECK']);
 class FinalCatalogError extends Error {
@@ -89,6 +90,34 @@ function assertTestPushStructure(catalog) {
 }
 
 // Inspect relation metadata only. No signing value enters the row classification or read plan.
+function assertPerformerLedgerStructure(catalog) {
+  const name = DEFERRED_PERFORMER_LEDGER;
+  const table = catalog.relations.find(row => row.name === name);
+  const columns = [['id','uuid'],['cleaning_target_id','uuid'],['assignment_id','uuid'],['attempt_id','uuid',true],
+    ['submission_id','uuid',true],['previous_maid_id','uuid'],['new_maid_id','uuid'],['actor_id','uuid'],['reason','text'],
+    ['revision','int8'],['created_at','timestamptz'],['stage','text'],['source_week','date'],['settlement_week','date'],
+    ['previous_delta','int8'],['new_delta','int8']];
+  assert.deepEqual(table,{name,kind:'r',rls:true,forceRls:true,columns:columns.map(([name,type,nullable=false],i) =>
+    ({name,type:'pg_catalog.'+type,position:i+1,nullable})),keys:[{name:'cleaning_performer_corrections_pkey',columns:['id'],
+      primary:true,valid:true,immediate:true,partial:false,expressions:false}]});
+  const edges = catalog.foreignKeys.filter(fk => fk.source === name || fk.target === name);
+  const refs = [['cleaning_target_id','cleaning_targets'],['assignment_id','cleaning_assignments'],['attempt_id','cleaning_attempts'],
+    ['submission_id','cleaning_submissions'],['previous_maid_id','profiles'],['new_maid_id','profiles'],['actor_id','profiles']]
+    .map(([column,target]) => [name,column,'public.'+target]);
+  refs.push(['public.payroll_adjustments','performer_correction_id',name]);
+  assert.equal(edges.length, refs.length);
+  for (const [source,column,target] of refs) {
+    const fk = edges.find(row => row.source === source && row.target === target && row.sourceColumns[0] === column);
+    assert(fk);
+    const {definition: _definition,...structure} = fk;
+    assert.deepEqual(structure,{source,target,name:source.split('.')[1]+'_'+column+'_fkey',sourceColumns:[column],
+      targetColumns:['id'],targetKey:target.split('.')[1]+'_pkey',match:'s',onDelete:'a',onUpdate:'a',validated:true,
+      deferrable:false,initiallyDeferred:false});
+  }
+  const triggers = catalog.triggers.filter(trigger => trigger.relation === name);
+  assert.deepEqual(triggers.map(t => [t.name,t.enabled]),[['cleaning_performer_corrections_immutable','O']]);
+}
+
 function assertRoomImportKeyStructure(catalog) {
   const table = catalog.relations.find(row => row.name === DEFERRED_ROOM_IMPORT_KEY);
   assert.deepEqual(table, { name: DEFERRED_ROOM_IMPORT_KEY, kind: 'r', rls: true, forceRls: true,
@@ -138,6 +167,7 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
       if (deferredNames.has(DEFERRED_RESET_RELATION)) assertDeferredStructure(fullCatalog);
       if (deferredNames.has(DEFERRED_TEST_PUSH)) assertTestPushStructure(fullCatalog);
       if (deferredNames.has(DEFERRED_ROOM_IMPORT_KEY)) assertRoomImportKeyStructure(fullCatalog);
+      if (deferredNames.has(DEFERRED_PERFORMER_LEDGER)) assertPerformerLedgerStructure(fullCatalog);
       phase = 'FULL_CATALOG_BLOCK';
       assert.throws(() => createResetReadPlan(fullCatalog, fullBinding), /^Error: RESET_READ_PLAN_REJECTED$/u);
       const blocked = inspectResetProtectionPlan(syntheticFixture(fullCatalog, fullBinding));
@@ -153,7 +183,7 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
     phase = 'REVIEWED_PLAN';
     const { catalog, catalogFingerprint: reviewedCatalogFingerprint } = validateResetCatalog({ ...fullCatalog,
       relations: fullCatalog.relations.filter(table => !deferredNames.has(table.name)),
-      foreignKeys: fullCatalog.foreignKeys.filter(fk => !deferredNames.has(fk.source)),
+      foreignKeys: fullCatalog.foreignKeys.filter(fk => !deferredNames.has(fk.source) && fk.target !== DEFERRED_PERFORMER_LEDGER),
       triggers: fullCatalog.triggers.filter(trigger => !deferredNames.has(trigger.relation)) });
     assert.equal(catalogFingerprint === reviewedCatalogFingerprint, !deferred);
     const binding = { projectRef: 'a'.repeat(20), sourceCommit, catalogFingerprint: reviewedCatalogFingerprint,
@@ -213,7 +243,8 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
       relationCount: fullRelations.length, foreignKeyCount: fullCatalog.foreignKeys.length,
       reviewedCatalogFingerprint, reviewedRelationCount: relations.length, reviewedForeignKeyCount: catalog.foreignKeys.length,
       deferredRelationCount: deferredNames.size, compiledScope: 'REVIEWED_RESET_RELATIONS_ONLY',
-      fullCatalogReadPlan: deferredNames.has(DEFERRED_ROOM_IMPORT_KEY) ? 'BLOCKED_UNCLASSIFIED_ROOM_IMPORT_KEY'
+      fullCatalogReadPlan: deferredNames.has(DEFERRED_PERFORMER_LEDGER) ? 'BLOCKED_UNCLASSIFIED_PERFORMER_LEDGER'
+        : deferredNames.has(DEFERRED_ROOM_IMPORT_KEY) ? 'BLOCKED_UNCLASSIFIED_ROOM_IMPORT_KEY'
         : deferredNames.has(DEFERRED_TEST_PUSH) ? 'BLOCKED_UNCLASSIFIED_TEST_PUSH'
         : deferred ? 'BLOCKED_UNCLASSIFIED_551' : 'COMPILED_NOT_EXECUTED',
       fullCatalogProtectionPlan: deferred ? 'BLOCKED_RELATION_COVERAGE' : 'SYNTHETIC_ONLY',

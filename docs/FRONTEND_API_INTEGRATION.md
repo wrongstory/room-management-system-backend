@@ -1,3 +1,13 @@
+## v1.0.17 운영 반영 대기
+
+이 후보는 [검수 반려 사유](https://github.com/wrongstory/room-management-system-backend/pull/661), [청소 이월·담당 변경](https://github.com/wrongstory/room-management-system-backend/pull/662), [추가 급여](https://github.com/wrongstory/room-management-system-backend/pull/663)를 함께 제공한다. 통합 소스 OpenAPI는 176경로·192연산이다. 운영 반영 여부는 배포 후 운영 `/openapi.json`과 API 버전으로 확인한다.
+
+- 반려 사유 입력란은 반려 요청 스키마의 `reasonText.type`이 `string`인지 확인한다. 기존 `reasonCode` 단독 제출도 가능하다.
+- 담당 변경은 미리보기 후 같은 건을 확정한다. `PERFORMER_CORRECTION_STALE`이면 새 미리보기를 받는다. 교대 전 미제출 사진은 원 수행에 남고, 후임자는 자신의 증빙을 제출한다.
+- 추가 급여는 관리자 등록 요청에 같은 `Idempotency-Key`로 재시도한다. 명세에서 `weekStart`는 대상 주차, `availableWeekStart`는 정산 가능 주차, `paidWeekStart`는 실제 지급 주차다. 청소 0건인 주도 표시하고, 상세 조정 금액은 서버가 계산한 `payableAmount`에 다시 더하지 않는다.
+
+배포 순서와 운영 확인 항목은 [v1.0.17 릴리스 문서](./RELEASE_V1.0.17.md)에 기록한다.
+
 ## #654 메이드 업무 상태와 알림 배지 (개발 후보)
 
 운영 API와 DB 166번 반영을 확인한 뒤 활성화한다. 두 조회는 로그인 사용자 전용이며 응답을 공용 캐시에 보관하지 않는다.
@@ -20,6 +30,7 @@
 
 ## #633 관리자의 검수 반려로 재청소 배정 (후속 DB 변경 배포 전)
 
+- #660 서술형 반려 사유는 운영 `/openapi.json`에서 반려 POST의 JSON 요청 스키마를 한 번 참조 해제한 뒤 `properties.reasonText.type === "string"`일 때 표시한다. 프런트 PR #395의 감지 캐시는 5분이다. 입력하지 않은 경우 필드를 생략하고, 입력한 경우 `reasonCode`와 함께 보낸다. 관리자 제출 상세, 해당 메이드의 회차별 제출과 청소 이력 상세에서는 `inspectionReasonText`를 우선 표시하고 값이 `null`이면 기존 코드 문구를 표시한다.
 - 관리자가 검수 대기 제출을 보고 재청소가 필요하면 기존 `POST /v1/inspections/{submissionId}/reject`를 호출한다. 일반 반려는 `{"reasonCode":"QUALITY_REWORK"}`를 사용할 수 있다. 화면에서 기준 조회나 게시를 선행하거나 지시문·소요 시간을 입력받을 필요가 없다.
 - 같은 제출의 동일 반려 재시도에는 같은 `Idempotency-Key`를 사용한다. 성공하면 원 담당자에게 재청소 한 건이 배정된다. 메이드의 기존 제출과 사진은 그대로다. `STALE_VERSION`이면 검수 상세를 새로 읽어 다른 관리자의 처리 결과를 확인한다.
 - 기존 타입별 지시가 있는 재청소 카드에는 선택 필드 `recleanInstructions`를 표시할 수 있다. 값이 없어도 재청소를 진행할 수 있다.

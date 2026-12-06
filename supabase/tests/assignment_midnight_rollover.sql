@@ -44,7 +44,7 @@ select pg_temp.mid(1),'자정 관리자','assignment.notified','cleaning_assignm
 select is(private.rollover_assignment_midnight_at(pg_temp.mid(1),pg_temp.mid(310),'2041-01-01 00:00+09',2)->>'status',
  'notReady','old source with future notified planning day keeps its owner');
 create temp table protected_before as select id,to_jsonb(t) value from public.cleaning_targets t
- where id in(pg_temp.mid(303),pg_temp.mid(306),pg_temp.mid(307),pg_temp.mid(308),pg_temp.mid(309));
+ where id in(pg_temp.mid(302),pg_temp.mid(303),pg_temp.mid(305),pg_temp.mid(306),pg_temp.mid(307),pg_temp.mid(308),pg_temp.mid(309));
 -- Public scheduler enables the typed writer through replay_command. Direct
 -- clock-controlled helpers must use that same mode to exercise real dispatch.
 select set_config('app.notification_writer_mode','typed_v1',true);
@@ -56,18 +56,17 @@ select is(private.rollover_assignment_midnight_at(pg_temp.mid(1),pg_temp.mid(301
  '2041-01-01 00:00+09',2)->>'reasonCode','ASSIGNMENT_VERSION_CONFLICT','old CAS cannot repeat rollover');
 select is(private.rollover_assignment_midnight_at(pg_temp.mid(1),pg_temp.mid(301),
  '2041-01-01 00:00+09',3)->>'status','notReady','fresh CAS on the same day is a no-op');
-select is(private.rollover_assignment_midnight_at(pg_temp.mid(1),pg_temp.mid(300+n),
- '2041-01-01 00:00+09',2)->>'status','rolledOver','unstarted notified/draft/scheduled rolls case '||n)
- from unnest(array[2,4,5]) n;
+select is(private.rollover_assignment_midnight_at(pg_temp.mid(1),pg_temp.mid(304),
+ '2041-01-01 00:00+09',2)->>'status','rolledOver','unpublished draft returns to allocation');
 select is(private.rollover_assignment_midnight_at(pg_temp.mid(1),id,'2041-01-01 00:00+09',2)->>'status',
  case when id=pg_temp.mid(303) then 'notReady' else 'blocked' end,'next-day/physical workflow retained '||id)
  from protected_before;
 select is(to_jsonb(t),b.value,'protected target is byte-equivalent '||t.id)
  from public.cleaning_targets t join protected_before b using(id);
-select ok((select status='superseded' and started_at is null and execution_version=2
- from public.cleaning_attempts where id=pg_temp.mid(505)),'only scheduled attempt retires with execution CAS');
-select ok((select not is_current and ended_at is not null from public.cleaning_assignments where id=pg_temp.mid(402)),
- 'yesterday owner is released with immutable assignment history');
+select ok((select status='scheduled' and started_at is null and ended_at is null and execution_version=1
+ from public.cleaning_attempts where id=pg_temp.mid(505)),'original scheduled attempt keeps its identity and execution version');
+select ok((select is_current and ended_at is null and maid_profile_id=pg_temp.mid(2) from public.cleaning_assignments where id=pg_temp.mid(402)),
+ 'yesterday notified owner keeps the same active responsibility');
 select ok((select is_current and ended_at is null from public.cleaning_assignments where id=pg_temp.mid(403)),
  'notified yesterday for today remains current');
 select ok((select original_service_date='2040-12-31' and effective_service_date='2040-12-31'
@@ -76,17 +75,21 @@ select ok((select original_service_date='2040-12-31' and effective_service_date=
 select is(private.assignment_current_planning_date(t,null),'2041-01-01'::date,'allocation date comes from rollover evidence')
  from public.cleaning_targets t where id=pg_temp.mid(301);
 select is((select count(*)::int from public.notifications where cleaning_target_id=pg_temp.mid(302)
- and category='cleaning_assignment_rolled_over'),1,'typed rollover notice emitted exactly once');
-select is((select jsonb_build_array(o.assignment_change,o.assignment_service_date)
+ and category='cleaning_assignment_rolled_over'),0,'no new rollover notice for continuously assigned maid');
+select is((select count(*)::int
  from private.notification_delivery_outbox o join public.notifications n on n.id=o.notification_id
  where n.cleaning_target_id=pg_temp.mid(302) and o.event_family='assignment.scheduled_rolled_over'),
- jsonb_build_array('removed'::text,date '2040-12-31'),'midnight releases yesterday; tomorrow is a different allocation');
+ 0,'midnight emits no removed outbox to the retained maid');
 select is((select count(*)::int from public.notifications where cleaning_target_id=pg_temp.mid(304)),0,
  'never-notified draft retirement sends no maid notification');
 -- Multi-day recovery records each crossed day, not one misleading lump count.
 select private.process_assignment_midnight_rollovers_at(pg_temp.mid(1),'2041-01-04 00:00+09');
 select is(private.assignment_current_planning_date(t,null),'2041-01-04'::date,'missed days catch up to today')
  from public.cleaning_targets t where id=pg_temp.mid(301);
+select ok((select a.is_current and a.ended_at is null and t.assignment_version=2 and t.carryover_count=0
+ and private.assignment_report_day(t,a)='2040-12-31'
+ from public.cleaning_targets t join public.cleaning_assignments a on a.cleaning_target_id=t.id
+ where t.id=pg_temp.mid(305)), 'repeated multi-day scans retain exact published revision and original planning day');
 select is((select carryover_count from public.cleaning_targets where id=pg_temp.mid(301)),4,
  'each elapsed day is recorded once');
 select is((select count(*)::int from public.cleaning_target_schedule_revisions

@@ -151,20 +151,27 @@ select is(
   (select fixture.check_in_at from room_move_fixtures fixture where fixture.label = 'success'),
   'omitted preview effectiveAt authoritatively defaults to checkInAt'
 );
+-- Resolve the reservation and both room versions together before invoking the preview.
+with alternative_preview_context as materialized (
+  select reservation.id as reservation_id, target.id as target_room_id,
+    reservation.version as reservation_version, source.state_version as source_room_version,
+    target.state_version as target_room_version, fixture.check_in_at
+  from room_move_fixtures fixture
+  join public.reservations reservation on reservation.id = fixture.reservation_id
+  join public.rooms source on source.id = fixture.source_room_id
+  join public.rooms target on target.id = fixture.target_room_id
+  where fixture.label = 'success'
+)
 select isnt(
   (select preview.value ->> 'impactFingerprint'
    from room_move_previews preview where preview.label = 'success'),
   (select alternative.value ->> 'impactFingerprint'
-   from room_move_fixtures fixture
-   join public.reservations reservation on reservation.id = fixture.reservation_id
-   join public.rooms source on source.id = fixture.source_room_id
-   join public.rooms target on target.id = fixture.target_room_id
+   from alternative_preview_context context
    cross join lateral public.preview_reservation_room_move(
-     '87100000-0000-4000-8000-000000000001', fixture.reservation_id,
-     fixture.target_room_id, reservation.version, source.state_version,
-     target.state_version, fixture.check_in_at, 'ROOM_UNAVAILABLE'
-   ) alternative(value)
-   where fixture.label = 'success'),
+     '87100000-0000-4000-8000-000000000001', context.reservation_id,
+     context.target_room_id, context.reservation_version, context.source_room_version,
+     context.target_room_version, context.check_in_at, 'ROOM_UNAVAILABLE'
+   ) alternative(value)),
   'reasonCode and authoritative effectiveAt are bound into the impact fingerprint'
 );
 select is(
@@ -206,19 +213,25 @@ select public.cancel_reservation(
   'TEST_INACTIVE_PREVIEW', 'room-move-inactive-cancel', repeat('2', 64)
 )
 from room_move_fixtures fixture where fixture.label = 'blocked';
+with cancelled_preview_context as materialized (
+  select reservation.id as reservation_id, target.id as target_room_id,
+    reservation.version as reservation_version, source.state_version as source_room_version,
+    target.state_version as target_room_version
+  from room_move_fixtures fixture
+  join public.reservations reservation on reservation.id = fixture.reservation_id
+  join public.rooms source on source.id = fixture.source_room_id
+  join public.rooms target on target.id = fixture.target_room_id
+  where fixture.label = 'blocked'
+)
 select ok(
   (select not (move_preview.value ->> 'eligible')::boolean
      and move_preview.value -> 'rejectionReasonCodes' ? 'RESERVATION_NOT_ACTIVE'
-   from room_move_fixtures fixture
-   join public.reservations reservation on reservation.id = fixture.reservation_id
-   join public.rooms source on source.id = fixture.source_room_id
-   join public.rooms target on target.id = fixture.target_room_id
-    cross join lateral public.preview_reservation_room_move(
-      '87100000-0000-4000-8000-000000000001', fixture.reservation_id,
-      fixture.target_room_id, reservation.version, source.state_version,
-      target.state_version, null, 'GUEST_REQUEST'
-   ) move_preview(value)
-   where fixture.label = 'blocked'),
+   from cancelled_preview_context context
+   cross join lateral public.preview_reservation_room_move(
+     '87100000-0000-4000-8000-000000000001', context.reservation_id,
+     context.target_room_id, context.reservation_version, context.source_room_version,
+     context.target_room_version, null, 'GUEST_REQUEST'
+   ) move_preview(value)),
   'inactive reservation returns a 200 ineligible preview projection'
 );
 

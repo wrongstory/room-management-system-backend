@@ -49,7 +49,8 @@ export async function testAttemptActivationConcurrency(client, actor) {
       login_id_normalized: `activation-${authId}`,
       login_sequence: 0,
       role: 'maid',
-      status: 'active'
+      status: 'active',
+      must_change_password: false
     }), 'activation maid profile fixture');
     const availabilityId = randomUUID();
     ok(await client.from('availability_versions').insert({
@@ -211,84 +212,47 @@ export async function testAttemptActivationConcurrency(client, actor) {
     id: oldAttemptId, cleaning_target_id: rolloverItem.targetId,
     assignment_id: rolloverItem.assignmentId, maid_profile_id: maids[0],
     attempt_number: 1, status: 'scheduled', assignment_revision: 2,
-    template_snapshot: {}, room_snapshot: {}
-  }), 'unstarted yesterday attempt fixture');
-  const rolloverCommands = [lifecycle('rollover-a'), lifecycle('rollover-b')];
-  const rolloverWorkers = await Promise.all([
-    client.rpc('process_due_assignment_lifecycle', rolloverCommands[0]),
-    client.rpc('process_due_assignment_lifecycle', rolloverCommands[1])
+    template_snapshot: {}, room_snapshot: { roomId: rooms[rolloverItem.sequence - 300].id }
+  }), 'previous-day scheduled attempt');
+  const commands = [lifecycle('rollover-a'), lifecycle('rollover-b')];
+  const execution = {
+    p_actor_profile_id: maids[0], p_attempt_id: oldAttemptId,
+    p_expected_assignment_id: rolloverItem.assignmentId, p_expected_assignment_revision: 2,
+    p_expected_execution_version: 1, p_idempotency_key: randomUUID(), p_request_hash: '8'.repeat(64)
+  };
+  const [firstWorker, secondWorker, started] = await Promise.all([
+    ...commands.map(command => client.rpc('process_due_assignment_lifecycle', command)),
+    client.rpc('start_cleaning_attempt', execution)
   ]);
-  assert(rolloverWorkers.every((result) => !result.error), 'two midnight workers must complete without deadlock');
-  const matchingRollovers = rolloverWorkers.flatMap(result => result.data.rolloverResults)
-    .filter(result => result.cleaningTargetId === rolloverItem.targetId);
-  assert(matchingRollovers.length === 1 && matchingRollovers[0].rolloverToDate === today,
-    'parallel workers report exactly one transition for the same old responsibility');
-  const rolled = ok(await client.from('cleaning_targets').select('carryover_count,assignment_version,original_service_date,effective_service_date,available_from,due_at,status').eq('id', rolloverItem.targetId).single(), 'rolled target');
-  const revisions = ok(await client.from('cleaning_target_schedule_revisions').select('id').eq('cleaning_target_id', rolloverItem.targetId).eq('reason_code', 'ROLLED_OVER_NOT_STARTED'), 'rollover revisions');
-  const overdueAssignments = ok(await client.from('cleaning_assignments').select('id,service_date,is_current,ended_at,change_reason_code')
-    .eq('cleaning_target_id', rolloverItem.targetId), 'overdue assignment history');
-  const overdueAttempts = ok(await client.from('cleaning_attempts').select('id,assignment_id,attempt_number,status,execution_version,started_at,ended_at,end_reason')
-    .eq('cleaning_target_id', rolloverItem.targetId), 'overdue attempts');
-  const rolloverAudits = ok(await client.from('audit_events').select('id,after_state')
-    .eq('entity_id', rolloverItem.targetId).eq('event_type', 'assignment.rolled_over'), 'rollover audit');
-  assert(rolled.carryover_count === 1 && rolled.assignment_version === 3 && rolled.status === 'unassigned' && revisions.length === 1 &&
-    rolled.original_service_date === rolled.effective_service_date &&
-    rolled.effective_service_date === kstDate(new Date(now.getTime() - 86_400_000)) &&
-    Date.parse(rolled.available_from) === Date.parse(expiredAvailableFrom) &&
-    Date.parse(rolled.due_at) === Date.parse(expiredDueAt) &&
-    overdueAssignments.length === 1 && overdueAssignments[0].id === rolloverItem.assignmentId &&
-    overdueAssignments[0].service_date === rolled.effective_service_date &&
-    !overdueAssignments[0].is_current && overdueAssignments[0].ended_at !== null &&
-    overdueAssignments[0].change_reason_code === 'ROLLED_OVER_NOT_STARTED' &&
-    overdueAttempts.length === 1 && overdueAttempts[0].assignment_id === rolloverItem.assignmentId &&
-    overdueAttempts[0].id === oldAttemptId && overdueAttempts[0].attempt_number === 1 &&
-    overdueAttempts[0].status === 'superseded' && overdueAttempts[0].execution_version === 2 &&
-    overdueAttempts[0].started_at === null && overdueAttempts[0].ended_at !== null &&
-    overdueAttempts[0].end_reason === 'ROLLED_OVER_NOT_STARTED' && rolloverAudits.length === 1 &&
-    rolloverAudits[0].after_state.rolloverToDate === today,
-  'parallel midnight workers preserve source dates, retire yesterday owner/attempt and append exactly one revision/audit');
-
-  // Reassign through the real draft/notify commands using today's availability.
-  // Replaying old worker receipts must not release this newly notified owner.
-  ok(await client.rpc('save_cleaning_assignment_draft', {
-    p_actor_profile_id: actorProfileId, p_cleaning_target_id: rolloverItem.targetId,
-    p_maid_profile_id: maids[1], p_sequence_number: rolloverItem.sequence,
-    p_expected_assignment_version: 3,
-    p_idempotency_key: `midnight-draft-${randomUUID()}`, p_request_hash: '8'.repeat(64)
-  }), 'midnight successor draft');
-  const successorImpact = ok(await client.rpc('get_assignment_commit_impact', {
-    p_actor_profile_id: actorProfileId, p_service_date: today
-  }), 'midnight successor impact');
-  ok(await client.rpc('commit_and_notify_assignments', {
-    p_actor_profile_id: actorProfileId, p_service_date: today,
-    p_expected_impact_fingerprint: successorImpact.impactFingerprint,
-    p_items: [{ cleaningTargetId: rolloverItem.targetId, expectedAssignmentVersion: 4, expectedAvailabilityVersion: 1 }],
-    p_idempotency_key: `midnight-notify-${randomUUID()}`, p_request_hash: '9'.repeat(64)
-  }), 'midnight successor notification');
-  const successor = ok(await client.from('cleaning_assignments').select('id,revision,maid_profile_id,notified_at')
-    .eq('cleaning_target_id', rolloverItem.targetId).eq('is_current', true).single(), 'midnight successor identity');
-  const replayedWorkers = await Promise.all(rolloverCommands.map(command => client.rpc('process_due_assignment_lifecycle', command)));
-  replayedWorkers.forEach((result, index) => { assert(
-    JSON.stringify(ok(result, 'midnight receipt replay')) === JSON.stringify(rolloverWorkers[index].data),
-    'each concurrent worker replays its own immutable receipt'); });
-  ok(await client.rpc('process_due_assignment_lifecycle', lifecycle('midnight-successor')), 'midnight successor activation');
-  const successorTarget = ok(await client.from('cleaning_targets').select('status,assignment_version,carryover_count,effective_service_date')
-    .eq('id', rolloverItem.targetId).single(), 'midnight successor target');
-  const successorAssignments = ok(await client.from('cleaning_assignments').select('id,is_current,ended_at')
-    .eq('cleaning_target_id', rolloverItem.targetId), 'midnight successor history');
-  const successorAttempts = ok(await client.from('cleaning_attempts').select('assignment_id,assignment_revision,maid_profile_id,status,attempt_number')
-    .eq('cleaning_target_id', rolloverItem.targetId).neq('status', 'superseded'), 'midnight successor attempt');
-  const finalRolloverAudits = ok(await client.from('audit_events').select('id')
-    .eq('entity_id', rolloverItem.targetId).eq('event_type', 'assignment.rolled_over'), 'midnight successor audit count');
-  assert(successor.revision === 4 && successor.maid_profile_id === maids[1] && successor.notified_at !== null &&
-    successorTarget.status === 'notified' && successorTarget.assignment_version === 4 && successorTarget.carryover_count === 1 &&
-    successorTarget.effective_service_date === rolled.effective_service_date && successorAssignments.length === 2 &&
-    successorAssignments.filter(row => row.is_current).length === 1 &&
-    successorAssignments.some(row => row.id === successor.id && row.is_current && row.ended_at === null) &&
-    successorAttempts.length === 1 && successorAttempts[0].assignment_id === successor.id &&
-    successorAttempts[0].assignment_revision === 4 && successorAttempts[0].maid_profile_id === maids[1] &&
-    successorAttempts[0].status === 'scheduled' && successorAttempts[0].attempt_number === 2 && finalRolloverAudits.length === 1,
-  'old receipt replay and fresh scheduler preserve the new owner and exactly one successor attempt without a second rollover');
+  ok(started, 'original maid starts previous-day work while two workers catch up');
+  const workers = [firstWorker, secondWorker].map(result => ok(result, 'concurrent midnight worker'));
+  assert(workers.every(worker => worker.rolloverResults.every(item => item.cleaningTargetId !== rolloverItem.targetId)),
+    'neither scheduler reports a removal while the original maid starts');
+  const target = ok(await client.from('cleaning_targets')
+    .select('carryover_count,assignment_version,original_service_date,effective_service_date,available_from,due_at,status')
+    .eq('id', rolloverItem.targetId).single(), 'retained target');
+  const assignments = ok(await client.from('cleaning_assignments').select('id,maid_profile_id,is_current,ended_at')
+    .eq('cleaning_target_id', rolloverItem.targetId), 'retained assignment');
+  const attempts = ok(await client.from('cleaning_attempts').select('id,assignment_id,status,execution_version,started_at')
+    .eq('cleaning_target_id', rolloverItem.targetId), 'retained attempt');
+  const audits = ok(await client.from('audit_events').select('id')
+    .eq('entity_id', rolloverItem.targetId).eq('event_type', 'assignment.rolled_over'), 'no midnight removal');
+  assert(target.assignment_version === 2 && target.carryover_count === 0 && target.status === 'in_progress' &&
+    target.original_service_date === yesterday && target.effective_service_date === yesterday &&
+    Date.parse(target.available_from) === Date.parse(expiredAvailableFrom) && Date.parse(target.due_at) === Date.parse(expiredDueAt) &&
+    assignments.length === 1 && assignments[0].id === rolloverItem.assignmentId && assignments[0].maid_profile_id === maids[0] &&
+    assignments[0].is_current && assignments[0].ended_at === null && attempts.length === 1 &&
+    attempts[0].id === oldAttemptId && attempts[0].assignment_id === rolloverItem.assignmentId &&
+    attempts[0].status === 'in_progress' && attempts[0].execution_version === 2 && attempts[0].started_at !== null && audits.length === 0,
+  'late start and concurrent catch-up preserve schedule, owner, attempt and evidence');
+  const replayed = await Promise.all(commands.map(command => client.rpc('process_due_assignment_lifecycle', command)));
+  for (const [index, result] of replayed.entries()) {
+    assert(JSON.stringify(ok(result, 'midnight receipt replay')) === JSON.stringify(workers[index]),
+      'each worker replays its original response');
+  }
+  ok(await client.rpc('complete_cleaning_attempt_field_work', {
+    ...execution, p_expected_execution_version: 2, p_idempotency_key: randomUUID()
+  }), 'original maid completes work from the retained prior-day assignment');
 
   const decisionItem = await fixture();
   const request = ok(await client.rpc('request_assignment_cancellation', {
@@ -515,5 +479,5 @@ export async function testAttemptActivationConcurrency(client, actor) {
     materialized.current_cleaning_target_id === checkoutTargetId && materialized.status === 'materialized',
   'checkout materialization race preserves target/assignment identity and creates exactly attempt one');
 
-  console.log('Attempt activation races PASS: change (3), unassign, cancellation decision, duplicate activation, midnight retirement and successor receipt replay, same-day stayover preservation versus checkout/change, checkout materialization versus activation; exactly-one/fail-closed state preserved.');
+  console.log('Attempt activation races PASS: change (3), unassign, cancellation decision, duplicate activation, original notified maid starting during midnight scans and scheduler receipt replay, same-day stayover preservation versus checkout/change, checkout materialization versus activation.');
 }

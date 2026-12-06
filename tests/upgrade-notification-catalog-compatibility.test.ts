@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { validatePostApprovalUpgradeSource } from '../scripts/test-post-approval-room-issue-upgrade.mjs';
-import { APPROVED_ALL_PUSH_FAMILIES, APPROVED_AVAILABILITY_NOTIFICATION_ROWS, APPROVED_UPGRADE_NOTIFICATION_CATALOG_ROW as addition, assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog,
+import { APPROVED_ALL_PUSH_FAMILIES, APPROVED_AVAILABILITY_NOTIFICATION_ROWS, APPROVED_PERFORMER_NOTIFICATION_ROW as performer, APPROVED_UPGRADE_NOTIFICATION_CATALOG_ROW as addition, assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog,
   upgradeHistorySnapshotSql } from '../scripts/lib/upgrade-notification-catalog-compatibility.mjs';
 
 const old = [{ event_family: 'existing.family', category: 'existing-category', preserved: { value: 1 } }];
@@ -41,9 +41,28 @@ describe('historical upgrade notification catalog compatibility', () => {
     expect(() => assertCumulativeNotificationCatalog(before, before, 152)).toThrow();
     expect(() => assertCumulativeNotificationCatalog(before, after.map(row => row.event_family === old[0]?.event_family
       ? { ...row, push_eligible: true } : row), 152)).toThrow();
-    for (const count of [77, 167, 152.5, Number.NaN]) {
+    for (const count of [77, 171, 152.5, Number.NaN]) {
       expect(() => assertCumulativeNotificationCatalog(before, after, count)).toThrow();
     }
+  });
+  it('checks the exact performer notification at 170 and rejects unreviewed heads', () => {
+    const before = cumulativeBefore(), baseline = cumulativeAfter(), after = [...baseline, performer];
+    for (const validate of [assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog]) {
+      for (const count of [167, 168, 169]) {
+        expect(() => validate(before, baseline, count)).not.toThrow();
+        expect(() => validate(before, after, count)).toThrow();
+      }
+      expect(() => validate(before, after, 170)).not.toThrow();
+      expect(() => validate(before, baseline, 170)).toThrow();
+      expect(() => validate(before, [...after, performer], 170)).toThrow();
+      for (const key of Object.keys(performer)) {
+        expect(() => validate(before, [...baseline, { ...performer, [key]: 'unexpected' }], 170)).toThrow();
+      }
+      expect(() => validate(before, after, 171)).toThrow();
+    }
+    const shape = [{ table: 'private.notification_event_catalog', columns: Object.keys(performer) }];
+    expect(upgradeHistorySnapshotSql(shape, 169, true)).not.toContain('payroll.performer_corrected');
+    expect(upgradeHistorySnapshotSql(shape, 170, true)).toContain("t.event_family<>'payroll.performer_corrected'");
   });
   it('permits only the complete approved111 addition with every original whole row intact', () => {
     expect(() => assertUpgradeNotificationCatalog(old, installed(), 111)).not.toThrow();
