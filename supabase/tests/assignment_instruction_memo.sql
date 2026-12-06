@@ -167,10 +167,13 @@ select is(public.get_limited_cleaning_attempt(pg_temp.memo_id(3),pg_temp.memo_id
 select ok(not exists(select 1 from public.audit_events where after_state::text like '%수건8%'),'handover and execution audit stay memo-free');
 select ok(not exists(select 1 from public.notifications where body like '%수건8%' or title like '%수건8%'),'handover notifications stay memo-free');
 
--- Actual midnight command ends the old revision; the next ordinary draft inherits.
+-- An unpublished draft can expire at midnight; its successor inherits the memo.
 select pg_temp.memo_save(3,'memo-midnight-save-0001','쓰레기만 치워주세요');
+select ok(exists(select 1 from public.cleaning_assignments a join public.cleaning_targets t on t.id=a.cleaning_target_id
+  where t.id=pg_temp.memo_id(303) and t.status='draft_assigned' and a.is_current and a.notified_at is null),
+  'the memo belongs to an unpublished draft before midnight');
 select is(private.rollover_assignment_midnight_at(pg_temp.memo_id(1),pg_temp.memo_id(303),
-  (pg_temp.memo_day()+1)::timestamp at time zone 'Asia/Seoul',2)->>'status','rolledOver','midnight releases unstarted assignment');
+  (pg_temp.memo_day()+1)::timestamp at time zone 'Asia/Seoul',2)->>'status','rolledOver','midnight releases the unpublished draft');
 select is(pg_temp.memo_save(3,'memo-midnight-after-0001',null,false)->>'instructionMemo','쓰레기만 치워주세요','midnight reassignment preserves instruction');
 select is(pg_temp.memo_save(5,'memo-new-after-handover-0001',null,false)->'instructionMemo','null'::jsonb,
   'new target after handover starts without inherited instruction');
