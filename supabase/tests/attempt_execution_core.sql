@@ -119,7 +119,10 @@ begin
  return result;
 end $$;
 select is(pg_temp.probe_overdue_execution('2040-03-01 15:00+09'),'in_progress','start at due boundary remains available');
-select throws_ok($$select pg_temp.probe_overdue_execution('2040-03-02 10:00+09')$$,'55000','ASSIGNMENT_VERSION_CONFLICT','midnight requires new assignment responsibility before a late start');
+select is(pg_temp.probe_overdue_execution('2040-03-02 10:00+09'),'in_progress',
+  'the current notified maid starts on the following KST day with the original assignment and revision');
+select throws_ok($$select pg_temp.run_execution(1,'start',1,null,null,3,'2040-03-02 10:00+09')$$,
+  '42501','ATTEMPT_ACCESS_REQUIRED','the same late start remains unavailable to another maid');
 select is(pg_temp.probe_overdue_execution('2040-03-01 15:00+09',true),'field_completed','overdue current owner can complete physical work');
 select private.emit_notification_v1('assignment.commit_notified',pg_temp.eid(1),pg_temp.eid(2),
   'cleaning_assignment',pg_temp.eid(401)::text,'현재 배정','청소를 시작해 주세요.',
