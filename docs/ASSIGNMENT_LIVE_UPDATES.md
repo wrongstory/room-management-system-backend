@@ -6,7 +6,7 @@
 
 - 앱의 Supabase Auth access token을 Realtime에 사용한다. 세션 JWT의 소문자 UUID `session_id`를 UTF-8로 SHA-256 해시해 소문자 64자리 16진수로 만든다. 채널은 `rms-updates-v1:<hex>`이다. SDK 채널 옵션은 `config.private: true`, 수신은 `broadcast`의 `changed` 이벤트다. 세션 UUID·토큰·채널을 로그나 URL에 넣지 않는다.
 - 메시지 payload는 `{ "version": 1, "eventId": "<uuid>", "changed": ["assignments"] }` 또는 `{ "version": 1, "eventId": "<uuid>", "changed": ["notifications"], "notificationId": "<uuid>" }`다. 읽음·해결 신호에는 `notificationId`가 없다. 기존 로그인 토큰 갱신을 소켓 인증에 전달한다.
-- 배정 신호를 받으면 현재 보고 있는 예정 청소일의 `GET /v1/assignments?serviceDate=D`와 관련 홈·상세를 다시 읽는다. 알림 신호는 `GET /v1/notifications`로 배지·목록을 갱신한다. 알림 ID는 서버 응답에서 본인의 새 알림임을 확인한 뒤 앱 소리 중복 방지에 쓴다. 일괄 통보의 여러 신호는 짧게 묶고, 재조회 중 신호를 받으면 마지막 변경을 한 번 더 반영한다.
+- 배정 신호를 받으면 현재 보고 있는 예정 청소일의 `GET /v1/assignments?serviceDate=D`와 관련 홈·상세를 다시 읽는다. #654 운영 반영 뒤 메이드 업무 카드는 `POST /v1/attempts/current/batch`로 수행 상태를 모아 읽고, 알림 신호는 `GET /v1/notifications/unread-count`로 배지 숫자를 갱신한다. 열린 알림 목록과 소리에 필요한 새 알림 ID는 기존 `GET /v1/notifications`에서 확인한다. 같은 수의 알림 도착·읽음이 겹칠 수 있어 숫자 차이만으로 소리를 내지 않는다. 일괄 통보의 여러 신호는 짧게 묶고, 재조회 중 신호를 받으면 마지막 변경을 한 번 더 반영한다. [프런트 응답 처리 기준](FRONTEND_API_INTEGRATION.md)
 - 최초 구독 완료, 재연결, foreground 복귀에서 둘 다 다시 읽는다. Broadcast는 일시적이라 소켓이 살아 있는 상태에서도 드물게 신호가 빠질 수 있다. 열린 화면에서 낮은 빈도의 확인 조회(초기 제안 60초)를 유지한다. 접속 실패 시 기획안의 15→30→60초 간격을 사용한다. 계정·날짜 변경 시 이전 응답을 폐기하고 작성 중인 메모·업로드를 보존한다.
 - iOS 홈 화면 설치 앱과 Android에서 기존 `/v1/push-subscriptions/config`와 등록·해제 계약을 사용한다. 실제 기기 시험에서는 등록 확인 뒤 합성 시험 계정에 배정 통보를 보내 잠금 상태에서 받는다. 사용자용 ‘테스트 알림 보내기’는 기존 API 계약에 없으므로 별도 테스트 발송 명령이 필요하다.
 

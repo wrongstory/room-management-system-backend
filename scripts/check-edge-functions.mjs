@@ -15,6 +15,7 @@ const sourcePaths = [
   'src/modules/rooms/room-recovery-candidates.ts',
   'src/modules/rooms/room-fixed-memo-contract.ts',
   'src/modules/assignments/force-recall.ts',
+  'src/modules/assignments/current-attempt-batch.ts',
   'src/modules/rooms/room-type-fee-contract.ts',
   'supabase/functions/_shared/http-admission.ts',
   'supabase/functions/_shared/http-admission-api.ts',

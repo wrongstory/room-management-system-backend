@@ -59,6 +59,8 @@ import { type WorkHistoryService, SupabaseWorkHistoryService } from './modules/w
 import { createComplaintRoutes } from './modules/complaints/complaint.routes.js';
 import { type ComplaintService, SupabaseComplaintService } from './modules/complaints/complaint.service.js';
 import { createNotificationRoutes } from './modules/notifications/notification.routes.js';
+import { createCurrentAttemptBatchRoutes } from './modules/assignments/current-attempt-batch.routes.js';
+import type { CurrentAttemptBatchRpc } from './modules/assignments/current-attempt-batch.js';
 import {
   type NotificationService,
   SupabaseNotificationService
@@ -98,6 +100,7 @@ export interface AppServices {
   availability: AvailabilityService;
   assignments?: AssignmentService;
   assignmentPreview?: AssignmentPreviewService;
+  currentAttemptBatchRpc?: CurrentAttemptBatchRpc;
   rooms: RoomService;
   roomCatalogImport?: RoomCatalogImportService;
   roomPinSheetOperations?: RoomPinSheetOperationsService;
@@ -421,6 +424,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   await app.register(createAuthRoutes(services.auth), { prefix: '/v1/auth' });
   await app.register(createAccountRoutes(services.accounts), { prefix: '/v1/accounts' });
   await app.register(createAvailabilityRoutes(services.availability), { prefix: '/v1/availability' });
+  await app.register(createCurrentAttemptBatchRoutes(
+    services.currentAttemptBatchRpc ?? ((name, args) => clientsForRuntime().admin.rpc(name, args))
+  ));
   if (services.assignments) {
     await app.register(createAssignmentRoutes(services.assignments), { prefix: '/v1/assignments' });
   }

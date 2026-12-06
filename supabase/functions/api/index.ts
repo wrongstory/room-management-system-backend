@@ -46,6 +46,7 @@ import {
   attemptCommandPath,
   currentAttempt,
   executeAttempt,
+  listCurrentAttemptSummaries,
 } from "../_shared/attempt-api.ts";
 import {
   completeLimitedAttempt,
@@ -116,6 +117,7 @@ import {
   runDeveloperDiagnostics,
 } from "../_shared/developer-api.ts";
 import {
+  getNotificationUnreadCount,
   listNotifications,
   markNotificationRead,
   notificationReadPath,
@@ -1515,6 +1517,13 @@ async function handleApiRequestCore(
       );
     }
 
+    if (request.method === "POST" && path === "/v1/attempts/current/batch") {
+      return jsonResponse(
+        await listCurrentAttemptSummaries(request, clients, actor),
+        200,
+        corsHeaders,
+      );
+    }
     if (request.method === "GET" && path === "/v1/attempts/current") {
       return jsonResponse(
         { attempt: await currentAttempt(request, clients, actor) },
@@ -1659,6 +1668,13 @@ async function handleApiRequestCore(
       );
     }
 
+    if (request.method === "GET" && path === "/v1/notifications/unread-count") {
+      return jsonResponse(
+        await getNotificationUnreadCount(request, clients, actor),
+        200,
+        corsHeaders,
+      );
+    }
     if (request.method === "GET" && path === "/v1/notifications") {
       return jsonResponse(
         await listNotifications(request, clients, actor),

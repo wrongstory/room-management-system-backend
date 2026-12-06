@@ -3,6 +3,7 @@ import {
   attemptDatabaseError,
   currentAttempt,
   executeAttempt,
+  listCurrentAttemptSummaries,
 } from "./attempt-api.ts";
 import { type EdgeActor, type EdgeClients, EdgeError } from "./runtime.ts";
 
@@ -78,6 +79,75 @@ function clientsFor(data: unknown, code?: string) {
   } as unknown as EdgeClients;
   return { clients, calls };
 }
+
+Deno.test("current summaries scope a single bounded read to the signed-in maid and session", async () => {
+  const sessionId = "90000000-0000-4000-8000-000000000001";
+  const req = (body: unknown, suffix = "") =>
+    new Request(
+      "https://example.invalid/v1/attempts/current/batch" + suffix,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer e30." +
+            btoa(JSON.stringify({ session_id: sessionId })) + ".signature",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      },
+    );
+  const { clients, calls } = clientsFor([{
+    assignmentId,
+    assignmentRevision: 3,
+    maidProfileId: maid.profileId,
+    attempt: null,
+  }]);
+  const body = { assignmentIds: [assignmentId] };
+  const result = await listCurrentAttemptSummaries(req(body), clients, maid);
+  assert(
+    JSON.stringify(result) === JSON.stringify({
+      items: [{ assignmentId, assignmentRevision: 3, attempt: null }],
+    }),
+    "only the card projection is public",
+  );
+  assert(
+    calls.length === 1 &&
+      calls[0].name === "list_current_cleaning_attempt_summaries" &&
+      calls[0].args.p_session_id === sessionId &&
+      calls[0].args.p_actor_profile_id === maid.profileId,
+    "single live-scope RPC",
+  );
+  for (
+    const invalid of [
+      req(body, "?maidProfileId=x"),
+      req({ ...body, extra: true }),
+    ]
+  ) {
+    assert(
+      (await failure(() => listCurrentAttemptSummaries(invalid, clients, maid)))
+        .status === 400,
+      "strict shape",
+    );
+  }
+  assert(
+    (await failure(() =>
+      listCurrentAttemptSummaries(
+        req({ assignmentIds: ["x".repeat(65_537)] }),
+        clients,
+        maid,
+      )
+    )).status === 413,
+    "actual streamed byte cap without Content-Length",
+  );
+  assert(
+    (await failure(() =>
+          listCurrentAttemptSummaries(req(body), clients, {
+            ...maid,
+            role: "admin",
+          })
+        )).status === 403 && calls.length === 1,
+    "forbidden and malformed requests did not call the DB",
+  );
+});
 
 Deno.test("attempt commands send server actor plus exact CAS and deterministic scoped request hash", async () => {
   for (const action of ["start", "complete-field-work"] as const) {

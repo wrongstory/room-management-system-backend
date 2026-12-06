@@ -57,6 +57,38 @@ select throws_ok($$select pg_temp.run_execution(15,'start',1,null,null,4)$$,'400
 select throws_ok($$select public.get_current_cleaning_attempt(pg_temp.eid(3),pg_temp.eid(401))$$,'42501','ATTEMPT_ACCESS_REQUIRED','other maid cannot enumerate attempt');
 select throws_ok($$select public.get_current_cleaning_attempt(pg_temp.eid(1),pg_temp.eid(401))$$,'42501','MAID_REQUIRED','business admin cannot use maid execution read');
 select throws_ok($$select public.get_current_cleaning_attempt(pg_temp.eid(6),pg_temp.eid(401))$$,'42501','MAID_REQUIRED','developer cannot use business execution');
+
+-- #654: the bulk screen read has the single-read field values, permissions,
+-- and assignment revision, while a revoked/foreign/unknown id is omitted.
+insert into auth.sessions(id,user_id) values
+ (pg_temp.eid(702),pg_temp.eid(102)), (pg_temp.eid(704),pg_temp.eid(104));
+create function pg_temp.batch_attempt(actor integer, session_n integer, ids integer[]) returns jsonb language sql as $$
+  select public.list_current_cleaning_attempt_summaries(pg_temp.eid(actor),pg_temp.eid(session_n),
+    array(select pg_temp.eid(n) from unnest(ids) with ordinality requested(n, pos) order by pos))
+$$;
+create function pg_temp.single_summary(actor integer, assignment_n integer) returns jsonb language sql as $$
+  select jsonb_build_object('attemptId',x->'attemptId','executionVersion',x->'executionVersion',
+    'status',x->'status','startedAt',x->'startedAt','fieldCompletedAt',x->'fieldCompletedAt')
+  from public.get_current_cleaning_attempt(pg_temp.eid(actor),pg_temp.eid(assignment_n)) x
+$$;
+select is(pg_temp.batch_attempt(4,704,array[416,401,999,415,414]),
+  jsonb_build_array(
+    jsonb_build_object('assignmentId',pg_temp.eid(416),'assignmentRevision',2,'maidProfileId',pg_temp.eid(4),'attempt',null),
+    jsonb_build_object('assignmentId',pg_temp.eid(415),'assignmentRevision',2,'maidProfileId',pg_temp.eid(4),'attempt',pg_temp.single_summary(4,415))),
+  'batch preserves order, omits foreign, unknown and draft, retains eligible no-attempt null');
+select is(pg_temp.batch_attempt(4,704,array[401,999,414]),'[]'::jsonb,'all inaccessible inputs are indistinguishable');
+select throws_ok($$select pg_temp.batch_attempt(4,702,array[415])$$,'42501','SESSION_REVOKED','another maid session is denied');
+select throws_ok($$select pg_temp.batch_attempt(4,989,array[415])$$,'42501','SESSION_REVOKED','removed session is denied');
+select throws_ok($$select pg_temp.batch_attempt(1,704,array[415])$$,'42501','MAID_REQUIRED','admin cannot read maid batch');
+select throws_ok($$select pg_temp.batch_attempt(6,704,array[415])$$,'42501','MAID_REQUIRED','developer cannot read maid batch');
+select throws_ok($$select pg_temp.batch_attempt(4,704,array[]::integer[])$$,'22023','INVALID_ASSIGNMENT_IDS','empty ids are rejected');
+select throws_ok($$select pg_temp.batch_attempt(4,704,array[415,415])$$,'22023','INVALID_ASSIGNMENT_IDS','duplicate ids are rejected');
+select throws_ok($$select pg_temp.batch_attempt(4,704,array(select generate_series(1,1001)))$$,
+  '22023','INVALID_ASSIGNMENT_IDS','batch cannot exceed 1000 assignments');
+select ok(not has_function_privilege('authenticated','public.list_current_cleaning_attempt_summaries(uuid,uuid,uuid[])','execute')
+  and not has_function_privilege('anon','public.list_current_cleaning_attempt_summaries(uuid,uuid,uuid[])','execute')
+  and has_function_privilege('service_role','public.list_current_cleaning_attempt_summaries(uuid,uuid,uuid[])','execute'),
+  'only the service calls the batch with a verified actor and session');
 select throws_ok($$select pg_temp.run_execution(1,'complete_field_work')$$,'55000','ATTEMPT_INVALID_TRANSITION','scheduled cannot complete without start');
 select throws_ok($$select pg_temp.run_execution(1,'start',2)$$,'40001','ATTEMPT_VERSION_CONFLICT','stale execution CAS fails closed');
 select ok(array[
@@ -107,6 +139,9 @@ select ok((select count(*)=4 from public.notifications where contract_version=1
     where n.source_entity_id in (pg_temp.eid(401)::text,pg_temp.eid(402)::text,pg_temp.eid(412)::text)),
   'start resolver fixtures contain four inbox rows and actionable plus informational deliveries');
 insert into execution_result values('start',pg_temp.run_execution(1,'start'));
+select is(pg_temp.batch_attempt(2,702,array[401])->0->'attempt',pg_temp.single_summary(2,401),
+  'batch and single share the running status, CAS version and timestamps');
+delete from auth.sessions where id in (pg_temp.eid(702),pg_temp.eid(704));
 select is((select value->>'status' from execution_result where label='start'),'in_progress','scheduled starts online');
 select is((select execution_version::int from public.cleaning_attempts where id=pg_temp.eid(501)),2,'start increments version once');
 select ok((select resolved_at is not null from public.notifications
@@ -180,6 +215,7 @@ select throws_ok($$update public.cleaning_attempts set ended_at=ended_at+interva
 select lives_ok($$update public.profiles set status='inactive' where id=pg_temp.eid(2)$$,'after field completion generic account transition resumes');
 select throws_ok($$select pg_temp.run_execution(1,'complete_field_work',2)$$,'42501','MAID_REQUIRED','inactive actor cannot replay privileged command');
 update public.profiles set status='active',must_change_password=true where id=pg_temp.eid(2);
+select throws_ok($$select pg_temp.batch_attempt(2,702,array[401])$$,'42501','PASSWORD_CHANGE_REQUIRED','batch rechecks password change requirement');
 select throws_ok($$select pg_temp.run_execution(2,'start')$$,'42501','PASSWORD_CHANGE_REQUIRED','temporary password blocks execution');
 update public.profiles set must_change_password=false where id=pg_temp.eid(2);
 select lives_ok($$select pg_temp.run_execution(2,'start')$$,'completed maid may start next assignment');
@@ -251,6 +287,7 @@ select is((select status::text from public.cleaning_attempts where id=(select id
 
 -- #7A offers no limited capability: every non-active account remains blocked.
 update public.profiles set status='deactivation_pending' where id=pg_temp.eid(4);
+select throws_ok($$select pg_temp.batch_attempt(4,704,array[415])$$,'42501','MAID_REQUIRED','limited session cannot expand its capability via bulk read');
 select throws_ok($$select public.start_cleaning_attempt(pg_temp.eid(4),pg_temp.eid(513),1,pg_temp.eid(413),2,
  'execution-pending-denied',repeat('2',64))$$,'42501','MAID_REQUIRED','deactivation_pending cannot use general start');
 select throws_ok($$select public.get_current_cleaning_attempt(pg_temp.eid(4),pg_temp.eid(413))$$,

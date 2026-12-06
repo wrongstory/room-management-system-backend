@@ -20,6 +20,50 @@ import type { PostApprovalRoomIssueModuleServices } from '../src/modules/post-ap
 import { SupabaseResetPreviewService } from '../src/modules/developer-reset/reset-preview.routes.js';
 import { resetRelationGroups } from '../src/modules/developer-reset/reset-preview-groups.js';
 
+describe('#654 maid current attempt summaries HTTP', () => {
+  it('validates the body, media type and role at the registered Fastify route before one scoped read', async () => {
+    const assignmentId = 'ac000000-0000-4000-8000-000000000654';
+    const profileId = 'bc000000-0000-4000-8000-000000000654';
+    const sessionId = 'cc000000-0000-4000-8000-000000000654';
+    const token = 'header.' + Buffer.from(JSON.stringify({ session_id: sessionId })).toString('base64url') + '.sig';
+    const actor = { authUserId: profileId, profileId, displayName: 'Synthetic', accessToken: token,
+      role: 'maid' as const, mustChangePassword: false };
+    const appServices = services();
+    vi.mocked(appServices.auth.authenticate).mockResolvedValue(actor);
+    const rpc = vi.fn(async () => ({ data: [{ assignmentId, assignmentRevision: 4, maidProfileId: profileId, attempt: null }], error: null }));
+    appServices.currentAttemptBatchRpc = rpc;
+    const app = await buildApp({ env, services: appServices, logger: false });
+    const url = '/v1/attempts/current/batch';
+    const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+    const valid = JSON.stringify({ assignmentIds: [assignmentId] });
+    try {
+      const response = await app.inject({ method: 'POST', url, headers, payload: valid });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.json()).toEqual({ items: [{ assignmentId, assignmentRevision: 4, attempt: null }] });
+      expect(rpc).toHaveBeenCalledWith('list_current_cleaning_attempt_summaries', {
+        p_actor_profile_id: profileId, p_session_id: sessionId, p_assignment_ids: [assignmentId],
+      });
+      for (const [suffix, type, payload, status, code] of [
+        ['', 'application/json', '{', 400, 'VALIDATION_ERROR'],
+        ['', 'application/json', '', 400, 'VALIDATION_ERROR'],
+        ['', 'application/json', ' '.repeat(65_537), 413, 'REQUEST_TOO_LARGE'],
+        ['', 'text/plain', valid, 415, 'UNSUPPORTED_MEDIA_TYPE'],
+        ['?actor=other', 'application/json', valid, 400, 'VALIDATION_ERROR'],
+      ] as const) {
+        const denied = await app.inject({ method: 'POST', url: url + suffix,
+          headers: { ...headers, 'content-type': type }, payload });
+        expect([denied.statusCode, denied.json().error.code]).toEqual([status, code]);
+        expect(denied.headers['cache-control']).toBe('no-store');
+      }
+      vi.mocked(appServices.auth.authenticate).mockResolvedValue({ ...actor, role: 'admin' });
+      const denied = await app.inject({ method: 'POST', url, headers, payload: valid });
+      expect([denied.statusCode, denied.json().error.code]).toEqual([403, 'MAID_REQUIRED']);
+      expect(rpc).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+});
+
 describe('#625 PIN recovery HTTP', () => {
   const room = '10000000-0000-4000-8000-000000000625';
   const url = '/v1/rooms/' + room + '/pin-recovery';

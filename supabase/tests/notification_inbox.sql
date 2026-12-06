@@ -159,5 +159,45 @@ select is((select count(*) from public.notifications), 4::bigint,
   'defense-in-depth RLS permits only the exact recipient rows');
 reset role;
 
+-- #654: use the inbox itself as the oracle, including beyond its page limit.
+select ok(has_function_privilege('service_role', 'public.get_notification_unread_count(uuid,uuid)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'public.get_notification_unread_count(uuid,uuid)', 'EXECUTE')
+  and not has_function_privilege('anon', 'public.get_notification_unread_count(uuid,uuid)', 'EXECUTE'),
+  'only the backend can request a recipient badge');
+select is(public.get_notification_unread_count(pg_temp.pid(6), pg_temp.pid(906)), 0::bigint,
+  'empty own inbox has a zero badge even when other recipients have unread notifications');
+insert into public.notifications(id, recipient_profile_id, category, title, body, requires_action, resolved_at, read_at)
+select pg_temp.pid(2000 + n), pg_temp.pid(6), 'admin_notice', 'badge', 'test', n <= 5,
+  case when n <= 5 then now() end, case when n <= 2 then now() end
+from generate_series(1, 106) n;
+insert into notification_pages values ('badge-first', public.list_notifications_page(pg_temp.pid(6), pg_temp.pid(906), null, null, 100));
+insert into notification_pages
+select 'badge-last', public.list_notifications_page(pg_temp.pid(6), pg_temp.pid(906),
+  (value->>'lastOccurredAt')::timestamptz, (value->>'lastId')::uuid, 100)
+from notification_pages where label = 'badge-first';
+select is(public.get_notification_unread_count(pg_temp.pid(6), pg_temp.pid(906)), 104::bigint,
+  'unread badge includes resolved-but-unread rows and all pages, excluding both read rows');
+select is(public.get_notification_unread_count(pg_temp.pid(6), pg_temp.pid(906)), (
+  select count(*) from notification_pages cross join lateral jsonb_array_elements(value->'notifications') item
+  where label in ('badge-first', 'badge-last') and item->>'readAt' is null
+), 'badge agrees with counting unread notification projections across every page');
+do $$ begin
+  perform public.mark_notification_read(pg_temp.pid(6), pg_temp.pid(906), pg_temp.pid(2003));
+  perform public.mark_notification_read(pg_temp.pid(6), pg_temp.pid(906), pg_temp.pid(2003));
+end $$;
+select is(public.get_notification_unread_count(pg_temp.pid(6), pg_temp.pid(906)), 103::bigint,
+  'marking a resolved notification read and replaying decrements exactly once');
+select is(public.get_notification_unread_count(pg_temp.pid(2), pg_temp.pid(902)), 3::bigint,
+  'admin unread rows do not affect the maid badge after mark-read replay');
+select throws_ok($$select public.get_notification_unread_count(pg_temp.pid(6), pg_temp.pid(903))$$,
+  '42501', 'NOTIFICATION_ACCESS_REQUIRED', 'foreign session cannot count another inbox');
+select throws_ok($$select public.get_notification_unread_count(pg_temp.pid(4), pg_temp.pid(904))$$,
+  '42501', 'NOTIFICATION_ACCESS_REQUIRED', 'inactive recipient cannot count an inbox');
+select throws_ok($$select public.get_notification_unread_count(pg_temp.pid(5), pg_temp.pid(905))$$,
+  '42501', 'NOTIFICATION_ACCESS_REQUIRED', 'temporary-password recipient cannot count an inbox');
+update auth.sessions set not_after = current_timestamp - interval '1 minute' where id = pg_temp.pid(906);
+select throws_ok($$select public.get_notification_unread_count(pg_temp.pid(6), pg_temp.pid(906))$$,
+  '42501', 'NOTIFICATION_ACCESS_REQUIRED', 'expired session cannot read a badge');
+
 select * from finish();
 rollback;

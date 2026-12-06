@@ -51,6 +51,11 @@ export function createNotificationRoutes(service: NotificationService): FastifyP
       return send(await service.list(request.actor, listSchema.parse(request.query)));
     });
 
+    app.get('/unread-count', { preHandler: authenticated }, async (request) => {
+      exactQuery(request, []);
+      return service.unreadCount(request.actor);
+    });
+
     app.post('/:notificationId/read', { preHandler: authenticated }, async (request) => {
       exactQuery(request, []);
       emptyBodySchema.parse(request.body);
