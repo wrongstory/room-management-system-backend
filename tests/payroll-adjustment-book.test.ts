@@ -3,6 +3,7 @@ import { type AppServices, buildApp } from '../src/app.js';
 import type { AppEnv } from '../src/config/env.js';
 import type { Actor } from '../src/domain/actor.js';
 import type { SupabaseClients } from '../src/lib/supabase.js';
+import { requestHash } from '../src/lib/command.js';
 import { normalizePayrollAdjustmentBookInput } from '../src/modules/payroll/payroll-adjustment-book.js';
 import { SupabasePayrollService } from '../src/modules/payroll/payroll.service.js';
 
@@ -42,16 +43,80 @@ const env: AppEnv = {
   VAPID_PUBLIC_KEYRING_JSON: '{}', RESERVATION_SCHEDULER_INTERVAL_SECONDS: 60
 };
 
-async function httpApp(actor: Actor = admin, read = vi.fn(async () => book)) {
+async function httpApp(actor: Actor = admin, read = vi.fn(async () => book), injected?: SupabasePayrollService) {
   const authenticate = vi.fn(async () => actor);
   const service = {
     auth: { authenticate }, accounts: {}, availability: {}, rooms: {}, reservations: {},
-    payroll: { getAdjustmentBook: read }
+    payroll: injected ?? { getAdjustmentBook: read }
   } as unknown as AppServices;
   return { app: await buildApp({ env, services: service, logger: false }), read, authenticate };
 }
 const url = `/v1/payroll/adjustment-book?maidProfileId=${input.maidProfileId}&weekStart=${input.weekStart}`;
 const headers = { authorization: 'Bearer synthetic-token' };
+
+describe('#658 추가 급여 HTTP 계약', () => {
+  const post = '/v1/payroll/manual-additions';
+  const body = {...input, amount: 3500, reason: '추가 작업'};
+  const key = 'synthetic-addition-01';
+  const receipt = {...body, id: 'dd000000-0000-4000-8000-000000000001', availableWeekStart: '2026-10-05'};
+
+  it('청소 ID 없이 별도 급여를 요청하고 재전송 때 같은 키와 지문을 보낸다', async () => {
+    const rpc = vi.fn().mockResolvedValue({data: {addition: {...receipt, privateField: 'filtered'}}, error: null});
+    const {app} = await httpApp(admin, undefined, payroll(rpc));
+    try {
+      for (let i = 0; i < 2; i++) {
+        const res = await app.inject({method: 'POST', url: post, headers: {...headers, 'idempotency-key': key},
+          payload: {...body, reason: '  추가 작업  '}});
+        expect(res.statusCode).toBe(201);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.json()).toEqual({addition: receipt});
+      }
+      expect(rpc.mock.calls[0]).toEqual(['create_manual_payroll_addition', {p_actor_profile_id: admin.profileId,
+        p_session_id: sessionId, p_maid_profile_id: body.maidProfileId, p_week_start: body.weekStart,
+        p_amount: 3500, p_reason: body.reason, p_idempotency_key: key,
+        p_request_hash: requestHash({actorProfileId: admin.profileId, command:'payroll.manual_addition', ...body})}]);
+      expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
+    } finally { await app.close(); }
+  });
+  it('counts supplementary Unicode characters once up to the 200-character reason limit', async () => {
+    const symbol = String.fromCodePoint(0x1f9f9);
+    const reason = symbol.repeat(200);
+    const rpc = vi.fn().mockResolvedValue({ data: { addition: { ...receipt, reason } }, error: null });
+    const { app } = await httpApp(admin, undefined, payroll(rpc));
+    const postReason = (value: string) => app.inject({
+      method: 'POST', url: post, headers: { ...headers, 'idempotency-key': key },
+      payload: { ...body, reason: value }
+    });
+    try {
+      const accepted = await postReason('  ' + reason + '  ');
+      expect(accepted.statusCode).toBe(201);
+      expect(accepted.json().addition.reason).toBe(reason);
+      for (const invalid of [reason + symbol, '\uD800']) {
+        expect((await postReason(invalid)).statusCode).toBe(400);
+      }
+      expect(rpc).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+  it.each([{amount:0}, {amount:-1}, {amount:1.5}, {amount:2147483648}, {reason:'   '},
+    {reason:'a\nb'}, {assignmentId:receipt.id}, {weekStart:'2026-02-31'}])('거부된 입력은 원장 RPC를 호출하지 않는다 %o', async change => {
+    const rpc = vi.fn(); const {app} = await httpApp(admin, undefined, payroll(rpc));
+    try {
+      expect((await app.inject({method:'POST', url:post, headers:{...headers,'idempotency-key':key},
+        payload:{...body,...change}})).statusCode).toBe(400);
+      expect(rpc).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+  it('메이드의 등록은 금지하고 원장 충돌은 관리자에게 409로 전달한다', async () => {
+    const rpc = vi.fn().mockResolvedValue({data:null,error:{message:'IDEMPOTENCY_KEY_REUSED'}});
+    for (const [actor, expected] of [[{...admin,role:'maid'},403],[admin,409]] as const) {
+      const {app} = await httpApp(actor, undefined, payroll(rpc));
+      try {
+        expect((await app.inject({method:'POST',url:post,headers:{...headers,'idempotency-key':key},payload:body})).statusCode).toBe(expected);
+      } finally { await app.close(); }
+    }
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('payroll current adjustment book service', () => {
   it.each([0, 1, 3, Number.MAX_SAFE_INTEGER])('returns server book version %i without reconstructing row versions', async (version) => {

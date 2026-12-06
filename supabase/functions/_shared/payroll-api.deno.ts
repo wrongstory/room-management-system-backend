@@ -2,6 +2,7 @@ import {
   carryForwardPayroll,
   carryLatePayrollEarning,
   correctPayrollAdjustment,
+  createManualPayrollAddition,
   getPayrollAdjustmentBook,
   getPayrollCycle,
   listPayroll,
@@ -585,6 +586,98 @@ Deno.test("payroll payment results canonicalize references and reject client evi
       );
     }
   }
+});
+
+Deno.test("manual pay accepts a zero-cleaning week and replays the same normalized command", async () => {
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const body = {
+    maidProfileId: maid.profileId,
+    weekStart: "2026-09-28",
+    amount: 3500,
+    reason: "추가 작업",
+  };
+  const addition = {
+    ...body,
+    id: bookSessionId,
+    availableWeekStart: "2026-10-05",
+  };
+  for (let i = 0; i < 2; i++) {
+    const request = new Request(
+      "http://localhost/v1/payroll/manual-additions",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "synthetic-addition-01",
+        },
+        body: JSON.stringify({ ...body, reason: "  추가 작업  " }),
+      },
+    );
+    const result = await createManualPayrollAddition(
+      request,
+      clients(calls, { addition }),
+      admin,
+      bookSessionId,
+    );
+    assert(
+      result.addition.amount === 3500 &&
+        result.addition.availableWeekStart === "2026-10-05",
+      "deferred receipt",
+    );
+  }
+  assert(
+    calls.length === 2 && calls[0][0] === "create_manual_payroll_addition" &&
+      JSON.stringify(calls[0]) === JSON.stringify(calls[1]),
+    "same actor, session, hash and key",
+  );
+});
+
+Deno.test("manual pay counts Unicode scalars at the 200-character boundary", async () => {
+  const symbol = String.fromCodePoint(0x1f9f9);
+  const reason = symbol.repeat(200);
+  const body = {
+    maidProfileId: maid.profileId,
+    weekStart: "2026-09-28",
+    amount: 3500,
+  };
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const database = clients(calls, {
+    addition: {
+      ...body,
+      reason,
+      id: bookSessionId,
+      availableWeekStart: body.weekStart,
+    },
+  });
+  const post = (value: string) =>
+    createManualPayrollAddition(
+      new Request("http://localhost/v1/payroll/manual-additions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": "synthetic-addition-unicode",
+        },
+        body: JSON.stringify({ ...body, reason: value }),
+      }),
+      database,
+      admin,
+      bookSessionId,
+    );
+  const accepted = await post("  " + reason + "  ");
+  assert(accepted.addition.reason === reason, "200 characters preserved");
+  for (const invalid of [reason + symbol, "\uD800"]) {
+    let failure: unknown;
+    try {
+      await post(invalid);
+    } catch (error) {
+      failure = error;
+    }
+    assert(
+      failure instanceof EdgeError && failure.status === 400,
+      "invalid reason rejected",
+    );
+  }
+  assert(calls.length === 1, "only the valid reason reaches the ledger");
 });
 
 Deno.test("payroll adjustment commands keep typed source and fixed command hashes", async () => {
