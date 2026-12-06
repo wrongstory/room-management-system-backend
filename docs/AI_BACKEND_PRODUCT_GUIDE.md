@@ -800,6 +800,7 @@ DB에는 카드 색이나 최종 표시 문자열을 원본 상태로 저장하�
 - 랜덤 결과는 저장 전 초안이다. 실행만으로 담당·attempt·알림·감사 이력을 만들거나 기존 통보/관리자 수동 배정을 덮지 않는다.
 - 일부 객실만 배정된 상태의 부분 통보를 허용하되 미배정 대상을 숨기지 않는다.
 - 통보 뒤라도 **시작 전**에는 관리자가 담당·순서·접근 시각을 바꾸거나 정해진 사유로 soft cancel할 수 있다. 이전 assignment/schedule snapshot과 notification revision을 보존하고 영향받은 당사자에게 변경 통보한다.
+- **[확정 — #659]** 오늘 통보한 일반 청소뿐 아니라 미리 통보해 오늘 수행할 일반 청소도, 실제 착수 전이면 관리자가 당일 가능한 다른 메이드에게 넘길 수 있다. 이미 만들어진 미착수 수행 회차는 원 담당자의 종료 이력으로 남는다. 기존 담당자는 해제 알림, 새 담당자는 해당 청소일의 배정 알림을 받는다.
 - 메이드는 직접 취소·이관하지 못하지만 현장 완료 전 `담당 취소 요청`과 사유를 보낼 수 있다. 관리자 결정 전에는 기존 담당이 유지된다.
 - 시작 뒤에는 일반 배정 화면에서 담당·순서를 바꾸거나 취소하지 않는다. 즉시 중단·인계가 필요하면 기존 attempt를 `interrupted`로 종결하고 새 책임 구간을 만드는 별도 관리자 command를 사용한다. 현장 완료·업로드·검수 대기는 배정 취소 대상이 아니다.
 - 한 메이드는 하루에 여러 업무를 가질 수 있지만 동시에 `청소 중`인 attempt는 최대 한 건이다.
@@ -855,7 +856,7 @@ receipt를 현재 DB로 hydrate하거나 backfill하지 않으며 신규 정보�
 
 ### [확정] #27 시작 전 변경 경계 — 2026-09-05 구현 착수 계약
 
-- 일반 pre-start command는 target에 `status <> superseded` attempt가 하나라도 있으면 `ASSIGNMENT_ALREADY_STARTED`로 거부한다. `started_at` 유무로 우회하지 않는다. 이후 수행·인계는 #28/#7 소유다.
+- 진행을 막는 수행 회차가 있으면 일반 시작 전 명령은 `ASSIGNMENT_ALREADY_STARTED`로 거부한다. #659의 예외는 예정 청소일이 오늘인 통보된 일반 청소를 A에서 B로 바꿀 때만 적용한다. 기존 회차가 A의 현재 배정과 일치하고 `scheduled`이며 착수·현장 완료·종료 기록이 모두 비어 있어야 한다. 실제 착수 이후에는 #7 인계 절차를 따른다.
 - active business admin만 draft/notified의 담당·순서를 새 assignment revision으로 바꾸거나 현재 담당을 해제할 수 있다. target version과 current assignment ID를 함께 CAS 검증한다. active maid/current availability와 reclean 원 maid 기본 규칙을 재검증하고, 수행 불가 예외는 명시적 취소 reason과 원 assignment 종료가 먼저 확정된 경우에만 일반 재배정을 허용한다.
 - unassign은 target을 `unassigned`로 돌리는 명령이지 청소 의무 자체의 취소가 아니다. target 취소는 예약/수동 청소 원 domain이 소유한다.
 - 메이드는 본인 notified assignment에만 취소를 요청한다. pending 요청은 assignment당 최대 한 건이며 결정 전 담당은 유지된다. 관리자 승인/반려도 현재 source revision과 attempt 경계를 다시 검사한다. source가 종료되면 pending은 superseded, 결정된 요청은 수정·삭제 금지다.
@@ -904,7 +905,7 @@ PR #340으로 dev 통합된 scheduler는 원 담당/업무를 유지한다.
 
 1. **청소 의무/target**: 왜, 어느 객실을, 어느 운영일에 청소해야 하는가
 2. **assignment revision**: 누가 몇 번째 순서로 책임지는가
-3. **attempt**: 실제 수행 회차. 시작 전 담당 변경·순서 변경은 같은 미시작 업무 연결을 갱신하고, 날짜를 넘긴 업무도 같은 회차를 유지한다. 검수 반려 재청소 또는 명시적 중단·인계가 새 회차를 만든다. #305/#308에 따라 예정 기한만으로 scheduled를 superseded 처리하지 않는다.
+3. **attempt**: 실제 수행 회차. #659의 당일 담당 교체에서 A의 미착수 회차가 이미 생성됐다면 종료 이력으로 보존하고, B의 배정 버전에서 새 회차를 활성화한다. 이미 시작한 업무는 날짜를 넘겨도 같은 회차를 유지한다. 검수 반려 재청소와 명시적 중단·인계에서도 새 회차가 생긴다. 예정 기한 경과만으로는 회차를 종료하지 않는다.
 4. **submission version**: 메이드가 검수 요청한 불변 제출본
 5. **photo slot snapshot**: target 생성 시 고정되어 해당 attempt가 사용하는 템플릿 version의 필수/선택 증빙
 6. **inspection decision**: 관리자의 승인/반려

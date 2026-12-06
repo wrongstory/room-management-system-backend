@@ -3450,6 +3450,7 @@ export const openApiDocument = {
         "Assignment",
         "admin",
         "cleaningTargetId",
+        "예정 청소일이 오늘인 통보된 일반 청소는 현재 담당자의 회차가 scheduled이고 실제 착수 전이면 다른 근무 가능 메이드에게 변경할 수 있습니다. 기존 담당자에게 해제 알림, 새 담당자에게 배정 알림을 기록합니다. 이미 착수한 업무는 관리자 인계를 사용합니다.",
       ),
     },
     "/v1/assignments/{cleaningTargetId}/unassign": {
@@ -17113,13 +17114,14 @@ function prestartOperation(
   output: string,
   role: string,
   id: string,
+  attemptPolicy = "non-superseded attempt가 있으면 ASSIGNMENT_ALREADY_STARTED입니다.",
 ) {
   return {
     tags: ["Assignments"],
     operationId,
     summary,
     description:
-      "active 역할·최신 session·비밀번호 변경 완료를 검증합니다. non-superseded attempt가 있으면 ASSIGNMENT_ALREADY_STARTED입니다. expectedCurrentAssignmentId와 expectedAssignmentVersion을 함께 전달합니다. 변경은 새 immutable revision이며 draft는 통보하지 않고 notified는 알림/outbox를 원자적으로 기록합니다. 예정 checkout identity와 실행 금지 경계를 유지합니다. 같은 key/본문 재시도는 동일 결과, 다른 본문은 IDEMPOTENCY_KEY_REUSED입니다.",
+      `active 역할·최신 session·비밀번호 변경 완료를 검증합니다. ${attemptPolicy} expectedCurrentAssignmentId와 expectedAssignmentVersion을 함께 전달합니다. 변경은 새 immutable revision이며 draft는 통보하지 않고 notified는 알림/outbox를 원자적으로 기록합니다. 예정 checkout identity와 실행 금지 경계를 유지합니다. 같은 key/본문 재시도는 동일 결과, 다른 본문은 IDEMPOTENCY_KEY_REUSED입니다.`,
     security: [{ bearerAuth: [] }],
     "x-required-roles": [role],
     parameters: [

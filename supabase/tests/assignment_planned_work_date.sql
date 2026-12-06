@@ -207,5 +207,82 @@ select is((select private.assignment_report_day(t,a) from plans p join public.cl
  join public.cleaning_assignments a on a.cleaning_target_id=t.id and a.is_current
  where p.label='rolled-draft' and a.instruction_memo='변경 메모'),pg_temp.today(),'date omitted: memo change uses available rollover day');
 
+-- The scheduler has created today's attempt, but the notified maid has not started.
+-- Maid 3 is unavailable today. Maid 4 can take this already-notified checkout.
+insert into auth.users(id) values('a1000000-0000-4000-8000-000000000004');
+insert into public.profiles(id,auth_user_id,display_name,display_name_normalized,login_id,login_id_normalized,login_sequence,role,status,must_change_password)
+values(pg_temp.staff(4),'a1000000-0000-4000-8000-000000000004','교체 메이드','교체 메이드','plan-replacement','plan-replacement',0,'maid','active',false);
+insert into public.availability_versions(maid_profile_id,week_start,version,submitted_at)
+values(pg_temp.staff(4),date_trunc('week',pg_temp.today()::timestamp)::date,1,transaction_timestamp());
+insert into public.availability_days(availability_version_id,work_date,available)
+select v.id,v.week_start+d,v.week_start+d=pg_temp.today()
+from public.availability_versions v cross join generate_series(0,6)d where v.maid_profile_id=pg_temp.staff(4);
+select private.activate_cleaning_attempt_at(pg_temp.staff(1),p.target_id,transaction_timestamp(),a.id,a.revision)
+from plans p join public.cleaning_assignments a on a.cleaning_target_id=p.target_id and a.is_current where p.label='reschedule';
+create temp table scheduled_source as
+select x.id as attempt_id,to_jsonb(x) as original_attempt,a.cleaning_target_id as target_id,a.id as assignment_id,a.revision,a.sequence_number
+from plans p join public.cleaning_assignments a on a.cleaning_target_id=p.target_id and a.is_current
+join public.cleaning_attempts x on x.assignment_id=a.id and x.assignment_revision=a.revision and x.maid_profile_id=a.maid_profile_id
+where p.label='reschedule' and a.maid_profile_id=pg_temp.staff(2) and x.status='scheduled' and x.started_at is null;
+select is((select count(*) from scheduled_source),1::bigint,'one current notified A assignment has an activated, unstarted attempt');
+create function pg_temp.replace_scheduled(p_maid integer,p_version_offset integer,p_key text,p_day_offset integer default 0) returns jsonb language sql as $$
+ select public.change_cleaning_assignment_for_plan_with_instruction(pg_temp.staff(1),s.target_id,s.assignment_id,s.revision+p_version_offset,
+   pg_temp.staff(p_maid),s.sequence_number,'OPERATIONAL_CHANGE',p_key,repeat('8',64),pg_temp.today()+p_day_offset,'후임에게 인계',null,null)
+ from scheduled_source s
+$$;
+select throws_ok($$select public.change_cleaning_assignment_prestart(pg_temp.staff(1),s.target_id,s.assignment_id,s.revision,
+ pg_temp.staff(3),s.sequence_number,'OPERATIONAL_CHANGE','scheduled-unavailable',repeat('7',64))
+ from scheduled_source s$$,
+ '23514','ASSIGNMENT_MAID_UNAVAILABLE','unavailable replacement is rejected on the planned cleaning day');
+select throws_ok($$select pg_temp.replace_scheduled(4,-1,'scheduled-stale')$$,
+ '40001','ASSIGNMENT_VERSION_CONFLICT','a stale assignment version cannot retire the original attempt');
+select throws_ok($$select pg_temp.replace_scheduled(4,0,'scheduled-wrong-day',1)$$,
+ '23514','ASSIGNMENT_ALREADY_STARTED','same-day handoff cannot also move an activated job to tomorrow');
+select is((select to_jsonb(x) from scheduled_source s join public.cleaning_attempts x on x.id=s.attempt_id),
+ (select original_attempt from scheduled_source),'failed changes preserve the entire scheduled attempt');
+select ok(exists(select 1 from scheduled_source s join public.cleaning_assignments a on a.id=s.assignment_id
+ where a.is_current and a.ended_at is null),'A remains assigned after failed handoffs');
+select is((select count(*) from public.notifications n join scheduled_source s on s.target_id=n.cleaning_target_id
+ where n.event_family in ('assignment.prestart_old_revoked','assignment.prestart_new_notified')),0::bigint,'failed handoffs notify neither maid');
+
+create temp table scheduled_result as select pg_temp.replace_scheduled(4,0,'scheduled-reassign') as payload;
+select is(pg_temp.replace_scheduled(4,0,'scheduled-reassign'),(select payload from scheduled_result),
+ 'retry using the original assignment and key returns the same result');
+select ok(exists(select 1 from scheduled_source s join public.cleaning_assignments a on a.id=s.assignment_id
+ join public.cleaning_attempts x on x.id=s.attempt_id where not a.is_current and a.ended_at is not null
+ and x.assignment_id=a.id and x.assignment_revision=a.revision and x.maid_profile_id=pg_temp.staff(2)
+ and x.status='superseded' and x.started_at is null and x.field_completed_at is null and x.ended_at is not null
+ and x.end_reason='ASSIGNEE_CHANGED' and x.execution_version=(s.original_attempt->>'execution_version')::bigint+1
+ and x.room_snapshot=s.original_attempt->'room_snapshot' and x.template_snapshot=s.original_attempt->'template_snapshot'),
+ 'the retired attempt retains its original maid, assignment, room, and template history');
+select is((select count(*) from scheduled_source s join public.cleaning_assignments a on a.cleaning_target_id=s.target_id
+ where a.is_current and a.maid_profile_id=pg_temp.staff(4) and a.notified_at is not null and a.revision=s.revision+1
+ and a.instruction_memo='후임에게 인계'),1::bigint,'one new current revision is notified to B with the instruction');
+select is((select jsonb_agg(jsonb_build_array(n.recipient_profile_id,n.event_family) order by n.recipient_profile_id)
+ from public.notifications n join scheduled_source s on s.target_id=n.cleaning_target_id
+ where n.event_family in ('assignment.prestart_old_revoked','assignment.prestart_new_notified')),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(2),'assignment.prestart_old_revoked'::text),
+                   jsonb_build_array(pg_temp.staff(4),'assignment.prestart_new_notified'::text)),
+ 'after retry A has exactly one removal notice and B has exactly one addition notice');
+select throws_ok($$select private.execute_cleaning_attempt_at(pg_temp.staff(2),s.attempt_id,
+ (s.original_attempt->>'execution_version')::bigint,s.assignment_id,s.revision,'scheduled-former-start',repeat('f',64),'start',clock_timestamp())
+ from scheduled_source s$$,'40001','ASSIGNMENT_VERSION_CONFLICT','A cannot use the previous assignment to start after replacement');
+select is(pg_temp.push_changes('reschedule','assignment.prestart_old_revoked'),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(2),'removed'::text,pg_temp.today())),'one removal push for A with the planned day');
+select is(pg_temp.push_changes('reschedule','assignment.prestart_new_notified'),
+ jsonb_build_array(jsonb_build_array(pg_temp.staff(4),'added'::text,pg_temp.today())),'one addition push for B with the same planned day');
+select private.activate_cleaning_attempt_at(pg_temp.staff(1),s.target_id,clock_timestamp(),a.id,a.revision)
+from scheduled_source s join public.cleaning_assignments a on a.cleaning_target_id=s.target_id and a.is_current;
+select is((select count(*) from scheduled_source s join public.cleaning_attempts x on x.cleaning_target_id=s.target_id
+ join public.cleaning_assignments a on a.id=x.assignment_id and a.is_current and a.revision=x.assignment_revision
+ where x.status='scheduled' and x.maid_profile_id=pg_temp.staff(4)),1::bigint,'normal activation finds exactly one scheduled attempt for B');
+select private.execute_cleaning_attempt_at(pg_temp.staff(4),x.id,x.execution_version,x.assignment_id,x.assignment_revision,
+ 'scheduled-replacement-start',repeat('9',64),'start',clock_timestamp())
+from scheduled_source s join public.cleaning_attempts x on x.cleaning_target_id=s.target_id and x.status='scheduled';
+select throws_ok($$select public.change_cleaning_assignment_for_plan_with_instruction(pg_temp.staff(1),s.target_id,a.id,a.revision,
+ pg_temp.staff(2),a.sequence_number,'OPERATIONAL_CHANGE','started-replacement',repeat('a',64),pg_temp.today(),null,null,null)
+ from scheduled_source s join public.cleaning_assignments a on a.cleaning_target_id=s.target_id and a.is_current$$,
+ '23514','ASSIGNMENT_ALREADY_STARTED','once B actually starts, a prestart reassignment back to A is rejected');
+
 select * from finish();
 rollback;

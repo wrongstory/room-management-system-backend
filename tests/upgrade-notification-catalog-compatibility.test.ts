@@ -41,7 +41,7 @@ describe('historical upgrade notification catalog compatibility', () => {
     expect(() => assertCumulativeNotificationCatalog(before, before, 152)).toThrow();
     expect(() => assertCumulativeNotificationCatalog(before, after.map(row => row.event_family === old[0]?.event_family
       ? { ...row, push_eligible: true } : row), 152)).toThrow();
-    for (const count of [77, 167, 152.5, Number.NaN]) {
+    for (const count of [77, 168, 152.5, Number.NaN]) {
       expect(() => assertCumulativeNotificationCatalog(before, after, count)).toThrow();
     }
   });
@@ -114,6 +114,14 @@ describe('historical upgrade notification catalog compatibility', () => {
     const sql=upgradeHistorySnapshotSql([{table:'private.notification_event_catalog',columns:Object.keys(addition)}],152,true);
     expect(sql).toContain("jsonb_build_object('push_eligible',false)");
     for(const family of APPROVED_ALL_PUSH_FAMILIES)expect(sql).toContain("'"+family+"'");
+  });
+  it('keeps the existing push catalog at the scheduled reassignment head', () => {
+    const before = cumulativeBefore(), after = cumulativeAfter();
+    expect(() => assertUpgradeNotificationCatalog(before, after, 167)).not.toThrow();
+    expect(() => assertCumulativeNotificationCatalog(before, after, 167)).not.toThrow();
+    const extra = { event_family: 'unexpected.reassignment' };
+    expect(() => assertUpgradeNotificationCatalog(before, [...after, extra], 167)).toThrow();
+    expect(() => assertUpgradeNotificationCatalog(before, after, 168)).toThrow();
   });
   it('accepts the actual source-reviewed manifest before constructing any DB snapshot', () => {
     const directory = new URL('../supabase/migrations/', import.meta.url);

@@ -49,7 +49,8 @@ export async function testAttemptActivationConcurrency(client, actor) {
       login_id_normalized: `activation-${authId}`,
       login_sequence: 0,
       role: 'maid',
-      status: 'active'
+      status: 'active',
+      must_change_password: false
     }), 'activation maid profile fixture');
     const availabilityId = randomUUID();
     ok(await client.from('availability_versions').insert({
@@ -68,7 +69,7 @@ export async function testAttemptActivationConcurrency(client, actor) {
     maids.push(profileId);
   }
 
-  // Earlier suites intentionally retain unfinished workflows. Pick ten untouched
+  // Earlier suites intentionally retain unfinished workflows. Pick untouched
   // rooms instead of positional slices, so their real room-workflow guard does
   // not legitimately block an unrelated activation fixture.
   const isolatedRooms = JSON.parse(execFileSync('docker', [
@@ -81,11 +82,11 @@ export async function testAttemptActivationConcurrency(client, actor) {
         and not exists(select 1 from public.cleaning_targets t where t.room_id=r.id)
         and not exists(select 1 from public.reservations v where v.room_id=r.id)
         and not exists(select 1 from private.stay_room_segments s where s.room_id=r.id)
-      order by r.room_number,r.id limit 10
+      order by r.room_number,r.id limit 11
     ) r`
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 }).trim());
-  assert(isolatedRooms.length === 10, 'Ten untouched rooms are required for isolated activation races');
-  const rooms = isolatedRooms.slice(0, 7);
+  assert(isolatedRooms.length === 11, 'Eleven untouched rooms are required for isolated activation races');
+  const rooms = isolatedRooms.slice(0, 8);
   let sequence = 300;
   async function fixture({ expired = false } = {}) {
     const targetId = randomUUID();
@@ -153,33 +154,36 @@ export async function testAttemptActivationConcurrency(client, actor) {
       client.rpc('process_due_assignment_lifecycle', lifecycle(`change-${repeat}`)),
       client.rpc('change_cleaning_assignment_prestart', change(item))
     ]);
-    assert(results.every((result) => !result.error || /ASSIGNMENT_ALREADY_STARTED|ASSIGNMENT_VERSION_CONFLICT/.test(result.error.message)),
-      'activation versus change must fail closed without deadlock');
-    const attempts = ok(await client.from('cleaning_attempts').select('assignment_id,assignment_revision,maid_profile_id,attempt_number,status')
-      .eq('cleaning_target_id', item.targetId), 'activation/change attempts');
+    ok(results[0], 'concurrent scheduler');
+    ok(results[1], 'a scheduler creating an unstarted attempt cannot block a same-day reassignment');
+    ok(await client.rpc('process_due_assignment_lifecycle', lifecycle(`after-change-${repeat}`)), 'activate final assignment');
+    const attempts = ok(await client.from('cleaning_attempts').select('assignment_id,assignment_revision,maid_profile_id,attempt_number,status,started_at,ended_at')
+      .eq('cleaning_target_id', item.targetId).order('attempt_number'), 'activation/change attempts');
     const assignments = ok(await client.from('cleaning_assignments').select('id,maid_profile_id,revision,is_current,ended_at,change_reason_code')
       .eq('cleaning_target_id', item.targetId), 'activation/change assignments');
     const current = assignments.filter((assignment) => assignment.is_current);
     const target = ok(await client.from('cleaning_targets').select('assignment_version,status,effective_service_date,available_from,due_at')
       .eq('id', item.targetId).single(), 'activation/change target');
-    const changed = !results[1].error;
-    assert(current.length === 1 && current[0].revision === (changed ? 3 : 2) &&
+    assert(current.length === 1 && current[0].revision === 3 &&
       target.assignment_version === current[0].revision && target.status === 'notified' &&
       target.effective_service_date === today && Date.parse(target.available_from) === Date.parse(availableFrom) &&
       Date.parse(target.due_at) === Date.parse(dueAt),
     'activation/change keeps one exact current revision and never reschedules the target');
     const original = assignments.find((assignment) => assignment.id === item.assignmentId);
-    assert(original && (changed
-      ? assignments.length === 2 && !original.is_current && original.ended_at !== null &&
-        original.change_reason_code === 'OPERATIONAL_CHANGE' && current[0].maid_profile_id === maids[1]
-      : assignments.length === 1 && original.is_current && current[0].maid_profile_id === maids[0]),
-    'only an explicit successful change ends the original assignment and changes its owner');
-    // Under the scheduler's global lock, change may commit first and the scheduler
-    // legitimately activate revision 3. Neither order may leave an old-owner attempt.
-    assert(attempts.length <= 1 && (changed || attempts.length === 1) && attempts.every((attempt) =>
-      attempt.assignment_id === current[0].id && attempt.assignment_revision === current[0].revision &&
-      attempt.maid_profile_id === current[0].maid_profile_id && attempt.attempt_number === 1 && attempt.status === 'scheduled'),
-    'both serialization orders create at most one attempt on the exact current assignment/owner/revision');
+    assert(original && assignments.length === 2 && !original.is_current && original.ended_at !== null &&
+      original.change_reason_code === 'OPERATIONAL_CHANGE' && current[0].maid_profile_id === maids[1],
+    'the former notified assignment remains in history');
+    const successor = attempts.at(-1);
+    assert((attempts.length === 1 || attempts.length === 2) && successor.status === 'scheduled' &&
+      successor.assignment_id === current[0].id && successor.maid_profile_id === maids[1] &&
+      successor.assignment_revision === 3 && successor.attempt_number === attempts.length,
+    'the scheduler activates the successor exactly once in either order');
+    if (attempts.length === 2) {
+      const first = attempts[0];
+      assert(first.assignment_id === original.id && first.assignment_revision === 2 && first.maid_profile_id === maids[0] &&
+        first.attempt_number === 1 && first.status === 'superseded' && first.started_at === null && first.ended_at !== null,
+      'an earlier activation survives as unstarted history');
+    }
   }
 
   const unassignItem = await fixture();
@@ -324,7 +328,31 @@ export async function testAttemptActivationConcurrency(client, actor) {
   // Use one real execution clock for commands and clock_timestamp trigger guards.
   // A future synthetic scheduler clock would activate unrelated future checkout
   // fixtures after deadline removal, while their actual execution guard denies it.
-  const sourceRooms = isolatedRooms.slice(7, 10);
+  const startRace = await fixture();
+  ok(await client.rpc('process_due_assignment_lifecycle', lifecycle('before-start-race')), 'prepare scheduled start/change race');
+  const scheduled = ok(await client.from('cleaning_attempts').select('id,execution_version')
+    .eq('assignment_id', startRace.assignmentId).single(), 'read A scheduled attempt');
+  const [started, reassigned] = await Promise.all([
+    client.rpc('start_cleaning_attempt', {
+      p_actor_profile_id: maids[0], p_attempt_id: scheduled.id, p_expected_execution_version: scheduled.execution_version,
+      p_expected_assignment_id: startRace.assignmentId, p_expected_assignment_revision: 2,
+      p_idempotency_key: randomUUID(), p_request_hash: 'a'.repeat(64)
+    }),
+    client.rpc('change_cleaning_assignment_prestart', change(startRace))
+  ]);
+  const currentOwner = ok(await client.from('cleaning_assignments').select('maid_profile_id')
+    .eq('cleaning_target_id', startRace.targetId).eq('is_current', true).single(), 'owner after physical start/change race');
+  const priorAttempt = ok(await client.from('cleaning_attempts').select('status,started_at')
+    .eq('id', scheduled.id).single(), 'original attempt after physical start/change race');
+  if (started.error) {
+    ok(reassigned, 'reassignment wins before physical start');
+    assert(started.error.message === 'ASSIGNMENT_VERSION_CONFLICT' && currentOwner.maid_profile_id === maids[1] &&
+      priorAttempt.status === 'superseded' && priorAttempt.started_at === null, 'A cannot start after B takes responsibility');
+  } else {
+    assert(reassigned.error?.message === 'ASSIGNMENT_ALREADY_STARTED' && currentOwner.maid_profile_id === maids[0] &&
+      priorAttempt.status === 'in_progress' && priorAttempt.started_at !== null, 'a real start requires a managed handover');
+  }
+  const sourceRooms = isolatedRooms.slice(8);
   for (const roomTypeId of new Set(sourceRooms.map((room) => room.room_type_id))) {
     // stayover is not part of #156's confirmed admin API. Install this older
     // synthetic fixture through the local postgres test harness, never by

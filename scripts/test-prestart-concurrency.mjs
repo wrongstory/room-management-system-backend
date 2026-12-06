@@ -40,13 +40,21 @@ export async function testPrestartConcurrency(client,actorProfileId,sessionId) {
   const decision=(f,q)=>{const a=args(f);delete a.p_cleaning_target_id;return {...a,p_request_id:q.requestId,p_decision:'approved'};};
   function closed(results,pattern) { assert(results.filter(r=>r.error).every(r=>pattern.test(r.error.message)),'race loser must be stable, not deadlock/provider failure'); }
 
-  // 실제 병렬 HTTP transaction. 시작이 먼저면 변경 거부, 변경이 먼저면 stale assignment 시작 거부.
+  // A scheduled row is preparation. Only a physical start blocks an owner change.
   for(let repeat=0;repeat<3;repeat++) {
     const f=await fixture();
     const results=await Promise.all([client.rpc('change_cleaning_assignment_prestart',change(f)),client.from('cleaning_attempts').insert({
       cleaning_target_id:f.target,assignment_id:f.assignment,maid_profile_id:maids[0],attempt_number:1,assignment_revision:2,status:'scheduled',template_snapshot:{},room_snapshot:{}})]);
-    assert(results.filter(r=>!r.error).length===1,'change versus activation exactly one winner');
-    closed(results,/ASSIGNMENT_ALREADY_STARTED|ASSIGNMENT_VERSION_CONFLICT/);
+    ok(results[0],'same-day owner change succeeds in either order with scheduled insertion');
+    const prior = ok(await client.from('cleaning_attempts').select('status,started_at,ended_at')
+      .eq('assignment_id',f.assignment),'prior scheduled history');
+    if (results[1].error) {
+      assert(results[1].error.message === 'ASSIGNMENT_VERSION_CONFLICT' && prior.length === 0,
+        'a stale scheduled insert cannot attach to A after the change');
+    } else {
+      assert(prior.length === 1 && prior[0].status === 'superseded' && prior[0].started_at === null && prior[0].ended_at !== null,
+        'an earlier scheduled insert is retired with its original history');
+    }
   }
   const f=await fixture();
   const changes=await Promise.all([client.rpc('change_cleaning_assignment_prestart',change(f)),client.rpc('change_cleaning_assignment_prestart',change(f))]);

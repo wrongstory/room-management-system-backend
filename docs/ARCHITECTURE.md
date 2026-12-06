@@ -885,7 +885,9 @@ DB impact도1,001 sentinel로 전체 후보 상한1,000을 확인한 뒤에만 f
 
 네 개의 service-only RPC(change/unassign/cancellation request/decision)가 같은 private command helper를 사용합니다. Edge는 Auth user → active profile → active session → 비밀번호 변경 완료 → exact admin/maid를 확인하고, DB는 actor·ownership·current assignment·target version·transition을 다시 검증합니다.
 
-잠금 순서는 scoped command receipt → 기존 reservation-command advisory lock → target → current assignment → 요청 row이며, 담당 변경은 그 뒤 maid/week availability lock을 사용합니다. attempt INSERT 경계도 같은 reservation/target/assignment 순서를 사용하고 stale assignment revision을 차단합니다. non-superseded attempt가 하나라도 있으면 네 명령 모두 실패합니다. activation 기능 자체는 추가하지 않습니다.
+잠금 순서는 scoped command receipt → 기존 reservation-command advisory lock → target → current assignment → 요청 row이며, 담당 변경은 그 뒤 maid/week availability lock을 사용합니다. attempt INSERT 경계도 같은 reservation/target/assignment 순서를 사용하고 stale assignment revision을 차단합니다.
+
+#659에서는 관리자가 예정 청소일이 오늘인 통보된 일반 청소의 담당자를 바꿀 때, A의 현재 배정에 속한 미착수 `scheduled` 회차를 같은 트랜잭션에서 `superseded`로 종료합니다. B의 근무 가능일과 배정 순서를 재검사하며, 실패하면 A의 회차와 배정도 원복됩니다. 기존 배정 변경 이벤트가 A에게 해제, B에게 새 배정 알림을 발행합니다. B의 회차는 기존 활성화 절차를 따릅니다. A가 먼저 실제 착수하면 관리자는 진행 중 인계 절차를 사용합니다.
 
 `assignment_change_requests`는 source identity 불변, assignment별 pending partial unique, terminal 수정/DELETE 금지입니다. authenticated에는 SELECT만 주며 RLS는 active admin 전체/maid 자기 요청만 허용합니다. developer는 business 요청을 읽지 못합니다. source assignment 종료 trigger가 pending을 superseded로 바꾸므로 예약 취소/조기 checkout 같은 기존 command도 ghost pending을 남기지 않습니다.
 

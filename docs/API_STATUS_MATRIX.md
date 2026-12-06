@@ -803,6 +803,8 @@ PR #68 P1 보강: 예약 저장부터 `planned_cleaning_target_id`가 배정 계
 
 ### #27 Pre-start Change — production source 반영, hosted smoke 미확인
 
+#659 개발 후보에서는 통보된 일반 청소의 예정일이 오늘이면 A의 미착수 회차가 생긴 뒤에도 기존 `/change`로 B에게 넘길 수 있다. A와 B는 각각 해제·신규 배정 알림을 받는다. 아래는 #27 배포 당시 기록이며 #659 운영 적용은 별도 릴리스에서 확인한다.
+
 | Method / Path | 권한 | DB/RPC | Fastify | Edge source | Production Edge | 현재 사용 |
 |---|---|---|---|---|---|---|
 | `POST /v1/assignments/{cleaningTargetId}/change` | admin | ✅ | ❌ | ✅ | ✅ | ⚠️ |
