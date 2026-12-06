@@ -44,14 +44,23 @@ function clients(data: unknown, error: string | null = null) {
 }
 
 Deno.test("history detail uses a live actor session and strict submission route", async () => {
-  const mock = clients({ id: session, photos: [] });
+  const reason = "탁자 먼지\n다시 확인해 주세요.";
+  const mock = clients({
+    id: session,
+    inspectionReasonText: reason,
+    photos: [],
+  });
   const result = await getCleaningHistorySubmission(
     request("/" + session),
     mock.value,
     maid,
     session,
   );
-  assert(!!result.submission, "submission envelope");
+  assert(
+    (result.submission as Record<string, unknown>).inspectionReasonText ===
+      reason,
+    "submission envelope preserves the stored text",
+  );
   assert(
     JSON.stringify(mock.calls).includes("get_cleaning_history_submission"),
     "detail RPC",

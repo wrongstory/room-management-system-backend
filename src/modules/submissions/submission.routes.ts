@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../../lib/app-error.js';
+import { normalizeInspectionReasonText } from './inspection-reason.js';
 import {
   assertInspectionResponseSize,
   INSPECTION_CURSOR_MAX_LENGTH,
@@ -10,6 +11,10 @@ import type { SubmissionActor, SubmissionService } from './submission.service.js
 
 const id = z.uuid();
 const reason = z.string().regex(/^[A-Z0-9_]{2,80}$/);
+const approveBody = z.object({ reasonCode: reason }).strict();
+const rejectBody = approveBody.extend({
+  reasonText: z.preprocess(normalizeInspectionReasonText, z.string()).optional()
+});
 const bombReason = {
   approved: ['BOMB_CONFIRMED'],
   rejected: ['BOMB_NOT_CONFIRMED', 'BOMB_EVIDENCE_INSUFFICIENT']
@@ -121,9 +126,10 @@ export function createSubmissionRoutes(
     for (const decision of ['approve', 'reject'] as const) app.post(`/v1/inspections/:submissionId/${decision}`, { preHandler: admin }, async (request) => {
       noQuery(request);
       const { submissionId } = submissionParams.parse(request.params);
-      const body = z.object({ reasonCode: reason }).strict().parse(request.body);
+      const body: { reasonCode: string; reasonText?: string | undefined } =
+        (decision === 'reject' ? rejectBody : approveBody).parse(request.body);
       if (!(inspectionReason[decision] as readonly string[]).includes(body.reasonCode)) throw new AppError(400, 'VALIDATION_ERROR', '검수 사유를 확인해 주세요.');
-      return { inspection: await service.decide(request.actor, submissionId, decision, body.reasonCode, key(request)) };
+      return { inspection: await service.decide(request.actor, submissionId, decision, body.reasonCode, key(request), body.reasonText) };
     });
   };
 }
