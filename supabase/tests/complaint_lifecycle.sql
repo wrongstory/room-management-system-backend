@@ -601,6 +601,8 @@ select is(public.correct_complaint_decision(pg_temp.pid(1),pg_temp.manual_penalt
   'manual-penalty-correct',repeat('5',64))#>>'{currentDecision,penaltyScore}','0','the admin can append a correction');
 select is(pg_temp.manual_penalty(),(select value from complaint_results where label='manual-penalty'),
   'retry preserves the initial receipt after a separate decision correction');
+select ok(not exists(select from private.command_executions where entity_id=pg_temp.manual_penalty_id()
+  and response_payload ? 'reason'),'neither registration nor later appeal/correction receipts store the original reason');
 select ok(not exists(select from public.cleaning_attempts where maid_profile_id=pg_temp.pid(10))
   and not exists(select from public.cleaning_assignments where maid_profile_id=pg_temp.pid(10))
   and not exists(select from public.earnings where maid_profile_id=pg_temp.pid(10))

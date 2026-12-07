@@ -366,7 +366,7 @@ export function validatePostApprovalUpgradeSource(manifest, entries) {
   }
   if (validated.length >= 171) {
     assert.equal(validated[170].file, '20261207003649_manual_maid_penalties.sql');
-    assert.equal(validated[170].sha256, '9e193cff281515051db74d5eeadf845dc0a94d673060ff60de4b30e188e8a3a9',
+    assert.equal(validated[170].sha256, '5ee92bbf2845fa4dfe111a694a5dfbb5224a8ddb2bd9656174cd2c9928c50f9c',
       'Only the reviewed manual maid penalties migration is permitted');
   }
   if (validated.length >= 170) {

@@ -105,6 +105,20 @@ describe("complaint service and cursor", () => {
       }),
     });
     await expect(service.createManualPenalty(maid, input)).rejects.toMatchObject({ statusCode: 403 });
+
+    rpc.mockResolvedValueOnce({ data: { id: row.id, category: "manual_penalty" }, error: null });
+    await expect(service.correct(sessionAdmin, {
+      complaintId: row.id,
+      expectedVersion: 2,
+      finding: "unverifiable",
+      penaltyScore: 0,
+      reworkRequired: false,
+      idempotencyKey: "manual-penalty-correct",
+    })).resolves.toEqual(row);
+    expect(rpc).toHaveBeenLastCalledWith("get_complaint_case", {
+      p_actor_profile_id: admin.profileId,
+      p_complaint_id: row.id,
+    });
   });
 
   it("binds list cursors to actor and exact range", () => {

@@ -48,6 +48,11 @@ begin
       '''receivedAt'',p_case.received_at,''updatedAt'',p_case.updated_at)',
       '''receivedAt'',p_case.received_at,''updatedAt'',p_case.updated_at)
       || case when p_case.category=''manual_penalty'' then jsonb_build_object(''reason'',p_case.manual_penalty_reason) else ''{}''::jsonb end'),
+    -- Only the actor-aware read has the reason. Existing command RPCs use the
+    -- single-argument projection for both their initial response and receipt.
+    ('private.get_complaint_projection(uuid)'::regprocedure,
+      'return private.complaint_projection(v_case)||jsonb_build_object(',
+      'return (private.complaint_projection(v_case)-''reason'')||jsonb_build_object('),
     ('public.list_complaint_history_page(uuid,uuid,bigint,integer)'::regprocedure,
       '''caseVersion'',k.case_version,''occurredAt'',k.occurred_at,',
       '''caseVersion'',k.case_version,''occurredAt'',k.occurred_at,
@@ -143,9 +148,8 @@ begin
       'penaltyScore',p_penalty_score,'status','decided','version',2),
     private.audit_command_key(p_actor_profile_id,command_name,p_idempotency_key));
   receipt := private.get_complaint_projection(case_id);
-  perform private.complete_command(p_actor_profile_id,command_name,p_idempotency_key,p_request_hash,case_id,
-    receipt-'reason');
-  return receipt;
+  perform private.complete_command(p_actor_profile_id,command_name,p_idempotency_key,p_request_hash,case_id,receipt);
+  return receipt || jsonb_build_object('reason',normalized_reason);
 end $function$;
 
 revoke all on function public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)

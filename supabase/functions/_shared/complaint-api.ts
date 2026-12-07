@@ -454,7 +454,7 @@ async function command(
   sessionId?: string,
 ) {
   const key = idempotencyKey(request);
-  const result = projection(
+  const result = object(
     await rpc(clients, name, {
       p_actor_profile_id: actor.profileId,
       ...(sessionId ? { p_session_id: sessionId } : {}),
@@ -467,11 +467,11 @@ async function command(
       }),
     }),
   );
-  if (type === "complaint.manual_penalty") return result;
+  if (type === "complaint.manual_penalty") return projection(result);
   return projection(
     await rpc(clients, "get_complaint_case", {
       p_actor_profile_id: actor.profileId,
-      p_complaint_id: result.id,
+      p_complaint_id: uuid(result.id),
     }),
   );
 }

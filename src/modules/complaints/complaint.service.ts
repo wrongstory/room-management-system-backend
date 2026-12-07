@@ -527,7 +527,7 @@ export class SupabaseComplaintService implements ComplaintService {
       actorProfileId: actor.profileId,
       ...payload,
     };
-    const commandResult = complaintProjection(
+    const commandResult = object(
       await this.rpc(name, {
         p_actor_profile_id: actor.profileId,
         ...(sessionId ? { p_session_id: sessionId } : {}),
@@ -541,11 +541,11 @@ export class SupabaseComplaintService implements ComplaintService {
         p_request_hash: requestHash(fingerprint),
       }),
     );
-    if (type === "complaint.manual_penalty") return commandResult;
+    if (type === "complaint.manual_penalty") return complaintProjection(commandResult);
     return complaintProjection(
       await this.rpc("get_complaint_case", {
         p_actor_profile_id: actor.profileId,
-        p_complaint_id: commandResult.id,
+        p_complaint_id: uuid(commandResult.id),
       }),
     );
   }
