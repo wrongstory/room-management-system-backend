@@ -55,6 +55,9 @@ insert into limited_session_caller_extensions values
 insert into limited_session_caller_extensions values
   ('public.list_complaint_inspection_sources(uuid,uuid,date,uuid,uuid,integer)','public.list_complaint_inspection_sources','snapshot','s','service-only'),
   ('public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)','public.create_inspected_complaint_case','fresh','v','service-only');
+-- #647. Direct penalty registration is a service-only write with current admin session checks.
+insert into limited_session_caller_extensions values
+  ('public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)','public.create_manual_maid_penalty','fresh','v','service-only');
 -- #657. Exact snapshot readers, fresh admin confirm, and restricted physical handoff helper.
 insert into limited_session_caller_extensions values
   ('public.preview_cleaning_performer_correction(uuid,uuid,uuid,uuid,uuid,text)','public.preview_cleaning_performer_correction','snapshot','s','service-only'),
@@ -100,7 +103,8 @@ select ok(coalesce((select p.prokind='f' and l.lanname='plpgsql' and p.provolati
     then 'private.assert_attempt_actor_session(' else 'private.assert_attempt_actor_session_fresh(' end,'')))
     /length(case when e.helper_kind='snapshot' then 'private.assert_attempt_actor_session('
       else 'private.assert_attempt_actor_session_fresh(' end)=case
-      when e.signature in ('public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',
+      when e.signature in ('public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)',
+        'public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',
         'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)') then 3
       when e.signature in (
         'public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)',
