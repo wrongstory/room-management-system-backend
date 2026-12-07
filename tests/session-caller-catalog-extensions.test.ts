@@ -170,7 +170,8 @@ describe('#389/#336 immutable source and bounded approved catalog declarations',
     expect(sql).toContain("then has_function_privilege(role_name,p.oid,'EXECUTE')");
     expect(sql).toContain("else not has_function_privilege(role_name,p.oid,'EXECUTE') end");
     expect(sql).toContain("/length(case when e.helper_kind='snapshot'");
-    expect(sql).toContain("else 'private.assert_attempt_actor_session_fresh(' end)=case\n      when e.signature in ('public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',\n        'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)') then 3\n      when e.signature in (");
+    expect(sql).toContain("('public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)','public.create_manual_maid_penalty','fresh','v','service-only')");
+    expect(sql).toContain("else 'private.assert_attempt_actor_session_fresh(' end)=case\n      when e.signature in ('public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)',\n        'public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',\n        'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)') then 3\n      when e.signature in (");
     expect(sql).toContain("'public.apply_room_ready_correction(uuid,uuid,uuid,bigint,text,timestamptz,timestamptz,boolean,boolean,boolean,text,text,text)') then 2 when e.signature='public.set_room_type_cleaning_fee(uuid,uuid,uuid,bigint,integer,boolean,text,text)' then 3 when e.signature='public.set_room_fixed_memo(uuid,uuid,uuid,bigint,text,text,text)' then 3 when e.signature='public.force_recall_cleaning_assignment(uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text)' then 3 else 1 end");
   });
   it('preserves transaction rollback and original post-catalog runtime regression', () => {
