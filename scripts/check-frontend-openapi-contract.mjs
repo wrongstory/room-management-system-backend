@@ -32,8 +32,8 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 176, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 192, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 177, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 193, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const complaintSources = document.paths['/v1/complaints/sources']?.get;
 const attempts = document.paths['/v1/attempts/current/batch']?.post;
 const badge = document.paths['/v1/notifications/unread-count']?.get;
@@ -59,6 +59,16 @@ assert(complaintCreate.oneOf.length === selectors.length && complaintCreate.oneO
     && Object.keys(source.properties).sort().join(',') === fields
     && source.properties[selectors[index]].format === 'uuid' && source.properties.expectedVersion.const === 0;
 }), 'Complaint intake needs one closed, typed request per source selector, including category and expectedVersion.');
+const manualPenalty = document.paths['/v1/complaints/manual-penalties'].post;
+const manualPenaltyRequest = resolveRef(manualPenalty.requestBody.content['application/json'].schema);
+assert(manualPenalty['x-required-roles'].join(',') === 'admin'
+  && manualPenaltyRequest.required.join(',') === 'maidProfileId,penaltyScore,reason,expectedVersion'
+  && manualPenaltyRequest.additionalProperties === false
+  && manualPenaltyRequest.properties.penaltyScore.minimum === 1
+  && manualPenaltyRequest.properties.penaltyScore.maximum === 10
+  && manualPenaltyRequest.properties.reason.maxLength === 500
+  && manualPenaltyRequest.properties.expectedVersion.const === 0,
+  'Direct maid penalties must match the deployed frontend request without a cleaning source.');
 const reclean = document.paths['/v1/admin/reclean-templates'];
 const rejection = document.paths['/v1/inspections/{submissionId}/reject'].post;
 const rejectionBody = resolveRef(rejection.requestBody.content['application/json'].schema);

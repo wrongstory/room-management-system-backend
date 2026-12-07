@@ -1,3 +1,11 @@
+## 상시 벌점 등록 후보 (#647)
+
+백엔드 개발 계약입니다. 운영 배포 및 실제 API 확인 뒤 프런트가 `RMS_MANUAL_PENALTIES=true`로 등록을 활성화합니다.
+
+- 관리자 전용 `POST /v1/complaints/manual-penalties`에 `{maidProfileId, penaltyScore, reason, expectedVersion: 0}`와 `Idempotency-Key`를 보냅니다. 활성 메이드를 선택하고 최초 벌점은 정수 1~10, 사유는 양끝 공백을 제거한 뒤 유니코드 문자 1~500자입니다. 내부 줄바꿈은 보존합니다.
+- 201의 `{complaint}`에 `category: "manual_penalty"`, `reason`, `maidProfileId`, `currentDecision.penaltyScore`가 들어옵니다. 객실·타깃·회차·제출·검수·수익 연결은 모두 null입니다. 동일 키와 정규화 입력의 재시도는 최초 등록 결과를 재사용하고 다른 입력은 409입니다.
+- 기존 컴플레인 목록·상세·이력에서 조회합니다. 목록·상세는 최신 정정을 표시합니다. 관리자와 해당 메이드만 열 수 있고, 메이드 본인 확인·이의와 관리자 판정 정정을 지원합니다. 재작업은 선택할 수 없습니다.
+
 ## v1.0.17 운영 반영 대기
 
 이 후보는 [검수 반려 사유](https://github.com/wrongstory/room-management-system-backend/pull/661), [청소 이월·담당 변경](https://github.com/wrongstory/room-management-system-backend/pull/662), [추가 급여](https://github.com/wrongstory/room-management-system-backend/pull/663)를 함께 제공한다. 통합 소스 OpenAPI는 176경로·192연산이다. 운영 반영 여부는 배포 후 운영 `/openapi.json`과 API 버전으로 확인한다.

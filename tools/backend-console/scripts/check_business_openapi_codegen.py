@@ -852,8 +852,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 176:
-        raise RuntimeError("전체 source OpenAPI path 수가 176개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 177:
+        raise RuntimeError("전체 source OpenAPI path 수가 177개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -862,8 +862,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 192:
-        raise RuntimeError("전체 source OpenAPI operation 수가 192개와 다릅니다.")
+    if operation_count != 193:
+        raise RuntimeError("전체 source OpenAPI operation 수가 193개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),
@@ -1140,6 +1140,7 @@ def main() -> None:
             package / "models" / "payroll_payment_result_envelope.py",
             package / "api" / "complaints" / "list_complaints.py",
             package / "api" / "complaints" / "create_complaint.py",
+            package / "api" / "complaints" / "create_manual_maid_penalty.py",
             package / "api" / "complaints" / "get_complaint.py",
             package / "api" / "complaints" / "list_complaint_history.py",
             package / "api" / "complaints" / "start_complaint_review.py",

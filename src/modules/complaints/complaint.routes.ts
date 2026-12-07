@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AppError } from "../../lib/app-error.js";
+import { normalizeReasonText } from "../../lib/normalized-reason.js";
 import { parseComplaintSourceQuery } from "./complaint-inspection-sources.js";
 import {
   assertComplaintResponseSize,
@@ -51,6 +52,12 @@ const create = z.union([
   z.strictObject({ ...createFields, originalEarningId: uuid }),
   z.strictObject({ ...createFields, inspectionDecisionId: uuid }),
 ]);
+const manualPenalty = z.strictObject({
+  maidProfileId: uuid,
+  penaltyScore: z.int().min(1).max(10),
+  reason: z.preprocess(normalizeReasonText, z.string()),
+  expectedVersion: z.literal(0),
+});
 const command = z.object({ expectedVersion: expected }).strict();
 const decision = z
   .object({
@@ -149,6 +156,15 @@ export function createComplaintRoutes(
             }),
           }),
         );
+    });
+    app.post("/manual-penalties", { preHandler: admin }, async (req, reply) => {
+      exactQuery(req, []);
+      const body = manualPenalty.parse(req.body);
+      const complaint = await service.createManualPenalty(req.actor, {
+        ...body,
+        idempotencyKey: key(req),
+      });
+      return reply.code(201).send(send({ complaint }));
     });
     app.get(
       "/:complaintId",

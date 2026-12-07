@@ -527,5 +527,87 @@ select throws_ok($$select public.materialize_complaint_rework(pg_temp.pid(1), (s
   from complaint_results where label='inspected-penalty'),3,(select (value->>'currentDecisionId')::uuid
   from complaint_results where label='inspected-penalty'),pg_temp.pid(2),0,'inspected-duplicate-reclean',repeat('8',64))$$,
   '55000','COMPLAINT_SOURCE_NOT_APPROVED','a new complaint cannot duplicate the inspection rejection reclean');
+
+-- #647 uses a real maid account without any cleaning, inspection, or earning.
+insert into auth.users(id) values(pg_temp.pid(110));
+insert into auth.sessions(id,user_id) values(pg_temp.pid(910),pg_temp.pid(110));
+insert into public.profiles(id,auth_user_id,display_name,display_name_normalized,
+  login_id,login_id_normalized,login_sequence,role,status,must_change_password)
+values(pg_temp.pid(10),pg_temp.pid(110),'manual-penalty maid','manual-penalty maid',
+  'manual-penalty-maid','manual-penalty-maid',0,'maid','active',false);
+create function pg_temp.manual_penalty(p_reason text default E' \t장비 반환 안내를 다시 확인해 주세요.\n두 번째 안내입니다. ',
+  p_key text default 'manual-penalty-key',p_hash text default repeat('9',64)) returns jsonb language sql as $$
+  select public.create_manual_maid_penalty(pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(10),3,p_reason,0,p_key,p_hash)
+$$;
+create function pg_temp.manual_penalty_id() returns uuid language sql stable as $$
+  select (value->>'id')::uuid from complaint_results where label='manual-penalty'
+$$;
+select throws_ok($$select pg_temp.manual_penalty(E' \n\t　','manual-penalty-blank')$$,
+  '22023','INVALID_MANUAL_MAID_PENALTY','blank reasons cannot create penalties');
+select throws_ok($$select pg_temp.manual_penalty(repeat('가',501),'manual-penalty-long')$$,
+  '22023','INVALID_MANUAL_MAID_PENALTY','the normalized reason is limited to 500 characters');
+select throws_ok($$select public.create_manual_maid_penalty(pg_temp.pid(1),pg_temp.pid(901),
+  pg_temp.pid(1),3,'test',0,'manual-penalty-wrong-target',repeat('9',64))$$,
+  '22023','INVALID_MANUAL_MAID_PENALTY_TARGET','an admin cannot be selected as a maid');
+select ok(not has_function_privilege('anon','public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)','execute')
+  and not has_function_privilege('authenticated','public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)','execute')
+  and has_function_privilege('service_role','public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)','execute'),
+  'only the backend may call the registration RPC');
+select throws_ok($$select public.create_manual_maid_penalty(pg_temp.pid(2),pg_temp.pid(902),
+  pg_temp.pid(10),3,'test',0,'manual-penalty-maid-call',repeat('9',64))$$,
+  '42501','ADMIN_REQUIRED','a maid cannot create direct penalties');
+select throws_ok($$select public.create_manual_maid_penalty(pg_temp.pid(1),pg_temp.pid(902),
+  pg_temp.pid(10),3,'test',0,'manual-penalty-other-session',repeat('9',64))$$,
+  '42501','SESSION_REVOKED','an admin profile cannot use another person’s session');
+insert into complaint_results values('manual-penalty',pg_temp.manual_penalty());
+select is((select value->>'category' from complaint_results where label='manual-penalty'),'manual_penalty',
+  'registration returns the manual category');
+select is((select value->>'reason' from complaint_results where label='manual-penalty'),
+  E'장비 반환 안내를 다시 확인해 주세요.\n두 번째 안내입니다.','the receipt preserves interior newlines');
+select is((select value#>>'{currentDecision,penaltyScore}' from complaint_results where label='manual-penalty'),'3',
+  'the initial decision is finalised in the same command');
+select ok((select num_nonnulls(room_id,cleaning_target_id,cleaning_attempt_id,submission_id,inspection_decision_id,
+  original_earning_id,current_compensation_decision_id)=0 from public.complaint_cases where id=pg_temp.manual_penalty_id()),
+  'the case never claims any room, cleaning, or earning');
+select is(pg_temp.manual_penalty(),(select value from complaint_results where label='manual-penalty'),
+  'identical retry returns the same receipt');
+select throws_ok($$select pg_temp.manual_penalty('same key with another reason','manual-penalty-key',repeat('8',64))$$,
+  '23505','IDEMPOTENCY_KEY_REUSED','the reused key cannot identify another body');
+select is((select count(*) from public.complaint_cases where maid_profile_id=pg_temp.pid(10)),1::bigint,
+  'one case exists for the maid after retry');
+select is((select count(*) from public.notifications where deep_link_entity_id=pg_temp.manual_penalty_id()
+  and room_id is null and cleaning_target_id is null and recipient_profile_id=pg_temp.pid(10)
+  and event_family='complaint.decided'),1::bigint,'one roomless decision notice reaches the affected maid');
+select ok(not exists(select from private.command_executions where idempotency_key='manual-penalty-key'
+  and response_payload ? 'reason'),'the command receipt does not duplicate the reason');
+select ok(not exists(select from public.audit_events where entity_id=pg_temp.manual_penalty_id()
+  and after_state::text like '%장비 반환%'),'audit does not duplicate the reason');
+select is(public.get_complaint_case(pg_temp.pid(10),pg_temp.manual_penalty_id())->>'reason',
+  E'장비 반환 안내를 다시 확인해 주세요.\n두 번째 안내입니다.','the affected maid can read the reason');
+select throws_ok($$select public.get_complaint_case(pg_temp.pid(3),pg_temp.manual_penalty_id())$$,
+  '42501','COMPLAINT_MAID_MISMATCH','another maid cannot read the case');
+select is(jsonb_array_length(public.list_complaint_history_page(pg_temp.pid(10),pg_temp.manual_penalty_id())->'events'),
+  2,'registration and decision are both in the case history');
+select is((select item->>'reason' from jsonb_array_elements(
+  public.list_complaint_history_page(pg_temp.pid(10),pg_temp.manual_penalty_id())->'events') item
+  where item->>'eventType'='received'),E'장비 반환 안내를 다시 확인해 주세요.\n두 번째 안내입니다.',
+  'initial history event shows the original reason to the affected maid');
+select throws_ok($$select public.correct_complaint_decision(pg_temp.pid(1),pg_temp.manual_penalty_id(),
+  2,'confirmed',2,true,'manual-penalty-rework',repeat('7',64))$$,
+  '22023','INVALID_COMPLAINT_REWORK','a manual penalty cannot be corrected into a rework decision');
+select is(public.respond_to_complaint(pg_temp.pid(10),pg_temp.manual_penalty_id(),2,'appealed','not_responsible',
+  'manual-penalty-appeal',repeat('6',64))->>'status','appealed','the affected maid can appeal without a room');
+select is(public.correct_complaint_decision(pg_temp.pid(1),pg_temp.manual_penalty_id(),3,'unverifiable',0,false,
+  'manual-penalty-correct',repeat('5',64))#>>'{currentDecision,penaltyScore}','0','the admin can append a correction');
+select is(pg_temp.manual_penalty(),(select value from complaint_results where label='manual-penalty'),
+  'retry preserves the initial receipt after a separate decision correction');
+select ok(not exists(select from private.command_executions where entity_id=pg_temp.manual_penalty_id()
+  and response_payload ? 'reason'),'neither registration nor later appeal/correction receipts store the original reason');
+select ok(not exists(select from public.cleaning_attempts where maid_profile_id=pg_temp.pid(10))
+  and not exists(select from public.cleaning_assignments where maid_profile_id=pg_temp.pid(10))
+  and not exists(select from public.earnings where maid_profile_id=pg_temp.pid(10))
+  and not exists(select from public.payroll_adjustments where maid_profile_id=pg_temp.pid(10)),
+  'penalty, appeal and correction create no cleaning or payroll rows');
+
 select * from finish();
 rollback;

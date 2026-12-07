@@ -1,4 +1,4 @@
-import { normalizeInspectionReasonText } from "../../../src/modules/submissions/inspection-reason.ts";
+import { normalizeReasonText } from "../../../src/lib/normalized-reason.ts";
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import {
   assertInspectionResponseSize,
@@ -597,9 +597,7 @@ export async function decideSubmission(
   const body = await readJsonBody(request);
   const hasText = decision === "reject" && Object.hasOwn(body, "reasonText");
   fields(body, hasText ? ["reasonCode", "reasonText"] : ["reasonCode"]);
-  const reasonText = hasText
-    ? normalizeInspectionReasonText(body.reasonText)
-    : undefined;
+  const reasonText = hasText ? normalizeReasonText(body.reasonText) : undefined;
   if (reasonText === null) invalid();
   const input = {
     actorProfileId: actor.profileId,

@@ -1,3 +1,4 @@
+import { normalizeReasonText } from "../../../src/lib/normalized-reason.ts";
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import {
   complaintSourcePage,
@@ -203,11 +204,12 @@ export function complaintReworkDecisionProjection(
 }
 function projection(v: unknown) {
   const r = object(v);
+  const manual = r.category === "manual_penalty";
   if (
     (r.originalEarningId !== null &&
       (typeof r.originalEarningId !== "string" ||
         !uuidRe.test(r.originalEarningId))) ||
-    !categories.includes(String(r.category)) ||
+    (!manual && !categories.includes(String(r.category))) ||
     ![
       "received",
       "under_review",
@@ -217,13 +219,15 @@ function projection(v: unknown) {
       "closed",
     ].includes(String(r.status))
   ) throw dbError(null);
+  const sourceId = manual ? nullableUuid : uuid;
   return {
     id: uuid(r.id),
-    roomId: uuid(r.roomId),
-    cleaningTargetId: uuid(r.cleaningTargetId),
-    cleaningAttemptId: uuid(r.cleaningAttemptId),
-    submissionId: uuid(r.submissionId),
-    inspectionDecisionId: uuid(r.inspectionDecisionId),
+    roomId: sourceId(r.roomId),
+    cleaningTargetId: sourceId(r.cleaningTargetId),
+    cleaningAttemptId: sourceId(r.cleaningAttemptId),
+    submissionId: sourceId(r.submissionId),
+    inspectionDecisionId: sourceId(r.inspectionDecisionId),
+    ...(manual ? { reason: text(r.reason) } : {}),
     originalEarningId: nullableUuid(r.originalEarningId),
     maidProfileId: uuid(r.maidProfileId),
     category: text(r.category),
@@ -264,6 +268,9 @@ function historyProjection(v: unknown) {
     ].includes(toStatus)
   ) throw dbError(null);
   const event: Record<string, unknown> = {
+    ...(eventType === "received" && typeof r.reason === "string"
+      ? { reason: r.reason }
+      : {}),
     eventId: int(r.eventId),
     eventType,
     toStatus,
@@ -310,6 +317,12 @@ export function dbError(error: { message?: string } | null) {
       "본인 청소의 컴플레인만 처리할 수 있습니다.",
     ],
     ["COMPLAINT_NOT_FOUND", 404, "컴플레인을 찾을 수 없습니다."],
+    [
+      "INVALID_MANUAL_MAID_PENALTY_TARGET",
+      400,
+      "활성 메이드 계정을 선택해 주세요.",
+    ],
+    ["INVALID_MANUAL_MAID_PENALTY", 400, "벌점과 사유를 확인해 주세요."],
     ["INVALID_COMPLAINT_CATEGORY", 400, "컴플레인 분류가 올바르지 않습니다."],
     ["INVALID_COMPLAINT_FINDING", 400, "컴플레인 판정이 올바르지 않습니다."],
     [
@@ -441,7 +454,7 @@ async function command(
   sessionId?: string,
 ) {
   const key = idempotencyKey(request);
-  const result = projection(
+  const result = object(
     await rpc(clients, name, {
       p_actor_profile_id: actor.profileId,
       ...(sessionId ? { p_session_id: sessionId } : {}),
@@ -454,10 +467,11 @@ async function command(
       }),
     }),
   );
+  if (type === "complaint.manual_penalty") return projection(result);
   return projection(
     await rpc(clients, "get_complaint_case", {
       p_actor_profile_id: actor.profileId,
-      p_complaint_id: result.id,
+      p_complaint_id: uuid(result.id),
     }),
   );
 }
@@ -659,6 +673,36 @@ export async function createComplaint(
     inspected ? verifiedRequestSessionId(request) : undefined,
   );
 }
+export async function createManualMaidPenalty(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+) {
+  admin(actor);
+  noQuery(request);
+  const body = await readJsonBody(request);
+  exact(body, ["maidProfileId", "penaltyScore", "reason", "expectedVersion"]);
+  const reason = normalizeReasonText(body.reason);
+  const penaltyScore = int(body.penaltyScore, 10);
+  if (reason === null || penaltyScore < 1 || body.expectedVersion !== 0) {
+    invalid("벌점과 사유를 확인해 주세요.");
+  }
+  return command(
+    request,
+    clients,
+    actor,
+    "create_manual_maid_penalty",
+    "complaint.manual_penalty",
+    {
+      maidProfileId: uuid(body.maidProfileId, "maidProfileId"),
+      penaltyScore,
+      reason,
+      expectedVersion: 0,
+    },
+    verifiedRequestSessionId(request),
+  );
+}
+
 export async function mutateComplaint(
   request: Request,
   clients: EdgeClients,
