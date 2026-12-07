@@ -61,8 +61,8 @@ function checkExpectedCount(expectedCount) {
   // 147 removes one unused private helper argument without notification catalog changes.
   // 150 narrows exactly 33 service privileges without catalog row changes.
   // 149 only revokes destructive request-history grants; notification rows remain exact.
-  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 95 && expectedCount <= 170,
-    'Only the audited95..170 upgrade range is supported');
+  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 95 && expectedCount <= 171,
+    'Only the audited95..171 upgrade range is supported');
 }
 function catalogRows(value) {
   assert(Array.isArray(value), 'An existing baseline notification catalog is required');
@@ -81,8 +81,8 @@ function catalogRows(value) {
 
 /** The 56/73 cumulative probes allow later additions but preserve every old whole row. */
 export function assertCumulativeNotificationCatalog(before, after, expectedCount) {
-  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 78 && expectedCount <= 170,
-    'Only the audited 78..170 cumulative upgrade range is supported');
+  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 78 && expectedCount <= 171,
+    'Only the audited 78..171 cumulative upgrade range is supported');
   const previous = catalogRows(before), installed = catalogRows(after);
   assert(previous.length > 0, 'The existing cumulative baseline catalog cannot be empty');
   if (expectedCount >= 152) {

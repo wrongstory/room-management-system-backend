@@ -868,6 +868,21 @@
   },
   {
     "method": "POST",
+    "path": "/v1/complaints/manual-penalties",
+    "routeId": "createManualMaidPenalty",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "create_manual_maid_penalty",
+    "commandName": "complaint.manual_penalty",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "MANUAL_MAID_PENALTIES_647"
+  },
+  {
+    "method": "POST",
     "path": "/v1/complaints/{complaintId}/review",
     "routeId": "startComplaintReview",
     "kind": "BUSINESS_WRITE",

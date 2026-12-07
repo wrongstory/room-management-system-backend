@@ -13,7 +13,12 @@ const receipt = routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.has
 describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
-    expect(receipt).toHaveLength(74);
+    expect(receipt).toHaveLength(75);
+    expect(routes.find(r => r.routeId === 'createManualMaidPenalty')).toMatchObject({
+      path: '/v1/complaints/manual-penalties', method: 'POST', authority: 'ACTIVE_SESSION',
+      rpc: 'create_manual_maid_penalty', commandName: 'complaint.manual_penalty',
+      hashMode: 'CALLER', sqlExtension: 'MANUAL_MAID_PENALTIES_647',
+    });
     expect(routes.find(r => r.routeId === 'applyDeveloperRoomCatalogImport')).toMatchObject({
       path: '/v1/developer/room-catalog/import/apply', rpc: 'apply_developer_room_catalog_import',
       commandName: 'developer.room_catalog.import', authority: 'ACTIVE_SESSION', hashMode: 'CALLER',

@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 const roomReadyExtension = {
   previewCleaningPerformerCorrection: { path: '/v1/cleaning/performer-corrections/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null },
   confirmCleaningPerformerCorrection: { path: '/v1/cleaning/performer-corrections', hashMode: 'CALLER', rpc: 'confirm_cleaning_performer_correction', commandName: 'cleaning.performer_correction' },
+  createManualMaidPenalty: { path: '/v1/complaints/manual-penalties', hashMode: 'CALLER', rpc: 'create_manual_maid_penalty', commandName: 'complaint.manual_penalty' },
   createManualPayrollAddition: { path: '/v1/payroll/manual-additions', hashMode: 'CALLER', rpc: 'create_manual_payroll_addition', commandName: 'payroll.manual_addition' },
   previewDeveloperRoomCatalogImport: { path: '/v1/developer/room-catalog/import/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null },
   applyDeveloperRoomCatalogImport: { path: '/v1/developer/room-catalog/import/apply', hashMode: 'CALLER', rpc: 'apply_developer_room_catalog_import', commandName: 'developer.room_catalog.import' },
@@ -38,6 +39,7 @@ export function admissionRouteRows(routes) {
       const extensionName = {
         previewCleaningPerformerCorrection: 'CLEANING_PERFORMER_CORRECTION_657',
         confirmCleaningPerformerCorrection: 'CLEANING_PERFORMER_CORRECTION_657',
+        createManualMaidPenalty: 'MANUAL_MAID_PENALTIES_647',
         createManualPayrollAddition: 'MANUAL_PAYROLL_ADDITION_658',
         previewDeveloperRoomCatalogImport: 'ROOM_CATALOG_IMPORT_632',
         applyDeveloperRoomCatalogImport: 'ROOM_CATALOG_IMPORT_632',

@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../../lib/app-error.js';
-import { normalizeInspectionReasonText } from './inspection-reason.js';
+import { normalizeReasonText } from '../../lib/normalized-reason.js';
 import {
   assertInspectionResponseSize,
   INSPECTION_CURSOR_MAX_LENGTH,
@@ -13,7 +13,7 @@ const id = z.uuid();
 const reason = z.string().regex(/^[A-Z0-9_]{2,80}$/);
 const approveBody = z.object({ reasonCode: reason }).strict();
 const rejectBody = approveBody.extend({
-  reasonText: z.preprocess(normalizeInspectionReasonText, z.string()).optional()
+  reasonText: z.preprocess(normalizeReasonText, z.string()).optional()
 });
 const bombReason = {
   approved: ['BOMB_CONFIRMED'],

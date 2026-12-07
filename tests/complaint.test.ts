@@ -72,6 +72,55 @@ const projection = {
 };
 
 describe("complaint service and cursor", () => {
+  it("creates a roomless manual penalty through the verified session and keeps the reason scoped", async () => {
+    const row = {
+      ...projection,
+      category: "manual_penalty",
+      reason: "첫 줄\n둘째 줄",
+      roomId: null,
+      cleaningTargetId: null,
+      cleaningAttemptId: null,
+      submissionId: null,
+      inspectionDecisionId: null,
+      originalEarningId: null,
+    };
+    const rpc = vi.fn().mockResolvedValue({ data: row, error: null });
+    const service = new SupabaseComplaintService({ admin: { rpc } } as never, secret);
+    const input = {
+      maidProfileId: maid.profileId,
+      penaltyScore: 3,
+      reason: row.reason,
+      expectedVersion: 0 as const,
+      idempotencyKey: "manual-penalty-123",
+    };
+    await expect(service.createManualPenalty(sessionAdmin, input)).resolves.toEqual(row);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("create_manual_maid_penalty", {
+      p_actor_profile_id: admin.profileId, p_session_id: session,
+      p_maid_profile_id: maid.profileId, p_penalty_score: 3, p_reason: row.reason,
+      p_expected_version: 0, p_idempotency_key: input.idempotencyKey,
+      p_request_hash: requestHash({
+        command: "complaint.manual_penalty", actorProfileId: admin.profileId,
+        maidProfileId: maid.profileId, penaltyScore: 3, reason: row.reason, expectedVersion: 0,
+      }),
+    });
+    await expect(service.createManualPenalty(maid, input)).rejects.toMatchObject({ statusCode: 403 });
+
+    rpc.mockResolvedValueOnce({ data: { id: row.id, category: "manual_penalty" }, error: null });
+    await expect(service.correct(sessionAdmin, {
+      complaintId: row.id,
+      expectedVersion: 2,
+      finding: "unverifiable",
+      penaltyScore: 0,
+      reworkRequired: false,
+      idempotencyKey: "manual-penalty-correct",
+    })).resolves.toEqual(row);
+    expect(rpc).toHaveBeenLastCalledWith("get_complaint_case", {
+      p_actor_profile_id: admin.profileId,
+      p_complaint_id: row.id,
+    });
+  });
+
   it("binds list cursors to actor and exact range", () => {
     const codec = new ComplaintCursorCodec(secret);
     const scope = complaintCursorScope(admin, {
@@ -265,6 +314,9 @@ describe("complaint service and cursor", () => {
 async function appFor(role: Actor["role"] = "admin") {
   const calls: string[] = [];
   const service: ComplaintService = {
+    async createManualPenalty(_actor, input) {
+      return { category: "manual_penalty", ...input };
+    },
     async sources() {
       calls.push("sources");
       return { items: [], nextAfterDecisionId: null };
