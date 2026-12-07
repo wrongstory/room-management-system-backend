@@ -95,6 +95,7 @@ import {
   complaintHistory,
   complaintPath,
   createComplaint,
+  createManualMaidPenalty,
   listComplaintInspectionSources,
   listComplaints,
   mutateComplaint,
@@ -1944,6 +1945,15 @@ async function handleApiRequestCore(
     if (request.method === "POST" && path === "/v1/complaints") {
       const response = {
         complaint: await createComplaint(request, clients, actor),
+      };
+      assertComplaintResponseSize(response);
+      return jsonResponse(response, 201, corsHeaders);
+    }
+    if (
+      request.method === "POST" && path === "/v1/complaints/manual-penalties"
+    ) {
+      const response = {
+        complaint: await createManualMaidPenalty(request, clients, actor),
       };
       assertComplaintResponseSize(response);
       return jsonResponse(response, 201, corsHeaders);

@@ -1,5 +1,5 @@
 /** Trim only the edges. PostgreSQL text stores Unicode scalars and cannot store NUL. */
-export function normalizeInspectionReasonText(input: unknown): string | null {
+export function normalizeReasonText(input: unknown): string | null {
   if (typeof input !== "string") return null;
   const text = input.trim();
   if (

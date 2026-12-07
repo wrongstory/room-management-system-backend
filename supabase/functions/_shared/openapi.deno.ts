@@ -455,13 +455,13 @@ Deno.test("photo OpenAPI collection operations retain raw body boundary, CAS and
     "limited cannot read original ID",
   );
   assert(
-    Object.keys(document.paths).length === 176 &&
+    Object.keys(document.paths).length === 177 &&
       Object.values(document.paths).flatMap((item) =>
           Object.keys(item).filter((method) =>
             ["get", "post", "put", "patch", "delete"].includes(method)
           )
-        ).length === 192,
-    "combined source contract 176/192 (not hosted deployment)",
+        ).length === 193,
+    "combined source contract 177/193 (not hosted deployment)",
   );
 });
 
@@ -687,7 +687,7 @@ Deno.test(
         }
       >
     >;
-    assert(complaintPaths.length === 10, "ten exact complaint paths");
+    assert(complaintPaths.length === 11, "eleven exact complaint paths");
     const sources = doc.paths["/v1/complaints/sources"].get;
     assert(
       sources["x-required-roles"].join(",") === "admin",

@@ -5268,6 +5268,35 @@ export const openApiDocument = {
         },
       },
     },
+    "/v1/complaints/manual-penalties": {
+      post: {
+        tags: ["Complaints"],
+        operationId: "createManualMaidPenalty",
+        summary: "청소 이력과 독립된 메이드 벌점 등록",
+        description:
+          "활성 업무 관리자가 활성 메이드에게 벌점 1~10점을 직접 기록합니다. 최초 판정·이력은 한 트랜잭션으로 작성합니다. 배정·재청소·수익·주급에는 영향이 없습니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        parameters: [idempotencyHeader],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ManualMaidPenaltyRequest" },
+            },
+          },
+        },
+        responses: {
+          "201": complaintMutationResponses()["200"],
+          "400": complaintErrorResponse,
+          "401": complaintErrorResponse,
+          "403": complaintErrorResponse,
+          "409": complaintErrorResponse,
+          "500": complaintErrorResponse,
+          "503": complaintErrorResponse,
+        },
+      },
+    },
     "/v1/complaints/sources": {
       get: {
         tags: ["Complaints"],
@@ -16019,14 +16048,25 @@ export const openApiDocument = {
         ],
         properties: {
           id: { type: "string", format: "uuid" },
-          roomId: { type: "string", format: "uuid" },
-          cleaningTargetId: { type: "string", format: "uuid" },
-          cleaningAttemptId: { type: "string", format: "uuid" },
-          submissionId: { type: "string", format: "uuid" },
-          inspectionDecisionId: { type: "string", format: "uuid" },
+          roomId: { type: ["string", "null"], format: "uuid" },
+          cleaningTargetId: { type: ["string", "null"], format: "uuid" },
+          cleaningAttemptId: { type: ["string", "null"], format: "uuid" },
+          submissionId: { type: ["string", "null"], format: "uuid" },
+          inspectionDecisionId: { type: ["string", "null"], format: "uuid" },
           originalEarningId: { type: ["string", "null"], format: "uuid" },
           maidProfileId: { type: "string", format: "uuid" },
-          category: { $ref: "#/components/schemas/ComplaintCategory" },
+          category: {
+            oneOf: [
+              { $ref: "#/components/schemas/ComplaintCategory" },
+              { type: "string", const: "manual_penalty" },
+            ],
+          },
+          reason: {
+            type: "string",
+            minLength: 1,
+            maxLength: 500,
+            description: "직접 등록한 벌점의 사유입니다.",
+          },
           status: { $ref: "#/components/schemas/ComplaintStatus" },
           version: { type: "integer", minimum: 1 },
           currentDecisionId: { type: ["string", "null"], format: "uuid" },
@@ -16181,6 +16221,22 @@ export const openApiDocument = {
             },
           },
           nextAfterDecisionId: { type: ["string", "null"], format: "uuid" },
+        },
+      },
+      ManualMaidPenaltyRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "maidProfileId",
+          "penaltyScore",
+          "reason",
+          "expectedVersion",
+        ],
+        properties: {
+          maidProfileId: { type: "string", format: "uuid" },
+          penaltyScore: { type: "integer", minimum: 1, maximum: 10 },
+          reason: { type: "string", minLength: 1, maxLength: 500 },
+          expectedVersion: { type: "integer", const: 0 },
         },
       },
       ComplaintCreateRequest: {
@@ -16341,6 +16397,12 @@ export const openApiDocument = {
           "occurredAt",
         ],
         properties: {
+          reason: {
+            type: "string",
+            minLength: 1,
+            maxLength: 500,
+            description: "직접 등록한 벌점의 최초 접수 사유입니다.",
+          },
           eventId: { type: "integer", minimum: 1 },
           eventType: {
             type: "string",

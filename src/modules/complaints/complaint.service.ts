@@ -66,7 +66,16 @@ type ComplaintCreateInput = ({ originalEarningId: string } | { inspectionDecisio
   expectedVersion: number;
   idempotencyKey: string;
 };
+export interface ManualMaidPenaltyInput {
+  maidProfileId: string;
+  penaltyScore: number;
+  reason: string;
+  expectedVersion: 0;
+  idempotencyKey: string;
+}
+
 export interface ComplaintService {
+  createManualPenalty(actor: Actor, input: ManualMaidPenaltyInput): Promise<unknown>;
   sources(actor: Actor, input: ComplaintSourceQuery): Promise<unknown>;
   list(actor: Actor, input: ComplaintListInput): Promise<unknown>;
   detail(actor: Actor, complaintId: string): Promise<unknown>;
@@ -215,6 +224,7 @@ export function complaintProjection(value: unknown): Record<string, unknown> {
   const r = object(value);
   const status = text(r.status);
   const category = text(r.category);
+  const manual = category === "manual_penalty";
   if (
     ![
       "received",
@@ -224,16 +234,18 @@ export function complaintProjection(value: unknown): Record<string, unknown> {
       "appealed",
       "closed",
     ].includes(status) ||
-    !COMPLAINT_CATEGORIES.includes(category as ComplaintCategory)
+    (!manual && !COMPLAINT_CATEGORIES.includes(category as ComplaintCategory))
   )
     throw complaintDatabaseError(null);
+  const sourceId = manual ? nullableUuid : uuid;
   return {
     id: uuid(r.id),
-    roomId: uuid(r.roomId),
-    cleaningTargetId: uuid(r.cleaningTargetId),
-    cleaningAttemptId: uuid(r.cleaningAttemptId),
-    submissionId: uuid(r.submissionId),
-    inspectionDecisionId: uuid(r.inspectionDecisionId),
+    roomId: sourceId(r.roomId),
+    cleaningTargetId: sourceId(r.cleaningTargetId),
+    cleaningAttemptId: sourceId(r.cleaningAttemptId),
+    submissionId: sourceId(r.submissionId),
+    inspectionDecisionId: sourceId(r.inspectionDecisionId),
+    ...(manual ? { reason: text(r.reason) } : {}),
     originalEarningId: nullableUuid(r.originalEarningId),
     maidProfileId: uuid(r.maidProfileId),
     category,
@@ -275,6 +287,9 @@ function historyProjection(value: unknown): Record<string, unknown> {
   )
     throw complaintDatabaseError(null);
   const event: Record<string, unknown> = {
+    ...(eventType === "received" && typeof r.reason === "string"
+      ? { reason: r.reason }
+      : {}),
     eventId: integer(r.eventId),
     eventType,
     toStatus,
@@ -308,6 +323,8 @@ export function complaintDatabaseError(
       "본인 청소의 컴플레인만 조회하거나 응답할 수 있습니다.",
     ],
     ["COMPLAINT_NOT_FOUND", 404, "컴플레인을 찾을 수 없습니다."],
+    ["INVALID_MANUAL_MAID_PENALTY_TARGET", 400, "활성 메이드 계정을 선택해 주세요."],
+    ["INVALID_MANUAL_MAID_PENALTY", 400, "벌점과 사유를 확인해 주세요."],
     ["INVALID_COMPLAINT_CATEGORY", 400, "컴플레인 분류가 올바르지 않습니다."],
     ["INVALID_COMPLAINT_FINDING", 400, "컴플레인 판정이 올바르지 않습니다."],
     [
@@ -524,6 +541,7 @@ export class SupabaseComplaintService implements ComplaintService {
         p_request_hash: requestHash(fingerprint),
       }),
     );
+    if (type === "complaint.manual_penalty") return commandResult;
     return complaintProjection(
       await this.rpc("get_complaint_case", {
         p_actor_profile_id: actor.profileId,
@@ -552,6 +570,17 @@ export class SupabaseComplaintService implements ComplaintService {
       input,
     );
   }
+  async createManualPenalty(actor: Actor, input: ManualMaidPenaltyInput) {
+    admin(actor);
+    return this.command(
+      actor,
+      "create_manual_maid_penalty",
+      "complaint.manual_penalty",
+      { ...input, maidProfileId: input.maidProfileId.toLowerCase() },
+      templateSessionId(actor.accessToken),
+    );
+  }
+
   async review(actor: Actor, input: ComplaintCommand) {
     admin(actor);
     return this.command(actor, "start_complaint_review", "complaint.review", {
