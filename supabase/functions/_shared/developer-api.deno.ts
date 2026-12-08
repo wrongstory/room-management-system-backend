@@ -199,7 +199,7 @@ Deno.test("developer runtime separates the bundled release from schema and engin
 
 Deno.test("developer source migration head uses a stable migration name", () => {
   assert(
-    expectedMigrationName === "manual_maid_penalties",
+    expectedMigrationName === "assignment_room_read_performance",
     "expected migration must not depend on a remote execution timestamp",
   );
   const get = Deno.env.get;

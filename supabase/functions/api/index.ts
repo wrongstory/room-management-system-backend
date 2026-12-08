@@ -22,7 +22,11 @@ import {
   resetAccountPassword,
   unlockAccount,
 } from "../_shared/account-api.ts";
-import { apiTimingEligible, apiTimingHeaders } from "../_shared/api-timing.ts";
+import {
+  apiTimingEligible,
+  apiTimingHeaders,
+  AssignmentListTiming,
+} from "../_shared/api-timing.ts";
 import { recordAuthorizationDenied } from "../_shared/activity-api.ts";
 import {
   authorizationSourceForPath,
@@ -1641,11 +1645,20 @@ async function handleApiRequestCore(
     }
 
     if (request.method === "GET" && path === "/v1/assignments") {
-      return jsonResponse(
-        { assignments: await listAssignments(request, clients, actor) },
-        200,
-        corsHeaders,
+      const timing = new AssignmentListTiming();
+      const assignments = await listAssignments(
+        request,
+        clients,
+        actor,
+        undefined,
+        timing,
       );
+      const response = jsonResponse({ assignments }, 200, {
+        ...corsHeaders,
+        "server-timing": timing.header(),
+      });
+      console.info(JSON.stringify(timing.metrics(assignments.length)));
+      return response;
     }
     if (
       request.method === "GET" &&

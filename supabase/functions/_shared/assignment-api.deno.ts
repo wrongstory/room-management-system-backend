@@ -11,6 +11,7 @@ import {
   prestartPath,
   saveAssignmentDraft,
 } from "./assignment-api.ts";
+import { AssignmentListTiming } from "./api-timing.ts";
 import type { EdgeActor, EdgeClients } from "./runtime.ts";
 import { EdgeError } from "./runtime.ts";
 import { parseAssignmentScheduleReads } from "./assignment-schedule-core.ts";
@@ -650,8 +651,16 @@ function readClients(
     ) => { data: unknown; error: { message: string } | null };
   } = {},
 ) {
-  const access = queryResult(rows, options.count);
-  const overdue = queryResult(options.overdue ?? []);
+  const access = queryResult(
+    rows,
+    options.count,
+    () => options.beforeRead?.("day") ?? Promise.resolve(),
+  );
+  const overdue = queryResult(
+    options.overdue ?? [],
+    undefined,
+    () => options.beforeRead?.("backlog") ?? Promise.resolve(),
+  );
   let accessReads = 0;
   const targets = queryResult(
     [
@@ -856,6 +865,143 @@ function readClients(
     submissions,
     schedules,
   };
+}
+
+Deno.test("a delayed day read overlaps backlog, preserving merge order and final authority", async () => {
+  const events: string[] = [];
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const pastId = "70000000-0000-4000-8000-000000000010";
+  const { clients } = readClients([
+    assignmentRow({ service_date: "2026-09-05" }),
+  ], {
+    overdue: [assignmentRow({ id: pastId })],
+    beforeRead: async (name) => {
+      events.push(name);
+      if (name === "day") await gate;
+    },
+    scheduleRead: (args) => {
+      events.push("authority");
+      return {
+        data: (args.p_assignment_ids as string[]).map((assignmentId) => ({
+          assignmentId,
+          scheduleSnapshot: null,
+          currentDeparture: null,
+        })),
+        error: null,
+      };
+    },
+  });
+  const timing = new AssignmentListTiming();
+  const pending = listAssignments(
+    request("/v1/assignments?serviceDate=2026-09-05"),
+    clients,
+    maid,
+    () => new Date("2026-09-04T15:00:00Z"),
+    timing,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const whileDayBlocked = [...events];
+  release();
+  const cards = await pending;
+  assert(
+    JSON.stringify(whileDayBlocked) === '["day","backlog"]',
+    "both bounded reads start before hydration",
+  );
+  assert(
+    cards.length === 2 && cards[0].assignmentId === pastId &&
+      cards[1].assignmentId === assignmentId,
+    "stable merge order",
+  );
+  assert(events.at(-1) === "authority", "authority checks happen last");
+  const metrics = timing.metrics(cards.length);
+  assert(
+    metrics.mode === "today" && metrics.candidates === 2 &&
+      metrics.returned === 2 && metrics.batches === 1,
+    "safe cardinality",
+  );
+  assert(
+    Object.keys(metrics.durationsMs).sort().join(",") ===
+      "backlog,cards,day,schedules",
+    "measured stages",
+  );
+  assert(
+    timing.header().split(", ").every((value) =>
+      /^assignment_(backlog|cards|day|schedules);dur=\d+\.\d$/.test(value)
+    ),
+    "numeric phase durations only",
+  );
+});
+
+Deno.test("an incomplete day read retains priority over a concurrent backlog error", async () => {
+  const events: string[] = [];
+  const { clients } = readClients([], {
+    count: 1,
+    overdue: [],
+    beforeRead: async (name) => {
+      events.push(name);
+      if (name === "backlog") throw new Error("backlog transport error");
+    },
+  });
+  const error = await captureEdgeError(() =>
+    listAssignments(
+      request("/v1/assignments?serviceDate=2026-09-05"),
+      clients,
+      admin,
+      () => new Date("2026-09-04T15:00:00Z"),
+    )
+  );
+  assert(
+    error.status === 500 && error.code === "ASSIGNMENT_COMMAND_FAILED",
+    "day incomplete takes precedence",
+  );
+  assert(events.sort().join(",") === "backlog,day", "no partial hydration");
+});
+
+for (const invalidDay of ["incomplete", "rejected"] as const) {
+  Deno.test(`a ${invalidDay} day returns before a stalled backlog`, async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const dayError = new Error("day transport error");
+    const events: string[] = [];
+    const { clients } = readClients([], {
+      count: 1,
+      overdue: [],
+      beforeRead: async (name) => {
+        events.push(name);
+        if (name === "day" && invalidDay === "rejected") throw dayError;
+        if (name === "backlog") {
+          await gate;
+          throw new Error("late backlog error");
+        }
+      },
+    });
+    let failure: unknown;
+    const pending = listAssignments(
+      request("/v1/assignments?serviceDate=2026-09-05"),
+      clients,
+      admin,
+      () => new Date("2026-09-04T15:00:00Z"),
+    ).catch((error) => {
+      failure = error;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const earlyFailure = failure;
+    release();
+    await pending;
+    assert(
+      invalidDay === "rejected"
+        ? earlyFailure === dayError
+        : earlyFailure instanceof EdgeError &&
+          earlyFailure.code === "ASSIGNMENT_COMMAND_FAILED",
+      "immediate day error",
+    );
+    assert(events.sort().join(",") === "backlog,day", "no partial hydration");
+  });
 }
 
 Deno.test("complete bounded hydration precedes the final authority RPC", async () => {

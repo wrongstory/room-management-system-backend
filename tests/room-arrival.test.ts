@@ -48,4 +48,14 @@ describe('#548 independent arrival facts', () => {
     expect(sql).not.toContain('process_due_reservation_transitions');
     expect(sql).toContain('from public, anon, authenticated');
   });
+  it('joins active reservations in the board query and returns only the original board and public arrival facts', () => {
+    const migration = readFileSync(new URL('../supabase/migrations/20261208002539_assignment_room_read_performance.sql', import.meta.url), 'utf8');
+    const body = migration.match(/create or replace function public\.get_room_board_arrival_projection\([\s\S]+?\$\$;\s*/i)?.[0];
+    expect(body).toBeDefined();
+    expect(body).toContain('private.assert_attempt_actor_session(p_actor_profile_id, p_session_id, true)');
+    expect(body).toMatch(/select to_jsonb\(b\) as payload[\s\S]+?left join public\.reservations r\s+on b\.projection_mode = 'LIVE' and r\.id = b\.display_reservation_id\s+and r\.status = 'active' and r\.actual_checkout_at is null\s+order by b\.room_number\s+loop/);
+    expect(body).not.toMatch(/from public\.reservations|to_jsonb\(r\)/);
+    expect(body).toContain('result := board.payload;');
+    expect(body).toContain('board.id, board.evaluated_at, true, true, board.reservation_id');
+  });
 });

@@ -90,6 +90,41 @@ select is((select reason_code from private.assignment_commit_candidates_at('2038
 select is((select jsonb_array_length(value->'committableDrafts') from overdue_commit_results where label='tomorrow'),3,'tomorrow includes exact tomorrow and safe unfinished drafts');
 select is((select count(*)::integer from private.assignment_commit_candidates_at('2038-06-08','2038-06-07 08:00+09') where assignment_service_date<'2038-06-08'),4,'tomorrow evaluates old drafts including blocked drafts');
 select is((select count(*)::integer from private.assignment_commit_candidates_at('2038-06-09','2038-06-07 08:00+09')),0,'outside today/tomorrow has no candidates');
+-- Compare delayed, blocked and unassigned rows with the original fingerprint
+-- projection. Display metadata and array grouping must never enter the digest.
+select is(
+  (select value->>'impactFingerprint' from overdue_commit_results where label='today'),
+  (select encode(extensions.digest(jsonb_build_object(
+      'serviceDate', date '2038-06-07',
+      'items', jsonb_agg(jsonb_build_object(
+        'cleaningTargetId', target_id, 'targetAssignmentVersion', target_assignment_version,
+        'targetStatus', target_status, 'availableFrom', target_available_from, 'dueAt', target_due_at,
+        'assignmentId', assignment_id, 'revision', assignment_revision, 'maidProfileId', maid_profile_id,
+        'availabilityVersion', availability_version, 'available', availability_day_available,
+        'reasonCode', reason_code
+      ) order by target_id)
+    )::text, 'sha256'), 'hex')
+   from private.assignment_commit_candidates_at('2038-06-07','2038-06-07 08:00+09')),
+  'mixed preflight retains the original UUID-ordered SHA-256 payload'
+);
+select is(
+  (select jsonb_path_query_array(value, '$.blockedDrafts[*].cleaningTargetId')
+   from overdue_commit_results where label='today'),
+  jsonb_build_array(pg_temp.ocid(1006), pg_temp.ocid(1005)),
+  'blocked drafts remain sequence ordered even when their UUID order is reversed'
+);
+select is(
+  private.assignment_commit_impact_at('2038-06-09','2038-06-07 08:00+09'),
+  jsonb_build_object(
+    'serviceDate', date '2038-06-09',
+    'impactFingerprint', encode(extensions.digest(jsonb_build_object(
+      'serviceDate', date '2038-06-09', 'items', '[]'::jsonb
+    )::text, 'sha256'), 'hex'),
+    'committableDrafts', '[]'::jsonb, 'blockedDrafts', '[]'::jsonb,
+    'remainingUnassignedTargets', '[]'::jsonb
+  ),
+  'an empty plan retains its fingerprint and all three empty arrays'
+);
 select ok(private.assignment_planning_includes_date('2038-06-06','2038-06-08','2038-06-07 08:00+09'),'planning helper includes old unfinished work for tomorrow');
 select ok(not private.assignment_planning_includes_date('infinity','2038-06-07','2038-06-07 08:00+09'),'planning helper rejects nonfinite dates');
 select ok(not private.assignment_planning_includes_date(null,'2038-06-07','2038-06-07 08:00+09'),'planning helper rejects null');

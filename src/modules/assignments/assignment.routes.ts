@@ -1,3 +1,4 @@
+import { AssignmentListTiming } from '../../lib/api-timing.js';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AssignmentService } from './assignment.service.js';
@@ -39,7 +40,14 @@ export function createAssignmentRoutes(service: AssignmentService): FastifyPlugi
       async (request, reply) => {
         exactQuery(request);
         reply.header('cache-control', 'no-store');
-        return { assignments: await service.list(request.actor, listQuery.parse(request.query)) };
+        const timing = new AssignmentListTiming();
+        const assignments = await service.list(request.actor, listQuery.parse(request.query), timing);
+        const header = timing.header();
+        if (request.method === 'GET' && header) {
+          reply.header('server-timing', header);
+          app.log.info(timing.metrics(assignments.length));
+        }
+        return { assignments };
       });
     app.get('/:cleaningTargetId/history', { preHandler: [app.authenticate, app.requirePasswordChanged] },
       async (request, reply) => {
