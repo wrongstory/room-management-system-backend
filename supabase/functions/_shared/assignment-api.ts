@@ -1,3 +1,4 @@
+import { AssignmentListTiming } from "./api-timing.ts";
 import { assignmentRecleanInstructions } from "../../../src/modules/cleaning-templates/reclean-templates.ts";
 import {
   assignmentCheckoutInstructions,
@@ -1195,13 +1196,14 @@ async function hydrateAssignments(
   actor: EdgeActor,
   request: Request,
   includeCurrent: boolean,
+  timing?: AssignmentListTiming,
 ): Promise<AssignmentCardProjection[]> {
   if (rows.length === 0) return [];
   const sessionId = verifiedRequestSessionId(request);
   let data: Awaited<ReturnType<typeof loadAssignmentHydration>>;
   try {
     data = await loadAssignmentHydration(rows, async (ids) => {
-      const response = await clients.admin.rpc(
+      const query = clients.admin.rpc(
         "get_assignment_card_hydration",
         {
           p_actor_profile_id: actor.profileId,
@@ -1210,6 +1212,7 @@ async function hydrateAssignments(
           p_expected_actor_role: actor.role,
         },
       );
+      const response = await (timing?.read("cards", query) ?? query);
       if (response.error) {
         const code = response.error.message;
         if (code === "ASSIGNMENT_ACCESS_REQUIRED") {
@@ -1269,7 +1272,7 @@ async function hydrateAssignments(
     const ids = rows.slice(offset, offset + assignmentHydrationBatchSize).map((
       row,
     ) => row.id);
-    const response = await clients.admin.rpc(
+    const query = clients.admin.rpc(
       "get_assignment_schedule_read_for_plan",
       {
         p_actor_profile_id: actor.profileId,
@@ -1279,6 +1282,7 @@ async function hydrateAssignments(
         p_expected_actor_role: actor.role,
       },
     );
+    const response = await (timing?.read("schedules", query) ?? query);
     if (response.error) {
       const code = response.error.message;
       if (code === "ASSIGNMENT_ACCESS_REQUIRED") {
@@ -1379,6 +1383,7 @@ export async function listAssignments(
   clients: EdgeClients,
   actor: EdgeActor,
   clock: () => Date = () => new Date(),
+  timing = new AssignmentListTiming(),
 ) {
   requireAssignmentReader(actor);
   const search = queryValues(request, [
@@ -1411,17 +1416,27 @@ export async function listAssignments(
   const tomorrowPlanning = actor.role === "admin" && serviceDate === tomorrow;
   const includeOverdue = !includeHistory &&
     (serviceDate === today || serviceDate === tomorrow);
+  timing.mode = includeHistory
+    ? "history"
+    : serviceDate === today
+    ? "today"
+    : serviceDate === tomorrow
+    ? "tomorrow"
+    : "exact";
   if (!includeOverdue) {
-    const { data, error } = await clients.admin.rpc(
-      "list_assignment_rows_for_planning_date",
-      {
-        p_actor_profile_id: actor.profileId,
-        p_session_id: verifiedRequestSessionId(request),
-        p_expected_actor_role: actor.role,
-        p_date: serviceDate,
-        p_maid_profile_id: maidProfileId ?? null,
-        p_include_history: includeHistory,
-      },
+    const { data, error } = await timing.read(
+      "planned",
+      clients.admin.rpc(
+        "list_assignment_rows_for_planning_date",
+        {
+          p_actor_profile_id: actor.profileId,
+          p_session_id: verifiedRequestSessionId(request),
+          p_expected_actor_role: actor.role,
+          p_date: serviceDate,
+          p_maid_profile_id: maidProfileId ?? null,
+          p_include_history: includeHistory,
+        },
+      ),
     );
     const rows = visibleAssignmentRows(
       completeAssignmentRows({
@@ -1431,25 +1446,26 @@ export async function listAssignments(
       }),
       actor,
     );
+    timing.candidates = rows.length;
     const cards = await hydrateAssignments(
       clients,
       rows,
       actor,
       request,
       !includeHistory,
+      timing,
     );
     return cards.filter((row) => {
       const card = snapshotObject(row);
       return (card.planningDate ?? card.serviceDate) === serviceDate;
     });
   }
-  let query = accessTokenClient(request, clients)
-    .from("cleaning_assignments")
+  const reader = accessTokenClient(request, clients);
+  let query = reader.from("cleaning_assignments")
     .select(assignmentColumns, { count: "exact" })
-    .eq("service_date", serviceDate)
+    .eq("service_date", serviceDate).eq("is_current", true)
     .order("sequence_number")
     .order("revision");
-  if (!includeHistory) query = query.eq("is_current", true);
   if (actor.role === "maid") {
     query = query.eq("maid_profile_id", actor.profileId).not(
       "notified_at",
@@ -1459,56 +1475,66 @@ export async function listAssignments(
   } else if (maidProfileId) {
     query = query.eq("maid_profile_id", maidProfileId);
   }
+  let overdue = reader.from(
+    "cleaning_assignments",
+  )
+    .select(`${assignmentColumns},cleaning_targets!inner(status)`, {
+      count: "exact",
+    })
+    .lt("service_date", serviceDate).eq("is_current", true)
+    .not(
+      "cleaning_targets.status",
+      "in",
+      tomorrowPlanning
+        ? "(approved,cancelled,inspection_pending,upload_pending,rejected)"
+        : "(approved,cancelled)",
+    )
+    .order("service_date").order("sequence_number").order("revision").order(
+      "id",
+    );
+  if (actor.role === "maid") {
+    overdue = overdue.eq("maid_profile_id", actor.profileId).not(
+      "notified_at",
+      "is",
+      null,
+    );
+  } else if (maidProfileId) {
+    overdue = overdue.eq("maid_profile_id", maidProfileId);
+  }
+  const dayRead = timing.read("day", query.limit(assignmentReadLimit));
+  // Observe backlog errors immediately. A failed or incomplete day can return
+  // before a slow backlog, with the same error precedence as sequential reads.
+  const backlogRead = timing.read("backlog", overdue.limit(assignmentReadLimit))
+    .then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
   const rows = visibleAssignmentRows(
-    completeAssignmentRows(await query.limit(assignmentReadLimit)),
+    completeAssignmentRows(await dayRead),
     actor,
   );
-  if (includeOverdue) {
-    let overdue = accessTokenClient(request, clients).from(
-      "cleaning_assignments",
-    )
-      .select(`${assignmentColumns},cleaning_targets!inner(status)`, {
-        count: "exact",
-      })
-      .lt("service_date", serviceDate).eq("is_current", true)
-      .not(
-        "cleaning_targets.status",
-        "in",
-        tomorrowPlanning
-          ? "(approved,cancelled,inspection_pending,upload_pending,rejected)"
-          : "(approved,cancelled)",
-      )
-      .order("service_date").order("sequence_number").order("revision").order(
-        "id",
-      );
-    if (actor.role === "maid") {
-      overdue = overdue.eq("maid_profile_id", actor.profileId).not(
-        "notified_at",
-        "is",
-        null,
-      );
-    } else if (maidProfileId) {
-      overdue = overdue.eq("maid_profile_id", maidProfileId);
-    }
-    rows.push(
-      ...visibleAssignmentRows(
-        completeAssignmentRows(await overdue.limit(assignmentReadLimit)),
-        actor,
-      ),
-    );
-    if (rows.length > assignmentReadLimit) throw assignmentDatabaseError(null);
-    rows.sort((left, right) =>
-      left.service_date.localeCompare(right.service_date) ||
-      left.sequence_number - right.sequence_number ||
-      left.revision - right.revision || left.id.localeCompare(right.id)
-    );
-  }
+  const backlogResult = await backlogRead;
+  if ("error" in backlogResult) throw backlogResult.error;
+  rows.push(
+    ...visibleAssignmentRows(
+      completeAssignmentRows(backlogResult.value),
+      actor,
+    ),
+  );
+  if (rows.length > assignmentReadLimit) throw assignmentDatabaseError(null);
+  rows.sort((left, right) =>
+    left.service_date.localeCompare(right.service_date) ||
+    left.sequence_number - right.sequence_number ||
+    left.revision - right.revision || left.id.localeCompare(right.id)
+  );
+  timing.candidates = rows.length;
   const hydrated = await hydrateAssignments(
     clients,
     rows,
     actor,
     request,
-    !includeHistory,
+    true,
+    timing,
   );
   return hydrated.filter((row) => {
     const card = snapshotObject(row);

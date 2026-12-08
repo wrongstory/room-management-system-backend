@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import type { Actor } from '../src/domain/actor.js';
+import { AssignmentListTiming } from '../src/lib/api-timing.js';
 import { AppError } from '../src/lib/app-error.js';
 import { frozenSchedule } from './fixtures/assignment-schedule.js';
 import { flatTemplateRequest } from './fixtures/cleaning-template-contract.js';
@@ -100,8 +101,8 @@ function query(initialRows: Row[], countOverride?: number | null, onIds?: (ids: 
     },
     order: () => builder,
     // biome-ignore lint/suspicious/noThenProperty: Supabase query builders are intentionally awaitable.
-    then: (resolve: (value: { data: Row[]; error: null; count: number | null }) => unknown) =>
-      Promise.resolve().then(beforeRead).then(() => ({ data: rows.slice(0, maximum), error: null, count: countOverride === undefined ? rows.length : countOverride })).then(resolve)
+    then: (resolve: (value: { data: Row[]; error: null; count: number | null }) => unknown, reject: (error: unknown) => unknown) =>
+      Promise.resolve().then(beforeRead).then(() => ({ data: rows.slice(0, maximum), error: null, count: countOverride === undefined ? rows.length : countOverride })).then(resolve, reject)
   };
   return builder;
 }
@@ -274,6 +275,57 @@ describe('today current assignment backlog', () => {
       .list(maid, { serviceDate: '2026-09-21' });
     expect(result.map((row) => (row as Row).serviceDate)).toEqual(['2026-09-20', '2026-09-21']);
     expect(result[0]).toMatchObject({ assignmentId: oldRow.id, sequenceNumber: 1, roomNumber: '통보-1' });
+  });
+
+  it('starts both scoped reads before hydration and records successful phases without identifiers', async () => {
+    let release!: () => void;
+    const blockedDay = new Promise<void>(resolve => { release = resolve; });
+    let started = 0;
+    const rpcs: string[] = [];
+    const subject = service({ cleaning_assignments: [todayRow, oldRow], cleaning_targets: currentTargets },
+      midnight, {}, undefined, undefined, async (name) => {
+        if (name === 'cleaning_assignments' && ++started === 1) await blockedDay;
+      }, name => rpcs.push(name));
+    const timing = new AssignmentListTiming();
+    const pending = subject.list(maid, { serviceDate: '2026-09-21' }, timing);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const whileBlocked = { started, rpcs: [...rpcs] };
+    release();
+    const cards = await pending;
+    expect(whileBlocked).toEqual({ started: 2, rpcs: [] });
+    expect(cards.map(value => (value as Row).assignmentId)).toEqual([oldRow.id, todayRow.id]);
+    expect(rpcs).toEqual(['get_assignment_card_hydration', 'get_assignment_schedule_read_for_plan']);
+    expect(timing.metrics(cards.length)).toEqual({
+      event: 'assignment_list_timing', mode: 'today', candidates: 2, returned: 2, batches: 1,
+      durationsMs: { day: expect.any(Number), backlog: expect.any(Number), cards: expect.any(Number), schedules: expect.any(Number) }
+    });
+  });
+
+  it.each(['incomplete', 'rejected'])('returns a %s day error while the backlog is still pending', async (invalidDay) => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const dayError = new Error('day transport error');
+    let reads = 0;
+    const rpc = vi.fn();
+    const subject = service({ cleaning_assignments: [] }, midnight, { cleaning_assignments: 1 },
+      undefined, undefined, async () => {
+        if (++reads === 1) {
+          if (invalidDay === 'rejected') throw dayError;
+        } else {
+          await gate;
+          throw new Error('late backlog error');
+        }
+      }, rpc);
+    let failure: unknown;
+    const pending = subject.list(maid, { serviceDate: '2026-09-21' }).catch(error => { failure = error; });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const earlyFailure = failure;
+    release();
+    await pending;
+    if (invalidDay === 'rejected') expect(earlyFailure).toBe(dayError);
+    else expect(earlyFailure).toMatchObject({ code: 'ASSIGNMENT_QUERY_FAILED' });
+    expect(reads).toBe(2);
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it.each(['approved', 'cancelled'])('excludes terminal past %s while retaining today cards', async (status) => {
@@ -639,6 +691,34 @@ describe('#534 assignment instruction read snapshots', () => {
 });
 
 describe('assignment card Fastify routes', () => {
+  it('keeps caller-provided request IDs and business IDs out of aggregate metrics', async () => {
+    const lines: string[] = [];
+    const app = Fastify({ requestIdHeader: 'x-request-id',
+      logger: { level: 'info', stream: { write: (line: string) => { lines.push(line); } } } });
+    app.decorateRequest('actor');
+    app.decorate('authenticate', async request => { request.actor = maid; });
+    app.decorate('requirePasswordChanged', async () => {});
+    app.decorate('requireAdmin', async () => {});
+    await app.register(createAssignmentRoutes(service({}, () => new Date('2026-09-22T00:00:00Z'))), { prefix: '/v1/assignments' });
+    try {
+      const callerId = 'synthetic-private-request-id';
+      const url = '/v1/assignments?serviceDate=2026-09-20';
+      const result = await app.inject({ method: 'GET', url, headers: { 'x-request-id': callerId } });
+      expect(result.statusCode).toBe(200);
+      expect(result.headers['server-timing']).toMatch(/assignment_planned;dur=\d+\.\d/);
+      const records = lines.map(line => JSON.parse(line));
+      expect(records.some(record => record.reqId === callerId)).toBe(true);
+      const events = records.filter(record => record.event === 'assignment_list_timing');
+      expect(events).toHaveLength(1);
+      expect(events[0]).not.toHaveProperty('reqId');
+      for (const identifier of [callerId, maid.profileId, targetIds[0], assignmentIds[0]]) {
+        expect(JSON.stringify(events[0])).not.toContain(identifier);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
   it('returns no-store list/history envelopes and rejects query aliases', async () => {
     const assignmentService: AssignmentService = {
       recallCandidate: vi.fn(), forceRecall: vi.fn(),

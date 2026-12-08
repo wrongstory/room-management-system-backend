@@ -1885,6 +1885,18 @@ Deno.test("assignment GET routes expose only own notified revisions and preserve
         "target history enforces self and notified filters",
       );
     } else {
+      const durations = response.headers.get("server-timing")?.split(", ") ??
+        [];
+      assert(
+        durations.length === 4 &&
+          durations.every((value) =>
+            /^(assignment_(planned|cards|schedules)|api_total);dur=\d+\.\d$/
+              .test(
+                value,
+              )
+          ),
+        "only fixed read phases and total in the business response",
+      );
       const read = exactReads.at(-1);
       assert(
         read?.p_actor_profile_id === maid.profileId &&
