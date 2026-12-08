@@ -342,6 +342,13 @@ select throws_ok(format('select public.get_assignment_card_hydration(%L,%L,array
 select throws_ok(format('select public.get_assignment_card_hydration(%L,%L,array(select pg_temp.schedule_id(n) from generate_series(1,101)n),%L)',
   pg_temp.schedule_id(1),pg_temp.schedule_id(201),'admin'),
   '22023','ASSIGNMENT_SCHEDULE_QUERY_INVALID','hydration rejects 101 identities before reading partial data');
+-- An incomplete readable subset must never yield a partial card payload.
+select throws_ok($$select public.get_assignment_card_hydration(pg_temp.schedule_id(2),pg_temp.schedule_id(202),
+  array[pg_temp.schedule_id(2001),pg_temp.schedule_id(999999)],'maid')$$,
+  '42501','ASSIGNMENT_ACCESS_REQUIRED','mixed accessible and missing IDs reject the whole batch');
+select throws_ok($$select public.get_assignment_card_hydration(pg_temp.schedule_id(2),pg_temp.schedule_id(202),
+  array[pg_temp.schedule_id(2001),null::uuid],'maid')$$,
+  '22023','ASSIGNMENT_SCHEDULE_QUERY_INVALID','a null ID rejects the whole batch before lookup');
 select ok((select bool_and(not has_function_privilege(role_name,
   'public.get_assignment_card_hydration(uuid,uuid,uuid[],text)','EXECUTE'))
   from unnest(array['anon','authenticated']) role_name),'hydration is not browser callable');

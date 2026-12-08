@@ -1,7 +1,7 @@
 -- #548 candidate regression. Execute only in the explicitly approved final isolated DB gate.
 begin;
 
-select plan(11);
+select plan(16);
 
 create function pg_temp.kst_today() returns date
 language sql stable as $$
@@ -39,8 +39,11 @@ insert into auth.sessions(id, user_id) values
    'b5481000-0000-4000-8000-000000000002');
 
 insert into public.rooms(id, room_number, room_type_id, elevator_zone)
-select 'b5484000-0000-4000-8000-000000000001', '985', id, 'A'
-from public.room_types where code = 'premium';
+select fixture.id, fixture.number, rt.id, 'A'
+from public.room_types rt cross join (values
+  ('b5484000-0000-4000-8000-000000000001'::uuid, '985'),
+  ('b5484000-0000-4000-8000-000000000002'::uuid, '986')
+) fixture(id, number) where rt.code = 'premium';
 
 insert into public.cleaning_template_versions(
   room_type_id, cleaning_kind, version, status, duration_minutes, photo_slots,
@@ -69,6 +72,25 @@ select public.create_reservation_v2(
 create temporary table before_arrival_read as select
   (select count(*) from public.audit_events) audits,
   (select count(*) from public.room_occupancy_events) occupancy_events;
+
+-- Capture only aggregate counters for the actual outer RPC. These samples are
+-- diagnostics from the isolated fixture, with no pass/fail latency threshold.
+create function pg_temp.arrival_board_sample(day_offset integer)
+returns jsonb language plpgsql as $$
+declare
+  observed jsonb;
+begin
+  execute 'explain (analyze, buffers, format json)
+    select * from public.get_room_board_arrival_projection($1, $2, $3, null)'
+    into observed using 'b5482000-0000-4000-8000-000000000001'::uuid,
+      'b5483000-0000-4000-8000-000000000001'::uuid, pg_temp.kst_today() + day_offset;
+  return jsonb_build_object('dayOffset', day_offset,
+    'rows', observed #> '{0,Plan,Actual Rows}',
+    'executionMs', observed #> '{0,Execution Time}',
+    'sharedHits', observed #> '{0,Plan,Shared Hit Blocks}',
+    'sharedReads', observed #> '{0,Plan,Shared Read Blocks}');
+end
+$$;
 set local role service_role;
 create temporary table arrival_read as select value from public.get_room_board_arrival_projection(
   'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
@@ -81,6 +103,41 @@ select is((select value #> '{arrival,actualCheckInAt}' from arrival_read),'null'
 select is((select value -> 'arrival' from public.get_room_board_arrival_projection(
   'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
   pg_temp.kst_today()-1,'b5484000-0000-4000-8000-000000000001') value),'null'::jsonb,'past readiness is not inferred from current rows');
+select is((select value -> 'arrival' from public.get_room_board_arrival_projection(
+  'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
+  pg_temp.kst_today()+1,'b5484000-0000-4000-8000-000000000001') value),'null'::jsonb,'future projections also omit live arrival facts');
+
+-- Compare the full-board and detail RPC in one statement so LIVE uses the same
+-- evaluated_at on both sides. An empty room follows the room with the active reservation.
+select is(
+  (select value from public.get_room_board_arrival_projection(
+    'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',null,null) value
+   where value ->> 'room_number' = '985'),
+  (select value from public.get_room_board_arrival_projection(
+    'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
+    pg_temp.kst_today(),'b5484000-0000-4000-8000-000000000001') value),
+  'default board and explicitly dated detail expose identical reservation facts');
+select is(
+  (select value from public.get_room_board_arrival_projection(
+    'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',null,null) value
+   where value ->> 'room_number' = '986'),
+  (select to_jsonb(b) || jsonb_build_object('arrival',
+       '{"status":"NONE","checkInReady":null,"reasonCodes":null,"actualCheckInAt":null,"recordedAt":null}'::jsonb)
+   from public.get_room_board_projection(
+    'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
+    null,'b5484000-0000-4000-8000-000000000002') b),
+  'vacant room retains the original board payload without leaking fields from another reservation');
+select is(
+  (select array_agg(card.value ->> 'room_number' order by card.ord)
+   from public.get_room_board_arrival_projection(
+     'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',null,null)
+     with ordinality card(value, ord)),
+  (select array_agg(b.room_number order by b.room_number) from public.get_room_board_projection(
+     'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',null,null) b),
+  'full board keeps all rooms in catalog order, including those without live reservations');
+select is((select count(*) from public.get_room_board_arrival_projection(
+  'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
+  null,'b5484000-0000-4000-8000-000000000099')),0::bigint,'unknown room yields an empty board');
 select throws_ok($$select * from public.get_room_board_arrival_projection(
   'b5482000-0000-4000-8000-000000000002',
   'b5483000-0000-4000-8000-000000000002', null, null)$$,
@@ -89,6 +146,8 @@ select throws_ok($$select * from public.get_room_board_arrival_projection(
   'b5482000-0000-4000-8000-000000000001',
   'b5483000-0000-4000-8000-000000000099', null, null)$$,
   '42501', 'SESSION_REVOKED', 'arrival facts require a live actor session');
+select diag('arrival board RPC ' || pg_temp.arrival_board_sample(sample.day_offset)::text)
+from (values (-1), (0), (1)) sample(day_offset);
 reset role;
 select is((select count(*) from public.audit_events),(select audits from before_arrival_read),'read adds no audit events');
 select is((select count(*) from public.room_occupancy_events),(select occupancy_events from before_arrival_read),'read adds no occupancy events');

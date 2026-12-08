@@ -41,7 +41,7 @@ describe('historical upgrade notification catalog compatibility', () => {
     expect(() => assertCumulativeNotificationCatalog(before, before, 152)).toThrow();
     expect(() => assertCumulativeNotificationCatalog(before, after.map(row => row.event_family === old[0]?.event_family
       ? { ...row, push_eligible: true } : row), 152)).toThrow();
-    for (const count of [77, 172, 152.5, Number.NaN]) {
+    for (const count of [77, 173, 152.5, Number.NaN]) {
       expect(() => assertCumulativeNotificationCatalog(before, after, count)).toThrow();
     }
   });
@@ -59,7 +59,8 @@ describe('historical upgrade notification catalog compatibility', () => {
         expect(() => validate(before, [...baseline, { ...performer, [key]: 'unexpected' }], 170)).toThrow();
       }
       expect(() => validate(before, after, 171)).not.toThrow();
-      expect(() => validate(before, after, 172)).toThrow();
+      expect(() => validate(before, after, 172)).not.toThrow();
+      expect(() => validate(before, after, 173)).toThrow();
     }
     const shape = [{ table: 'private.notification_event_catalog', columns: Object.keys(performer) }];
     expect(upgradeHistorySnapshotSql(shape, 169, true)).not.toContain('payroll.performer_corrected');

@@ -26,3 +26,46 @@ export function apiTimingHeaders(elapsed: number, timing = "", exposed = "") {
     "access-control-expose-headers": names.join(", "),
   };
 }
+
+type AssignmentReadStage =
+  | "planned"
+  | "day"
+  | "backlog"
+  | "cards"
+  | "schedules";
+
+/** One successful listing only. Counts are for server metrics, not response metadata. */
+export class AssignmentListTiming {
+  mode: "today" | "tomorrow" | "exact" | "history" = "exact";
+  candidates = 0;
+  private readonly milliseconds = new Map<AssignmentReadStage, number>();
+  private batches = 0;
+
+  async read<T>(stage: AssignmentReadStage, query: PromiseLike<T>): Promise<T> {
+    const start = performance.now();
+    const value = await query;
+    const elapsed = performance.now() - start;
+    this.milliseconds.set(stage, (this.milliseconds.get(stage) ?? 0) + elapsed);
+    if (stage === "cards") this.batches++;
+    return value;
+  }
+
+  header(): string {
+    return [...this.milliseconds].map(([stage, ms]) =>
+      `assignment_${stage};dur=${Math.min(3600000, Math.max(0, ms)).toFixed(1)}`
+    ).join(", ");
+  }
+
+  metrics(returned: number) {
+    return {
+      event: "assignment_list_timing",
+      mode: this.mode,
+      candidates: this.candidates,
+      returned,
+      batches: this.batches,
+      durationsMs: Object.fromEntries(
+        [...this.milliseconds].map(([stage, ms]) => [stage, Math.round(ms)]),
+      ),
+    };
+  }
+}
