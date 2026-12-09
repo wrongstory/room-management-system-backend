@@ -45,3 +45,20 @@ API 계약이 준비된 후 프런트 통합본을 반영하고 공개 health·O
 운영 함수 배포는 아직 실행하지 않았다. 실행하지 않은 검증을 통과 또는 배포 완료로 기록하지 않는다.
 사진 batch·thumbnail과 PIN import의 기존 기능 플래그는 실제 기기·외부 서비스 검증 범위를
 별도로 확인한다. 이번 기능 개발을 근거로 플래그를 자동 활성화하지 않는다.
+
+## 운영 Edge 배포 실행
+
+1. `main`의 최종 커밋에서 `quality`의 `application`과 `migration`이 통과했는지 확인한다.
+   별도의 승인된 DB 절차로 운영 migration을 적용하고 읽기 조회로 180번째 소스 migration인
+   `inspection_reclean_assigned_replacement`까지 반영됐는지 확인한다.
+2. 운영 프로젝트 Edge Functions 배포 권한이 있는 Supabase 액세스 토큰을
+   GitHub `Settings → Secrets and variables → Actions`에 `SUPABASE_ACCESS_TOKEN` 저장소 시크릿으로 등록한다.
+3. GitHub `Actions → Deploy production Edge → Run workflow`에서 `main`을 선택한다.
+   `main_sha`에는 검증된 현재 `main`의 40자 커밋 SHA를, `applied_migration_head`에는
+   DB 읽기 조회로 확인한 `inspection_reclean_assigned_replacement`를 입력한다.
+
+워크플로는 동일 커밋에서 Docker로 정적 파일을 포함한 `api`와 `room-pin-sheet-sync`를
+순서대로 배포한다. 정적 파일을 포함하려면 Docker가 정상 동작해야 하므로 각 배포 명령 직전에
+Docker 상태를 확인한다. 배포 후 공개 health 및 OpenAPI 전체 계약을 읽기로 확인한다.
+`1.0.21`은 백엔드 릴리스 버전이며 OpenAPI 문서 버전은 `0.6.0`이다. 두 배포 명령과 읽기 검증이
+모두 통과한 실행을 Edge 배포 결과로 기록한다. PIN 동기화 워커는 이 검증에서 호출하지 않는다.
