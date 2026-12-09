@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 const root = new URL("..", import.meta.url);
 const fixture = readFileSync(new URL("fixtures/reservation-during-stay-upgrade-v61.sql", import.meta.url));
@@ -55,7 +56,7 @@ try {
   passed=true;
   process.stdout.write("reservation DURING_STAY 61 -> 62 ledger preservation: PASS\n");
 } finally {
-  try { reset(); } catch(error) {
+  try { if (shouldRestoreLocalUpgrade()) reset(); } catch(error) {
     process.stderr.write(`failed to restore full local migration state: ${error}\n`);
     if(passed) process.exitCode=1;
   }

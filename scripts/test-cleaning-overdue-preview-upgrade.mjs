@@ -2,6 +2,7 @@ import { createLegacyUpgradeHistory } from './lib/legacy-upgrade-history.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Disposable local synthetic database only. db:test serializes all reset users.
 const cli = 'node_modules/supabase/dist/supabase.js';
@@ -61,5 +62,5 @@ try {
   history.assertUnchanged(before, 'Installing and reading89 cannot rewrite history or produce notifications');
   console.log('Cleaning overdue preview upgrade88→latest: PASS; exact history preserved, today4→8, tomorrow10, terminal max60, no writes.');
 } finally {
-  run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
+  if (shouldRestoreLocalUpgrade()) run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
 }

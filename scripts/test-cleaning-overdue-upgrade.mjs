@@ -2,6 +2,7 @@ import { createLegacyUpgradeHistory } from './lib/legacy-upgrade-history.mjs';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Only the fresh synthetic local Supabase database; never a linked remote.
 const cli = 'node_modules/supabase/dist/supabase.js';
@@ -104,5 +105,5 @@ try {
   assert.equal(sql(`select count(*) from public.notifications where event_family='assignment.scheduled_rolled_over';`), '0');
   console.log('Cleaning overdue upgrade 85→latest: PASS; unpublished work rolls forward, notified assignments retain their performers, and overdue evidence is stable across retries.');
 } finally {
-  run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
+  if (shouldRestoreLocalUpgrade()) run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
 }

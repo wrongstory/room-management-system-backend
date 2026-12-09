@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { manualCancelFixture, manualCancelId as id } from './test-manual-cleaning-cancel-concurrency.mjs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Exact92 baseline→current source, preserving the93 cancellation contract.
 // No remote project, history repair,
@@ -125,7 +126,7 @@ try {
     sourceLine: sourceLine ? Number(sourceLine) : null })}`);
   process.exitCode = 1;
 } finally {
-  if (resetStarted) {
+  if (resetStarted && shouldRestoreLocalUpgrade()) {
     try { reset(); } catch { console.error('Manual cancellation upgrade fresh cleanup FAIL'); process.exitCode = 1; }
   }
 }
