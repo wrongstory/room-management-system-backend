@@ -6437,8 +6437,8 @@ export const openApiDocument = {
     },
     "/v1/reservations/{reservationId}/cancel": reservationCommandPath(
       "cancelReservation",
-      "체크인 전 예약 soft cancel",
-      "예약과 연결 의무·감사 이력을 삭제하지 않고 expectedVersion과 reasonCode로 취소합니다. 체크인 후나 충돌 상태에서는 409를 반환합니다.",
+      "실제 입실 전 활성 예약 취소",
+      "관리자는 예정 checkInAt이 지났어도 status가 active이고 actualCheckInAt과 actualCheckoutAt이 모두 null인 예약의 취소를 요청할 수 있습니다. 최신 expectedVersion과 reasonCode를 보내면 예약 및 연결 이력을 보존합니다. 서버가 확인한 예약 상태에 따라 RESERVATION_CANCELLATION_NOT_ALLOWED, 버전 변경 시 STALE_VERSION, 연결된 청소 업무가 취소를 막으면 CLEANING_WORKFLOW_CANCEL_CONFLICT로 409를 반환합니다.",
     ),
     "/v1/reservations/{reservationId}/manual-checkout": reservationCommandPath(
       "manualCheckoutReservation",

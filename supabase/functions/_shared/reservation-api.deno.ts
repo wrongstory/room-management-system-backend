@@ -1480,6 +1480,25 @@ Deno.test("during-stay room move exposes only bounded stay, segment, cleaning an
 });
 
 Deno.test("reservation database errors redact unknown details", async () => {
+  for (
+    const [code, guidance] of [
+      ["RESERVATION_CANCELLATION_NOT_ALLOWED", "실제 입실"],
+      ["CLEANING_WORKFLOW_CANCEL_CONFLICT", "청소"],
+    ]
+  ) {
+    const error = reservationDatabaseError({
+      message: code + ": private database detail",
+    });
+    assert(
+      error.status === 409 && error.code === code,
+      "specific cancellation conflict",
+    );
+    assert(
+      error.message.includes(guidance) &&
+        !error.message.includes("private database detail"),
+      "safe cancellation guidance",
+    );
+  }
   const replan = reservationDatabaseError({
     message: "CLEANING_DUE_REPLAN_REQUIRED: private database detail",
   });

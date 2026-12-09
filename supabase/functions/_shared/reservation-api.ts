@@ -756,6 +756,18 @@ export function reservationDatabaseError(
   }
   const mappings: Array<[string, number, string, string]> = [
     [
+      "RESERVATION_CANCELLATION_NOT_ALLOWED",
+      409,
+      "RESERVATION_CANCELLATION_NOT_ALLOWED",
+      "실제 입실 전인 활성 예약만 취소할 수 있습니다. 최신 예약 상태를 확인해 주세요.",
+    ],
+    [
+      "CLEANING_WORKFLOW_CANCEL_CONFLICT",
+      409,
+      "CLEANING_WORKFLOW_CANCEL_CONFLICT",
+      "연결된 청소 업무 상태 때문에 예약을 취소할 수 없습니다. 청소 진행 상황을 확인해 주세요.",
+    ],
+    [
       "VALIDATION_ERROR",
       400,
       "VALIDATION_ERROR",

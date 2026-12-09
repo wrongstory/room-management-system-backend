@@ -491,6 +491,12 @@ function reservationError(
   roomMoveCommand = false
 ): AppError {
   const message = error?.message ?? '';
+  if (message.includes('RESERVATION_CANCELLATION_NOT_ALLOWED')) {
+    return new AppError(409, 'RESERVATION_CANCELLATION_NOT_ALLOWED', '실제 입실 전인 활성 예약만 취소할 수 있습니다. 최신 예약 상태를 확인해 주세요.');
+  }
+  if (message.includes('CLEANING_WORKFLOW_CANCEL_CONFLICT')) {
+    return new AppError(409, 'CLEANING_WORKFLOW_CANCEL_CONFLICT', '연결된 청소 업무 상태 때문에 예약을 취소할 수 없습니다. 청소 진행 상황을 확인해 주세요.');
+  }
   if (message.includes('CLEANING_DUE_REPLAN_REQUIRED')) {
     return new AppError(409, 'CLEANING_DUE_REPLAN_REQUIRED', '이전 청소의 배정 일정이 새 예약과 충돌합니다. 객실 상태 변경에서 청소를 확인·취소하거나 배정 일정을 다시 조정해 주세요.');
   }
