@@ -331,8 +331,8 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 387
-        or len(set(codes)) != 387
+        len(codes) != 395
+        or len(set(codes)) != 395
         or not {
             "PERFORMER_CORRECTION_FAILED",
             "PERFORMER_CORRECTION_INVALID",
@@ -704,17 +704,17 @@ print('Python room READY codegen: proof, acknowledgement, effects and HTTP seria
 
 
 def check_template_permutation_roundtrip(
-    npm: str, repository_root: Path, destination: Path
+    node: str, repository_root: Path, destination: Path
 ) -> None:
     # Consume the same synthetic fixtures as Fastify/Edge/Ajv/DB, not a second
     # independently maintained Python copy of the canonical roles and fields.
     fixture_result = subprocess.run(  # noqa: S603
         [
-            npm,
-            "exec",
-            "--",
+            node,
+            "--import",
             "tsx",
-            "-e",
+            "--input-type=module",
+            "--eval",
             "import { flatTemplateSlotPermutations } from "
             "'./tests/fixtures/cleaning-template-contract.ts'; "
             "process.stdout.write(JSON.stringify(flatTemplateSlotPermutations()"
@@ -768,14 +768,14 @@ print('Python template codegen: six shared permutations preserve every field and
     )
 
 
-def check_photo_operation_roundtrip(npm: str, repository_root: Path, destination: Path) -> None:
+def check_photo_operation_roundtrip(node: str, repository_root: Path, destination: Path) -> None:
     fixture_result = subprocess.run(  # noqa: S603
         [
-            npm,
-            "exec",
-            "--",
+            node,
+            "--import",
             "tsx",
-            "-e",
+            "--input-type=module",
+            "--eval",
             "import { photoOperationRetentionCases } from "
             "'./tests/fixtures/photo-operation-retention.ts'; "
             "process.stdout.write(JSON.stringify(photoOperationRetentionCases()));",
@@ -840,13 +840,13 @@ print('Python room-type fee codegen: actual HTTP400/500 typed error parsing PASS
 def main() -> None:
     console_root = Path(__file__).resolve().parents[1]
     repository_root = console_root.parents[1]
-    npm = shutil.which("npm")
+    node = shutil.which("node")
     uv = shutil.which("uv")
-    if not npm or not uv:
-        raise RuntimeError("npm과 uv 실행 파일이 PATH에 필요합니다.")
+    if not node or not uv:
+        raise RuntimeError("Node.js와 uv 실행 파일이 PATH에 필요합니다.")
 
     subprocess.run(  # noqa: S603
-        [npm, "run", "openapi:export:full"],
+        [node, "--import", "tsx", "scripts/export-full-openapi.ts"],
         cwd=repository_root,
         check=True,
     )
@@ -855,8 +855,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 178:
-        raise RuntimeError("전체 source OpenAPI path 수가 178개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 180:
+        raise RuntimeError("전체 source OpenAPI path 수가 180개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -865,8 +865,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 194:
-        raise RuntimeError("전체 source OpenAPI operation 수가 194개와 다릅니다.")
+    if operation_count != 196:
+        raise RuntimeError("전체 source OpenAPI operation 수가 196개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),
@@ -1265,7 +1265,7 @@ def main() -> None:
         ):
             if field not in template_request:
                 raise RuntimeError(f"사진 템플릿 게시 codegen 필드가 누락됐습니다: {field}")
-        check_template_permutation_roundtrip(npm, repository_root, destination)
+        check_template_permutation_roundtrip(node, repository_root, destination)
         check_complaint_create_roundtrip(destination)
         check_performer_correction_roundtrip(destination)
         check_manual_payroll_addition_roundtrip(destination)
@@ -1293,7 +1293,7 @@ print('Python remittance batch codegen CSV serialization PASS')
             cwd=repository_root,
             check=True,
         )
-        check_photo_operation_roundtrip(npm, repository_root, destination)
+        check_photo_operation_roundtrip(node, repository_root, destination)
         for book_model_name, book_expected_fields in (
             (
                 "payroll_adjustment_book",

@@ -8,6 +8,7 @@ import {
 } from "./post-approval-evidence-contract.ts";
 import { validatePostApprovalRoomIssueHandover } from "./post-approval-evidence-handover-contract.ts";
 import { postApprovalRoomIssueEvidenceHttpErrorStatuses } from "./post-approval-evidence-http-errors.ts";
+import { photoErrorHeaders } from "./photo-service.ts";
 
 export interface PostApprovalEvidenceBody {
   stream: ReadableStream<Uint8Array> | null;
@@ -87,12 +88,17 @@ function noBody(request: Request): void {
     (length !== null && decimal(length, 0) !== 0)
   ) invalid();
 }
-function json(value: unknown, status = 200): Response {
+function json(
+  value: unknown,
+  status = 200,
+  headers: Record<string, string> = {},
+): Response {
   return new Response(JSON.stringify(value), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      ...headers,
     },
   });
 }
@@ -308,13 +314,17 @@ export function createPostApprovalEvidenceEdgeHandler(
       } catch {
         /* Never expose private error/getter/provider values or headers. */
       }
-      return json({
-        error: {
-          code,
-          message: "사후 특이사항 증빙 요청을 처리하지 못했습니다.",
+      return json(
+        {
+          error: {
+            code,
+            message: "사후 특이사항 증빙 요청을 처리하지 못했습니다.",
+          },
+          requestId: crypto.randomUUID(),
         },
-        requestId: crypto.randomUUID(),
-      }, postApprovalRoomIssueEvidenceHttpErrorStatuses[code] ?? 500);
+        postApprovalRoomIssueEvidenceHttpErrorStatuses[code] ?? 500,
+        photoErrorHeaders(code),
+      );
     }
   };
 }

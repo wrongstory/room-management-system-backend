@@ -250,7 +250,12 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
   });
 
   it('accepts the unchanged historical145 prefix and exact reviewed146 extension', () => {
-    expect(source.entries).toHaveLength(174);
+    expect(source.entries).toHaveLength(180);
+    expect(source.entries[179]?.file).toBe('20261209142818_inspection_reclean_assigned_replacement.sql');
+    expect(source.entries[176]?.file).toBe('20261209141100_inspection_reclean_recovery.sql');
+    expect(source.entries[177]?.file).toBe('20261209141105_complaint_administrative_close.sql');
+    expect(source.entries[178]?.file).toBe('20261209141934_limited_submission_revision.sql');
+    expect(source.entries[174]?.file).toBe('20261209123500_request_room_pin_sheet_changes.sql');
     expect(source.entries[173]?.file).toBe('20261209114930_cancel_unentered_reservation_after_schedule.sql');
     expect(source.entries[172]?.file).toBe('20261209082722_room_initial_readiness.sql');
     expect(source.entries[171]?.file).toBe('20261208002539_assignment_room_read_performance.sql');
@@ -289,6 +294,12 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
     [169, 'Only the reviewed cleaning performer corrections'],
     [172, 'Only the reviewed initial room readiness migration'],
     [173, 'Only the reviewed late reservation cancellation migration'],
+    [174, 'Only the reviewed incremental PIN sheet request migration'],
+    [175, 'Only the reviewed original cleaning fee recovery migration'],
+    [176, 'Only the reviewed inspection reclean recovery migration'],
+    [177, 'Only the reviewed administrative complaint closure migration'],
+    [178, 'Only the reviewed limited submission revision migration'],
+    [179, 'Only the reviewed assigned reclean replacement migration'],
   ] as const)('rejects replacement of migration at index %i even with an updated manifest digest', (index, message) => {
     const changed = clone(entries), changedManifest = clone(manifest);
     const tail = changed[index], record = changedManifest.migrations[index];

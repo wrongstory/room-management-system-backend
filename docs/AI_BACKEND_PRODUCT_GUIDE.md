@@ -997,7 +997,7 @@ target, assignment, attempt, submission의 `room_id`, `maid_id`, revision이 서
 - 업무 관리자가 현재 검수 대기 제출을 보고 재청소가 필요하다고 판단하면 반려한다. 객실 타입별 지시문 또는 소요 시간을 미리 작성·게시할 필요가 없다. 이미 접수된 제출에도 같은 정책을 적용한다.
 - 최초 수행 메이드에게 자동 귀속한다.
 - 기존 0원 재청소 target 자체는 다른 메이드에게 이관하지 않는다.
-- 0원이며 새 earning을 만들지 않는다.
+- [확정 — 2026-12-09 #686] 재청소 추가 작업비는 0원이다. 동일 메이드의 재청소가 최종 승인되면 최초 유상 원청소의 고정 기본료를 한 번 적립한다. 지급 출처는 원 제출이고 승인 근거와 `earned_on`은 최종 재청소의 승인 제출과 현장 완료 KST 날짜다. 반려 회차는 이력에 보존한다.
 - 원 attempt/submission/decision을 불변 FK로 연결한다.
 - 원 반려 제출의 bomb report/decision은 감사 이력으로만 남기고 재청소 회차에 승계하지 않는다. 재청소에서는 새 bomb report나 bonus를 만들지 않는다.
 - **[확정 — 2026-09-23 #264]** 원 메이드의 퇴사·부상·기타 수행 불가를 active admin이 확정하면 기존 0원 재청소 책임은 취소 이력으로 보존하고, 원 유상 청소의 fee/template snapshot을 가진 별도 `manual_room_request + additional` replacement target을 정확히 한 건 만든다. replacement는 미배정으로 노출하고 관리자가 일반 배정 흐름으로 다른 메이드에게 배정한다. 별도 보상 원장이나 소급 earning은 만들지 않으며 replacement가 정상 현장 완료·승인을 통과할 때 기존 earning 규칙을 따른다.
@@ -1115,6 +1115,7 @@ target, assignment, attempt, submission의 `room_id`, `maid_id`, revision이 서
 - `[확정 — 2026-09-13 #140 보강]` 일반 PIN prepare와 bootstrap은 private `(key_version, nonce)` reservation을 공유한다. 같은 실제 PIN 암호키는 keyring 구성에서 여러 version 이름으로 중복 등록할 수 없고, 같은 key version과 12-byte nonce는 객실·AAD가 달라도 서로 다른 암호화에 재사용할 수 없다. prepare가 만든 envelope를 confirm이 그대로 revision으로 승격하는 것은 같은 논리 암호화이므로 reservation을 재사용한다. 52→53 upgrade에서 matching confirmed lease/revision은 한 reservation으로 backfill하며, 서로 다른 과거 암호화의 충돌이 발견되면 원 이력을 삭제·변환하지 않고 migration 전체를 fail-closed한다.
 - bootstrap 성공의 `initialized`는 그 batch transaction에서 신규 revision/current/mismatch sync/audit가 확정된 객실이고, `skipped`는 기존 current PIN 또는 미해결 물리 변경을 보존하기 위해 의도적으로 건너뛴 객실이다. 검증 오류를 `skipped`로 숨기지 않으며 DB validation 오류는 batch transaction 전체를 rollback해 업무 원장 변경 0건으로 끝난다. timeout·응답 유실은 rollback 증거가 아니므로 같은 `Idempotency-Key`로 receipt를 재생하고, 아직 현장 확인 전이면 새 30초 admin reveal lease로 같은 암호화 revision을 다시 확인한다.
 - `[확정 — #137, #642 객실 수 정책]` developer/admin은 `pending`, `failed`, `operatorBlocked`, `oldestPendingAt`, `lastSuccessAt`, `lastErrorCode`와 CAS version만 조회한다. full resync는 서버가 요청 시점에 등록된 전체 객실과 각 객실의 현재 PIN revision을 고정한다. 총 객실 수에 제품 상한은 없다. 서버는 전용 탭에서 관리하는 A:H 범위를 실제 스냅숏에 맞춰 갱신하고, 빈 카탈로그는 시트 쓰기 전에 거부한다. 요청·claim은 environment/project/spreadsheet/tab 전체의 source-controlled SHA-256 target identity에 묶이며 mapping 변경·stale snapshot·경쟁은 fail-closed한다. 성공 marker 이전에 생성된 snapshot-room incremental/uncertain 작업만 supersede하고 이후 PIN 변경은 보존한다. Sheet→DB 입력, PIN/envelope/credential/token/raw Google response 공개, production mapping·활성화는 금지한다.
+- [확정 — #683] 일반 PIN 시트 업데이트는 미반영 최신 PIN 변경이 있는 객실만 기존 증분 작업으로 처리한다. 대상이 없으면 0건을 응답한다. 전체 복구는 호출자가 `mode: "full"`을 지정할 때만 요청한다.
 - `[현재 구현 — Issue #194 production source 배포, hosted 활성화 별도]` 64번째 append-only migration은 exact typed delivery outbox를 source evidence로 고정한 private immutable entitlement ledger와 30초 reveal lease를 연결한다. 최초 grant는 active/password-complete actor만 허용하고, PIN rotation successor는 current workflow와 객실별 최소 미래 service date의 이미 통보된 assignment만 허용한다. deactivation 진행 상태에는 신규 successor를 만들지 않고 inactive/departed 최종 정리에서 남은 entitlement/reveal을 닫는다. DB/API 배포 완료는 hosted provider·Google Sheets/Cron 활성화나 실제 PIN mutation smoke 완료를 뜻하지 않는다.
 
 ### `[확정 — 2026-10-13 사용자 결정, #452]` 명시적 PIN 가져오기·내보내기

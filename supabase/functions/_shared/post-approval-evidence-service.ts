@@ -11,10 +11,9 @@ import type {
   PhotoProvider,
 } from "./google-drive.ts";
 import {
-  PHOTO_INPUT_MAX_BYTES,
   PhotoError,
   photoMime,
-  readPhotoBody,
+  readPhotoUploadBody,
   verifyPhotoBinary,
 } from "./photo-binary.ts";
 import {
@@ -426,11 +425,7 @@ export class SupabasePostApprovalRoomIssueEvidenceService {
     let normalized: Awaited<ReturnType<typeof verifyPhotoBinary>>;
     try {
       const body = await readBody(), mime = photoMime(body.contentType);
-      const bytes = await readPhotoBody(
-        body.stream,
-        body.contentLength,
-        PHOTO_INPUT_MAX_BYTES,
-      );
+      const bytes = await readPhotoUploadBody(body.stream, body.contentLength);
       await this.initializeDecoder();
       normalized = await verifyPhotoBinary(bytes, mime);
     } catch (error) {

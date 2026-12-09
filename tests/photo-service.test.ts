@@ -367,9 +367,15 @@ describe('photo application admission/provider/finalize boundary', () => {
     }
   });
   it('keeps a single combined decode budget across legacy recovery', async () => {
-    vi.spyOn(photoBinary, 'verifyPhotoBinary').mockResolvedValueOnce({ bytes, mime: 'image/jpeg', sizeBytes: bytes.length, sha256: 'a'.repeat(64) })
-      .mockResolvedValueOnce({ bytes, mime: 'image/jpeg', sizeBytes: bytes.length, sha256: 'b'.repeat(64) });
-    vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValueOnce(800).mockReturnValueOnce(800).mockReturnValueOnce(1601);
+    let elapsed = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
+    vi.spyOn(photoBinary, 'verifyPhotoBinary').mockImplementationOnce(async () => {
+      elapsed += 800;
+      return { bytes, mime: 'image/jpeg', sizeBytes: bytes.length, sha256: 'a'.repeat(64) };
+    }).mockImplementationOnce(async () => {
+      elapsed += 801;
+      return { bytes, mime: 'image/jpeg', sizeBytes: bytes.length, sha256: 'b'.repeat(64) };
+    });
     const s = setup(name => name === 'begin_admitted_photo_upload' ? { data: null, error: { message: 'IDEMPOTENCY_KEY_REUSED' } } : undefined);
     await expect(s.service.upload(request(), identity, id(3), id(4))).rejects.toMatchObject({ code: 'PHOTO_DECODE_LIMIT_EXCEEDED' });
     expect(s.calls.filter(name => name === 'begin_admitted_photo_upload')).toHaveLength(1);

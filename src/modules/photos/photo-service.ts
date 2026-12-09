@@ -1,9 +1,9 @@
 import {
   PhotoError,
   PHOTO_DECODE_BUDGET_MS,
-  PHOTO_INPUT_MAX_BYTES,
   photoMime,
   readPhotoBody,
+  readPhotoUploadBody,
   verifyPhotoBinary,
 } from "./photo-binary.js";
 import type {
@@ -217,6 +217,21 @@ export function photoError(error: unknown): PhotoError {
     return new PhotoError(error.statusCode, error.code);
   }
   return new PhotoError(500, "PHOTO_UPLOAD_FAILED");
+}
+export function photoErrorHeaders(code: string, timing?: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const exposed: string[] = [];
+  if (timing) {
+    headers['server-timing'] = timing;
+    exposed.push('Server-Timing');
+  }
+  if (code === 'PHOTO_UPLOAD_RATE_LIMITED') {
+    // PostgreSQL uses fixed one-minute buckets. Its error does not expose the exact reset instant.
+    headers['retry-after'] = '60';
+    exposed.push('Retry-After');
+  }
+  if (exposed.length) headers['access-control-expose-headers'] = exposed.join(', ');
+  return headers;
 }
 function query(request: Request, keys: string[]): URLSearchParams {
   const params = new URL(request.url).searchParams;
@@ -479,10 +494,9 @@ export class PhotoService {
       value: PhotoUploadOperationProjection,
     ): PhotoUploadResponse => ({ ...value, quotaWarning });
     // No allocation/decode before latest ownership and durable CPU/quota admission.
-    const raw = await this.#measure('body', () => readPhotoBody(
+    const raw = await this.#measure('body', () => readPhotoUploadBody(
       request.body,
       request.headers.get("content-length"),
-      PHOTO_INPUT_MAX_BYTES,
     ));
     await this.#measure('decoder_init', () => this.initializeDecoder());
     const decodeStarted = performance.now();

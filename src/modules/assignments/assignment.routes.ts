@@ -36,6 +36,14 @@ export function createAssignmentRoutes(service: AssignmentService): FastifyPlugi
         reply.header('cache-control','no-store');
         return service.forceRecall(request.actor,cleaningTargetId,request.body,key);
       });
+    app.post('/:cleaningTargetId/reclean-recovery', { preHandler: [app.authenticate, app.requirePasswordChanged, app.requireAdmin] },
+      async (request, reply) => {
+        z.object({}).strict().parse(request.query);
+        const { cleaningTargetId } = historyParams.parse(request.params);
+        const key = z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/).parse(request.headers['idempotency-key']);
+        reply.header('cache-control', 'no-store');
+        return service.recoverReclean(request.actor, cleaningTargetId, request.body, key);
+      });
     app.get('/',  { preHandler: [app.authenticate, app.requirePasswordChanged], prefixTrailingSlash: 'no-slash' },
       async (request, reply) => {
         exactQuery(request);

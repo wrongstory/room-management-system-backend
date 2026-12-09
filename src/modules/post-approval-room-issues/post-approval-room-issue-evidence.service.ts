@@ -4,7 +4,7 @@ import type { Actor } from '../../domain/actor.js';
 import { AppError } from '../../lib/app-error.js';
 import { requestHash } from '../../lib/command.js';
 import type { DriveObject, DriveReadObject, PhotoProvider } from '../photos/google-drive.js';
-import { PhotoError, PHOTO_INPUT_MAX_BYTES, photoMime, readPhotoBody, verifyPhotoBinary } from '../photos/photo-binary.js';
+import { PhotoError, photoMime, readPhotoUploadBody, verifyPhotoBinary } from '../photos/photo-binary.js';
 import {
   POST_APPROVAL_ROOM_ISSUE_UPLOAD_MAX_BYTES, preparePostApprovalRoomIssueUpload,
   preparePostApprovalRoomIssueUploadKey, projectPostApprovalRoomIssueUpload,
@@ -179,7 +179,7 @@ export class SupabasePostApprovalRoomIssueEvidenceService {
     let normalized: Awaited<ReturnType<typeof verifyPhotoBinary>>;
     try {
       const body = await readBody(), mime = photoMime(body.contentType);
-      const bytes = await readPhotoBody(body.stream, body.contentLength, PHOTO_INPUT_MAX_BYTES);
+      const bytes = await readPhotoUploadBody(body.stream, body.contentLength);
       await this.initializeDecoder(); normalized = await verifyPhotoBinary(bytes, mime);
     } catch (error) { throw binaryError(error); }
     if (normalized.bytes.length !== normalized.sizeBytes

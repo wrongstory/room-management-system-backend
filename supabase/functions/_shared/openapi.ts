@@ -667,7 +667,19 @@ const payrollWorkCommonRequired = [
 
 // #326: common read-only metadata. Legacy completed commit receipts are not
 // hydrated with current target/catalog state; unknown added fields stay null.
+const recleanAssignmentBlockReason = {
+  type: ["string", "null"],
+  enum: [
+    "RECLEAN_ORIGINAL_MAID_UNAVAILABLE",
+    "RECLEAN_WINDOW_NOT_AVAILABLE",
+    "CLEANING_TEMPLATE_NOT_CONFIGURED",
+    null,
+  ],
+  description: "반려는 확정됐으며 관리자가 확인할 미배정 재청소입니다.",
+} as const;
+
 const assignmentTargetReadProperties = {
+  recleanAssignmentBlockReason,
   cleaningKind: { type: ["string", "null"] },
   sourceKind: {
     type: ["string", "null"],
@@ -729,7 +741,12 @@ const assignmentTargetReadProperties = {
 
 function assignmentTargetReadRequired(existing: string[]): string[] {
   return [
-    ...new Set([...existing, ...Object.keys(assignmentTargetReadProperties)]),
+    ...new Set([
+      ...existing,
+      ...Object.keys(assignmentTargetReadProperties).filter((key) =>
+        key !== "recleanAssignmentBlockReason"
+      ),
+    ]),
   ];
 }
 
@@ -1919,7 +1936,7 @@ export const openApiDocument = {
           "InspectionDecisionEnvelope",
         ),
         description:
-          "업무 관리자가 현재 검수 대기 제출을 보고 재청소가 필요하면 반려합니다. 객실 타입별 기준을 게시하지 않아도 기존 제출을 그대로 반려할 수 있습니다. 원 담당자에게 0원 재청소 한 건을 배정합니다. 이미 교체된 제출은 STALE_VERSION(409)입니다.",
+          "업무 관리자가 현재 제출을 반려하면 원 담당자에게 0원 재청소를 배정합니다. 즉시 배정할 수 없어도 반려는 확정되며 재청소는 사유가 있는 미배정으로 남습니다. 이미 교체된 제출은 STALE_VERSION(409)입니다.",
         parameters: [photoPathId("submissionId"), idempotencyHeader],
         requestBody: {
           required: true,
@@ -3042,9 +3059,9 @@ export const openApiDocument = {
       post: {
         tags: ["Rooms"],
         operationId: "requestRoomPinSheetFullResync",
-        summary: "등록된 전체 객실의 PIN 시트 재동기화 요청",
+        summary: "아직 반영되지 않은 객실 PIN을 시트에 반영",
         description:
-          "요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를 중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.",
+          "기본 요청은 아직 반영되지 않은 최신 객실 PIN만 기존 시트 동기화 작업에서 처리합니다. roomCount는 요청 시점의 대상 객실 수이며 변경이 없으면 0입니다. 전체 시트를 복구할 때만 mode: full을 보냅니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["developer", "admin"],
         parameters: [idempotencyHeader],
@@ -3060,7 +3077,7 @@ export const openApiDocument = {
         },
         responses: {
           "202": {
-            description: "fenced full-resync command accepted",
+            description: "PIN 시트 업데이트 요청 접수",
             headers: { "Cache-Control": noStoreHeader },
             content: {
               "application/json": {
@@ -3553,6 +3570,20 @@ export const openApiDocument = {
         ),
         description:
           "현장 완료·미제출 업무를 관리자가 강제 회수합니다. 기존 수행과 사진을 보존하며 응답의 reassignTargetId로 새 담당자를 배정/통보합니다.",
+      },
+    },
+    "/v1/assignments/{cleaningTargetId}/reclean-recovery": {
+      post: {
+        ...prestartOperation(
+          "resolveInspectionRecleanRecovery",
+          "검수 반려 후 미배정 재청소 처리",
+          "InspectionRecleanRecoveryRequest",
+          "InspectionRecleanRecoveryResult",
+          "admin",
+          "cleaningTargetId",
+        ),
+        description:
+          "객실 접근 시간과 배정 버전을 재검증합니다. 원 담당 업무를 배정 가능한 상태로 전환하거나, 수행 불가를 확인해 유상 대체 건을 미배정으로 생성합니다.",
       },
     },
     "/v1/assignments/{cleaningTargetId}/unavailable-cancel": {
@@ -4332,7 +4363,7 @@ export const openApiDocument = {
         operationId: "listAssignments",
         summary: "서비스 날짜별 청소 배정 조회",
         description:
-          "비밀번호 변경을 완료한 active business admin은 날짜 전체를, active maid는 본인에게 실제 통보된 revision만 조회합니다. includeHistory=false가 기본이며 현재 통보 배정만 반환합니다. true이면 본인의 과거 실제 통보된 superseded revision도 포함하지만 미통보 draft와 다른 메이드의 revision은 숨깁니다. 카드에는 target 생성 당시 종류·객실 타입·구역·요금·nullable 예상시간과 assignment별 이월·attempt·submission 상태를 함께 반환합니다. scheduleSnapshot은 해당 revision의 불변 일정이며 legacy 부재는 null입니다. currentDeparture는 현재 목록의 exact current notified 업무만 별도로 관찰하며 includeHistory=true에서는 모든 행이 null입니다. 예정/실제 퇴실·다음 guest check-in·객실 이동 시각을 구분하고 일정 표시만으로 수행 권한을 부여하지 않습니다. developer는 업무 배정을 조회할 수 없습니다.",
+          "비밀번호 변경을 완료한 active business admin은 날짜 전체를, active maid는 본인에게 실제 통보된 revision만 조회합니다. includeHistory=false가 기본이며 현재 통보 배정만 반환합니다. true이면 본인의 과거 실제 통보된 superseded revision도 포함하지만 미통보 draft와 다른 메이드의 revision은 숨깁니다. 카드에는 target 생성 당시 종류·객실 타입·구역·요금·nullable 예상시간과 assignment별 이월·attempt·submission 상태를 함께 반환합니다. scheduleSnapshot은 해당 revision의 불변 일정이며 legacy 부재는 null입니다. currentDeparture는 현재 목록의 exact current notified 업무만 별도로 관찰하며 includeHistory=true에서는 모든 행이 null입니다. 예정/실제 퇴실·다음 guest check-in·객실 이동 시각을 구분하고 일정 표시만으로 수행 권한을 부여하지 않습니다. 메이드의 기본 업무 조회에서는 반려 회차를 숨기고 최종 승인된 재청소를 완료일 또는 승인일에 포함합니다. 예정일은 배정 스냅숏 값을 보존합니다. developer는 업무 배정을 조회할 수 없습니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin", "maid"],
         parameters: [
@@ -5493,6 +5524,30 @@ export const openApiDocument = {
           content: {
             "application/json": {
               schema: { $ref: "#/components/schemas/ComplaintCasRequest" },
+            },
+          },
+        },
+        responses: complaintMutationResponses(),
+      },
+    },
+    "/v1/complaints/{complaintId}/administrative-close": {
+      post: {
+        tags: ["Complaints"],
+        operationId: "administrativelyCloseComplaint",
+        summary: "미응답 컴플레인 관리자 종결",
+        description:
+          "활성 업무 관리자가 원 담당 메이드의 현재 비활성 또는 퇴사 상태를 근거로 미응답 판정 건을 종결합니다. 기존 판정과 담당자, 미응답 사실을 보존합니다. 목록·상세의 administrativeCloseEligibleReasonCode 값을 확인하고 현재 version과 함께 전달합니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        parameters: [photoPathId("complaintId"), idempotencyHeader],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                $ref:
+                  "#/components/schemas/ComplaintAdministrativeCloseRequest",
+              },
             },
           },
         },
@@ -8346,6 +8401,7 @@ export const openApiDocument = {
               decidedAt: { type: "string", format: "date-time" },
               earningId: { type: ["string", "null"], format: "uuid" },
               recleanTargetId: { type: ["string", "null"], format: "uuid" },
+              recleanAssignmentBlockReason,
               recleanAssignmentId: {
                 type: ["string", "null"],
                 format: "uuid",
@@ -9544,6 +9600,7 @@ export const openApiDocument = {
             "ROOM_ISSUE_REPORT_ACCESS_REQUIRED",
             "INVALID_PHONE",
             "REQUEST_TOO_LARGE",
+            "PHOTO_BODY_TIMEOUT",
             "MISSING_ACCESS_TOKEN",
             "INVALID_ACCESS_TOKEN",
             "PROFILE_NOT_FOUND",
@@ -9578,6 +9635,12 @@ export const openApiDocument = {
             "CLEANING_WINDOW_EXPIRED",
             "CHECKOUT_NOT_MATERIALIZED",
             "RECLEAN_MAID_IMMUTABLE",
+            "RECLEAN_ORIGINAL_MAID_UNAVAILABLE",
+            "RECLEAN_WINDOW_NOT_AVAILABLE",
+            "INSPECTION_RECLEAN_RECOVERY_REQUIRED",
+            "INSPECTION_RECLEAN_RECOVERY_INPUT_INVALID",
+            "INSPECTION_RECLEAN_RECOVERY_NOT_ALLOWED",
+            "INSPECTION_RECLEAN_RECOVERY_FAILED",
             "PREVIOUS_ROOM_WORKFLOW_ACTIVE",
             "SESSION_REVOKED",
             "AUTH_CONTEXT_UNAVAILABLE",
@@ -9735,6 +9798,8 @@ export const openApiDocument = {
             "COMPLAINT_SOURCE_NOT_APPROVED",
             "COMPLAINT_SOURCE_NOT_INSPECTED",
             "COMPLAINT_RESPONSE_REQUIRED",
+            "INVALID_COMPLAINT_ADMINISTRATIVE_CLOSE_REASON",
+            "COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE",
             "COMPLAINT_APPEAL_UNRESOLVED",
             "COMPLAINT_RESPONSE_ALREADY_RECORDED",
             "COMPLAINT_DECISION_REQUIRED",
@@ -10476,7 +10541,13 @@ export const openApiDocument = {
         type: "object",
         additionalProperties: false,
         required: ["expectedVersion"],
-        properties: { expectedVersion: { type: "integer", minimum: 0 } },
+        properties: {
+          expectedVersion: { type: "integer", minimum: 0 },
+          mode: {
+            const: "full",
+            description: "전체 시트 복구를 명시적으로 요청할 때만 사용합니다.",
+          },
+        },
       },
       RoomPinSheetFullResyncAccepted: {
         type: "object",
@@ -10484,7 +10555,7 @@ export const openApiDocument = {
         required: ["status", "roomCount", "version"],
         properties: {
           status: { const: "pending" },
-          roomCount: { type: "integer", minimum: 1 },
+          roomCount: { type: "integer", minimum: 0 },
           version: { type: "integer", minimum: 0 },
         },
       },
@@ -11246,6 +11317,62 @@ export const openApiDocument = {
         },
       },
       AssignmentPrestartUnassignRequest: prestartRequestSchema("unassign"),
+      InspectionRecleanRecoveryRequest: {
+        oneOf: [
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["action", "expectedAssignmentVersion"],
+            properties: {
+              action: { const: "resume_original" },
+              expectedAssignmentVersion: { type: "integer", minimum: 1 },
+            },
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["action", "expectedAssignmentVersion", "reasonCode"],
+            properties: {
+              action: { const: "replace_unavailable" },
+              expectedAssignmentVersion: { type: "integer", minimum: 1 },
+              reasonCode: {
+                type: "string",
+                enum: ["MAID_DEPARTED", "MAID_INJURED", "MAID_UNAVAILABLE"],
+              },
+            },
+          },
+        ],
+      },
+      InspectionRecleanRecoveryResult: {
+        type: "object",
+        additionalProperties: false,
+        required: ["recovery"],
+        properties: {
+          recovery: {
+            type: "object",
+            additionalProperties: false,
+            required: [
+              "action",
+              "cleaningTargetId",
+              "replacementTargetId",
+              "targetAssignmentVersion",
+              "availableFrom",
+              "dueAt",
+            ],
+            properties: {
+              action: {
+                type: "string",
+                enum: ["resume_original", "replace_unavailable"],
+              },
+              cleaningTargetId: { type: "string", format: "uuid" },
+              replacementTargetId: { type: ["string", "null"], format: "uuid" },
+              targetAssignmentVersion: { type: "integer", minimum: 1 },
+              availableFrom: { type: "string", format: "date-time" },
+              dueAt: { type: ["string", "null"], format: "date-time" },
+            },
+          },
+        },
+      },
       AssignmentUnavailabilityCancellationRequest: prestartRequestSchema(
         "unavailable",
       ),
@@ -11519,7 +11646,26 @@ export const openApiDocument = {
         type: "object",
         additionalProperties: false,
         required: ["attempt", "capability", "profileStatus"],
+        description:
+          "upload_submit 권한으로 submit이 가능한 상세 응답에만 submissionRevision이 있습니다. 처음 제출할 때 이 값을 expectedRevision에 그대로 전달합니다. 0은 현재 제출 포인터가 없음을 DB가 확인한 값입니다.",
+        if: {
+          properties: {
+            capability: {
+              type: "object",
+              required: ["kind"],
+              properties: { kind: { const: "upload_submit" } },
+            },
+          },
+        },
+        // biome-ignore lint/suspicious/noThenProperty: JSON Schema uses if/then/else to describe this conditional field.
+        then: { required: ["submissionRevision"] },
+        else: { not: { required: ["submissionRevision"] } },
         properties: {
+          submissionRevision: {
+            type: "integer",
+            minimum: 0,
+            maximum: Number.MAX_SAFE_INTEGER,
+          },
           attempt: { $ref: "#/components/schemas/AttemptExecution" },
           capability: {
             anyOf: [
@@ -16157,6 +16303,29 @@ export const openApiDocument = {
               { type: "null" },
             ],
           },
+          administrativeCloseEligibleReasonCode: {
+            $ref: "#/components/schemas/ComplaintAdministrativeCloseReason",
+            description:
+              "현재 관리자 종결 대상인 사건의 업무 관리자 조회에만 표시됩니다.",
+          },
+          administrativeClosure: {
+            type: "object",
+            additionalProperties: false,
+            required: ["reasonCode", "occurredAt"],
+            description: "미응답 관리자 종결이 기록된 사건에 표시됩니다.",
+            properties: {
+              reasonCode: {
+                $ref: "#/components/schemas/ComplaintAdministrativeCloseReason",
+              },
+              occurredAt: { type: "string", format: "date-time" },
+              actorProfileId: {
+                type: "string",
+                format: "uuid",
+                description:
+                  "업무 관리자 조회에 표시되는 실제 종결 처리자입니다.",
+              },
+            },
+          },
         },
       },
       ComplaintReworkDecision: {
@@ -16320,6 +16489,25 @@ export const openApiDocument = {
         additionalProperties: false,
         required: ["expectedVersion"],
         properties: { expectedVersion: { type: "integer", minimum: 1 } },
+      },
+      ComplaintAdministrativeCloseReason: {
+        type: "string",
+        enum: ["MAID_INACTIVE", "MAID_DEPARTED"],
+      },
+      ComplaintAdministrativeCloseRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expectedVersion", "reasonCode"],
+        properties: {
+          expectedVersion: {
+            type: "integer",
+            minimum: 1,
+            maximum: 9007199254740991,
+          },
+          reasonCode: {
+            $ref: "#/components/schemas/ComplaintAdministrativeCloseReason",
+          },
+        },
       },
       ComplaintDecisionRequest: {
         type: "object",
@@ -16490,6 +16678,16 @@ export const openApiDocument = {
           decision: { $ref: "#/components/schemas/ComplaintDecision" },
           maidResponse: { $ref: "#/components/schemas/ComplaintMaidResponse" },
           compensationDecisionId: { type: "string", format: "uuid" },
+          administrativeCloseReasonCode: {
+            $ref: "#/components/schemas/ComplaintAdministrativeCloseReason",
+            description: "미응답 사건의 관리자 종결 이벤트에 표시됩니다.",
+          },
+          actorProfileId: {
+            type: "string",
+            format: "uuid",
+            description:
+              "업무 관리자가 조회한 관리자 종결 이벤트의 실제 처리자입니다.",
+          },
         },
       },
       ComplaintHistoryEnvelope: {

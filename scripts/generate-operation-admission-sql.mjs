@@ -2,10 +2,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const roomReadyExtension = {
+  resolveInspectionRecleanRecovery: { path: '/v1/assignments/{cleaningTargetId}/reclean-recovery', hashMode: 'CALLER', rpc: 'resolve_inspection_reclean_recovery', commandName: 'assignment.inspection_reclean_recovery' },
   confirmRoomInitialReadiness: { path: '/v1/rooms/{roomId}/initial-readiness/confirm', hashMode: 'CALLER', rpc: 'confirm_room_initial_readiness', commandName: 'room.initial_readiness.confirm' },
   previewCleaningPerformerCorrection: { path: '/v1/cleaning/performer-corrections/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null },
   confirmCleaningPerformerCorrection: { path: '/v1/cleaning/performer-corrections', hashMode: 'CALLER', rpc: 'confirm_cleaning_performer_correction', commandName: 'cleaning.performer_correction' },
   createManualMaidPenalty: { path: '/v1/complaints/manual-penalties', hashMode: 'CALLER', rpc: 'create_manual_maid_penalty', commandName: 'complaint.manual_penalty' },
+  administrativelyCloseComplaint: { path: '/v1/complaints/{complaintId}/administrative-close', hashMode: 'CALLER', rpc: 'administratively_close_complaint_case', commandName: 'complaint.administrative_close' },
   createManualPayrollAddition: { path: '/v1/payroll/manual-additions', hashMode: 'CALLER', rpc: 'create_manual_payroll_addition', commandName: 'payroll.manual_addition' },
   previewDeveloperRoomCatalogImport: { path: '/v1/developer/room-catalog/import/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null },
   applyDeveloperRoomCatalogImport: { path: '/v1/developer/room-catalog/import/apply', hashMode: 'CALLER', rpc: 'apply_developer_room_catalog_import', commandName: 'developer.room_catalog.import' },
@@ -38,10 +40,12 @@ export function admissionRouteRows(routes) {
     if (route.sqlExtension !== undefined) {
       const expected = roomReadyExtension[route.routeId];
       const extensionName = {
+        resolveInspectionRecleanRecovery: 'INSPECTION_RECLEAN_RECOVERY',
         confirmRoomInitialReadiness: 'ROOM_INITIAL_READINESS_678',
         previewCleaningPerformerCorrection: 'CLEANING_PERFORMER_CORRECTION_657',
         confirmCleaningPerformerCorrection: 'CLEANING_PERFORMER_CORRECTION_657',
         createManualMaidPenalty: 'MANUAL_MAID_PENALTIES_647',
+        administrativelyCloseComplaint: 'COMPLAINT_ADMINISTRATIVE_CLOSE',
         createManualPayrollAddition: 'MANUAL_PAYROLL_ADDITION_658',
         previewDeveloperRoomCatalogImport: 'ROOM_CATALOG_IMPORT_632',
         applyDeveloperRoomCatalogImport: 'ROOM_CATALOG_IMPORT_632',

@@ -90,7 +90,8 @@ describe('Fastify submission/review parity', () => {
     const rpc = async (name: string, args: Record<string, unknown>) => {
       expect(name).toBe('reject_cleaning_submission');
       calls.push(args);
-      return { data: { reasonText: args.p_reason_text ?? null, recleanTargetId: id(9), hidden: 'private' }, error: null };
+      return { data: { reasonText: args.p_reason_text ?? null, recleanTargetId: id(9), recleanAssignmentId: null,
+        recleanAssignmentBlockReason: 'RECLEAN_ORIGINAL_MAID_UNAVAILABLE', hidden: 'private' }, error: null };
     };
     const backend = new SupabaseSubmissionService({ admin: { rpc } } as unknown as SupabaseClients, 'inspection-cursor-secret-tests-1234567');
     const { app, setActor } = await appFor(actor('admin'), [], undefined, backend);
@@ -103,7 +104,8 @@ describe('Fastify submission/review parity', () => {
       for (const input of [` \t${text}\n`, text]) {
         const result = await reject({ reasonCode, reasonText: input });
         expect(result.statusCode).toBe(200);
-        expect(result.json()).toEqual({ inspection: { reasonText: text, recleanTargetId: id(9) } });
+        expect(result.json()).toEqual({ inspection: { reasonText: text, recleanTargetId: id(9),
+          recleanAssignmentId: null, recleanAssignmentBlockReason: 'RECLEAN_ORIGINAL_MAID_UNAVAILABLE' } });
       }
       expect(calls[0]).toEqual(calls[1]);
       expect(calls[0]?.p_reason_text).toBe(text);

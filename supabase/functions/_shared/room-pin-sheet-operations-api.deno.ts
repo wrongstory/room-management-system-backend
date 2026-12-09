@@ -129,14 +129,12 @@ Deno.test("full resync command binds exact approved target digest and strict bod
     Deno.env.set("ROOM_PIN_KEY_VERSION", "pin-v1");
     Deno.env.set("ROOM_PIN_KEYRING_JSON", "{}");
     let rpcArgs: Record<string, unknown> = {};
+    const rpcNames: string[] = [];
     let count: unknown = 137;
     const clients = {
       admin: {
         rpc: (name: string, args: Record<string, unknown>) => {
-          assert(
-            name === "request_room_pin_sheet_full_resync",
-            "command RPC only",
-          );
+          rpcNames.push(name);
           rpcArgs = args;
           return Promise.resolve({
             data: { status: "pending", roomCount: count, version: 9 },
@@ -145,7 +143,7 @@ Deno.test("full resync command binds exact approved target digest and strict bod
         },
       },
     } as unknown as EdgeClients;
-    const command = () =>
+    const command = (full = true) =>
       requestRoomPinSheetFullResync(
         request("/v1/room-pin-sheet-sync/full-resync", {
           method: "POST",
@@ -153,12 +151,19 @@ Deno.test("full resync command binds exact approved target digest and strict bod
             "content-type": "application/json",
             "idempotency-key": "full-resync-test-0001",
           },
-          body: JSON.stringify({ expectedVersion: 9 }),
+          body: JSON.stringify({
+            expectedVersion: 9,
+            ...(full ? { mode: "full" } : {}),
+          }),
         }),
         clients,
         actor,
       );
     const result = await command();
+    assert(
+      rpcNames[0] === "request_room_pin_sheet_full_resync",
+      "explicit full mode",
+    );
     assert(
       result.status === "pending" && result.roomCount === 137,
       "accepted count matches the frozen room list",
@@ -184,6 +189,13 @@ Deno.test("full resync command binds exact approved target digest and strict bod
         "invalid snapshot count fails closed",
       );
     }
+    count = 0;
+    const changes = await command(false);
+    assert(
+      rpcNames.at(-1) === "request_room_pin_sheet_changes",
+      "existing request selects changes",
+    );
+    assert(changes.roomCount === 0, "no pending room is a valid result");
   } finally {
     for (const name of names) {
       const value = prior.get(name);

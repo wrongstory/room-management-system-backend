@@ -189,3 +189,31 @@ export function projectLimitedAttempt(value: unknown, profileId: string) {
     profileStatus: row.profileStatus as LimitedDiscovery["profileStatus"],
   };
 }
+
+export function projectLimitedDetail(
+  value: unknown,
+  profileId: string,
+  profileStatus: string,
+  attemptId: string,
+  assignmentRevision: number,
+) {
+  const result = projectLimitedAttempt(value, profileId);
+  const { attempt, capability } = result;
+  if (
+    attempt.attemptId !== attemptId ||
+    attempt.assignmentRevision !== assignmentRevision ||
+    result.profileStatus !== profileStatus || capability.revokedAt !== null
+  ) malformed();
+  if (capability.kind !== "upload_submit") return result;
+  if (
+    profileStatus !== "upload_only" ||
+    !["field_completed", "upload_pending"].includes(attempt.status)
+  ) malformed();
+  // dtoCapability verified the exact upload_submit action set, including submit.
+  const revision = dtoObject(value).submissionRevision;
+  if (
+    typeof revision !== "number" || !Number.isSafeInteger(revision) ||
+    revision < 0
+  ) malformed();
+  return { ...result, submissionRevision: revision };
+}

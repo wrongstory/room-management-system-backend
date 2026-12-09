@@ -3,7 +3,10 @@ import { z } from 'zod';
 import { AppError } from '../../lib/app-error.js';
 import type { RoomPinSheetOperationsService } from './room-pin-sheet-operations.service.js';
 
-const bodySchema = z.object({ expectedVersion: z.number().int().nonnegative() }).strict();
+const bodySchema = z.object({
+  expectedVersion: z.number().int().nonnegative(),
+  mode: z.literal('full').optional()
+}).strict();
 const keySchema = z.string().min(8).max(128).regex(/^[A-Za-z0-9._:-]+$/);
 
 function noQuery(request: FastifyRequest): void {
@@ -31,7 +34,9 @@ export function createRoomPinSheetOperationsRoutes(service: RoomPinSheetOperatio
     app.post('/full-resync', { preHandler: operator }, async (request, reply) => {
       noQuery(request);
       const body = bodySchema.parse(request.body);
-      return reply.code(202).send({ sync: await service.requestFullResync(request.actor, body.expectedVersion, key(request)) });
+      return reply.code(202).send({ sync: await service.requestFullResync(
+        request.actor, body.expectedVersion, key(request), body.mode
+      ) });
     });
   };
 }

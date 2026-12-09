@@ -762,6 +762,42 @@ Deno.test("admin lifecycle has strict action/reason/payload, profile CAS and int
   }
 });
 
+Deno.test("limited detail exposes the database CAS only for submit-capable owners", async () => {
+  const path = `/v1/limited/attempts/${attemptId}?assignmentRevision=3`;
+  for (
+    const [kind, status, attemptStatus, revision, expected] of [
+      ["upload_submit", "upload_only", "upload_pending", 0, 200],
+      ["upload_submit", "upload_only", "field_completed", 7, 200],
+      ["upload_submit", "upload_only", "upload_pending", null, 500],
+      ["upload_submit", "upload_only", "upload_pending", -1, 500],
+      ["finish_current", "deactivation_pending", "in_progress", 7, 200],
+      ["evidence_upload", "active", "interrupted", 7, 200],
+    ] as const
+  ) {
+    const { client } = mock({
+      status,
+      data: {
+        attempt: attempt({ status: attemptStatus }),
+        capability: cap(kind),
+        profileStatus: status,
+        submissionRevision: revision,
+      },
+    });
+    const response = await handleApiRequest(req("GET", path), {
+      createClients: () => client,
+      authenticateRequest: authenticate,
+    });
+    assert(response.status === expected, `expected ${expected} for ${kind}`);
+    const data = await response.json();
+    assert(
+      kind === "upload_submit" && expected === 200
+        ? data.submissionRevision === revision
+        : !("submissionRevision" in data),
+      "pointer stays within the verified submit capability",
+    );
+  }
+});
+
 Deno.test("limited actual routes verify identities, drop raw fields, reject IDOR and preserve completion replay", async () => {
   const path = `/v1/limited/attempts/${attemptId}`;
   const { client, calls, order } = mock({

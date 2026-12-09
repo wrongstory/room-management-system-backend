@@ -22,6 +22,21 @@ export const APPROVED_PERFORMER_NOTIFICATION_ROW = Object.freeze({
   requires_action: false, push_eligible: true, resolver_kind: 'none', deep_link_kind: 'payrollProfile',
   group_family: 'payroll_adjustment_recorded', group_scope_kind: 'payrollProfile', contract_version: 1,
 });
+export const APPROVED_INSPECTION_RECOVERY_NOTIFICATION_ROWS = Object.freeze([
+  Object.freeze({
+    event_family: 'inspection.reclean_recovery_required', category: 'assignment_reassignment_required',
+    source_entity_kind: 'inspection_decision', recipient_capability: 'admin.assignment_decider',
+    requires_action: true, push_eligible: true, resolver_kind: 'inspection_reclean_recovered',
+    deep_link_kind: 'cleaningTarget', group_family: 'assignment_reassignment_required',
+    group_scope_kind: 'room', contract_version: 1,
+  }),
+  Object.freeze({
+    event_family: 'inspection.rejected_reclean_pending', category: 'cleaning_inspection_rejected',
+    source_entity_kind: 'inspection_decision', recipient_capability: 'maid.inspection_subject',
+    requires_action: false, push_eligible: false, resolver_kind: 'none', deep_link_kind: 'submission',
+    group_family: 'cleaning_inspection_rejected', group_scope_kind: 'room', contract_version: 1,
+  }),
+]);
 export const APPROVED_ALL_PUSH_FAMILIES = Object.freeze([
   'inspection.original_approved',
   'inspection.reclean_approved',
@@ -42,7 +57,8 @@ export const APPROVED_ALL_PUSH_FAMILIES = Object.freeze([
 ]);
 const approvedAdditions = expectedCount => [APPROVED_UPGRADE_NOTIFICATION_CATALOG_ROW,
   ...(expectedCount >= 151 ? APPROVED_AVAILABILITY_NOTIFICATION_ROWS : []),
-  ...(expectedCount >= 170 ? [APPROVED_PERFORMER_NOTIFICATION_ROW] : [])];
+  ...(expectedCount >= 170 ? [APPROVED_PERFORMER_NOTIFICATION_ROW] : []),
+  ...(expectedCount >= 177 ? APPROVED_INSPECTION_RECOVERY_NOTIFICATION_ROWS : [])];
 const catalogTable = 'private.notification_event_catalog';
 const literal = value => `'${value.replaceAll("'", "''")}'`;
 
@@ -61,8 +77,8 @@ function checkExpectedCount(expectedCount) {
   // 147 removes one unused private helper argument without notification catalog changes.
   // 150 narrows exactly 33 service privileges without catalog row changes.
   // 149 only revokes destructive request-history grants; notification rows remain exact.
-  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 95 && expectedCount <= 174,
-    'Only the audited95..174 upgrade range is supported');
+  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 95 && expectedCount <= 180,
+    'Only the audited95..180 upgrade range is supported');
 }
 function catalogRows(value) {
   assert(Array.isArray(value), 'An existing baseline notification catalog is required');
@@ -81,8 +97,8 @@ function catalogRows(value) {
 
 /** The 56/73 cumulative probes allow later additions but preserve every old whole row. */
 export function assertCumulativeNotificationCatalog(before, after, expectedCount) {
-  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 78 && expectedCount <= 174,
-    'Only the audited 78..174 cumulative upgrade range is supported');
+  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 78 && expectedCount <= 180,
+    'Only the audited 78..180 cumulative upgrade range is supported');
   const previous = catalogRows(before), installed = catalogRows(after);
   assert(previous.length > 0, 'The existing cumulative baseline catalog cannot be empty');
   if (expectedCount >= 152) {
@@ -95,6 +111,11 @@ export function assertCumulativeNotificationCatalog(before, after, expectedCount
   assert(!previous.some(row => row.event_family === performerFamily), 'The baseline predates performer corrections');
   assert.deepEqual(byFamily.get(performerFamily), expectedCount >= 170 ? APPROVED_PERFORMER_NOTIFICATION_ROW : undefined,
     'Only migration170 adds the exact performer-correction notification row');
+  for (const row of APPROVED_INSPECTION_RECOVERY_NOTIFICATION_ROWS) {
+    assert(!previous.some(prior => prior.event_family === row.event_family), 'The baseline predates inspection recovery');
+    assert.deepEqual(byFamily.get(row.event_family), expectedCount >= 177 ? row : undefined,
+      'Only migration177 adds the two exact inspection-recovery notification rows');
+  }
   for (const row of previous) {
     const expected = expectedCount >= 152 && APPROVED_ALL_PUSH_FAMILIES.includes(row.event_family)
       ? { ...row, push_eligible: true } : row;

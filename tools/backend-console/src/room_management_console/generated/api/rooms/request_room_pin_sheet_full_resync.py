@@ -90,10 +90,10 @@ def sync_detailed(
     body: RoomPinSheetFullResyncRequest,
     idempotency_key: str,
 ) -> Response[ErrorEnvelope | RequestRoomPinSheetFullResyncResponse202]:
-    """등록된 전체 객실의 PIN 시트 재동기화 요청
+    """아직 반영되지 않은 객실 PIN을 시트에 반영
 
-     요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를
-    중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.
+     기본 요청은 아직 반영되지 않은 최신 객실 PIN만 기존 시트 동기화 작업에서 처리합니다. roomCount는 요청 시점의 대상 객실 수이며 변경이 없으면 0입니다. 전체 시트를
+    복구할 때만 mode: full을 보냅니다.
 
     Args:
         idempotency_key (str):
@@ -125,10 +125,10 @@ def sync(
     body: RoomPinSheetFullResyncRequest,
     idempotency_key: str,
 ) -> ErrorEnvelope | RequestRoomPinSheetFullResyncResponse202 | None:
-    """등록된 전체 객실의 PIN 시트 재동기화 요청
+    """아직 반영되지 않은 객실 PIN을 시트에 반영
 
-     요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를
-    중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.
+     기본 요청은 아직 반영되지 않은 최신 객실 PIN만 기존 시트 동기화 작업에서 처리합니다. roomCount는 요청 시점의 대상 객실 수이며 변경이 없으면 0입니다. 전체 시트를
+    복구할 때만 mode: full을 보냅니다.
 
     Args:
         idempotency_key (str):
@@ -155,10 +155,10 @@ async def asyncio_detailed(
     body: RoomPinSheetFullResyncRequest,
     idempotency_key: str,
 ) -> Response[ErrorEnvelope | RequestRoomPinSheetFullResyncResponse202]:
-    """등록된 전체 객실의 PIN 시트 재동기화 요청
+    """아직 반영되지 않은 객실 PIN을 시트에 반영
 
-     요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를
-    중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.
+     기본 요청은 아직 반영되지 않은 최신 객실 PIN만 기존 시트 동기화 작업에서 처리합니다. roomCount는 요청 시점의 대상 객실 수이며 변경이 없으면 0입니다. 전체 시트를
+    복구할 때만 mode: full을 보냅니다.
 
     Args:
         idempotency_key (str):
@@ -188,10 +188,10 @@ async def asyncio(
     body: RoomPinSheetFullResyncRequest,
     idempotency_key: str,
 ) -> ErrorEnvelope | RequestRoomPinSheetFullResyncResponse202 | None:
-    """등록된 전체 객실의 PIN 시트 재동기화 요청
+    """아직 반영되지 않은 객실 PIN을 시트에 반영
 
-     요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를
-    중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.
+     기본 요청은 아직 반영되지 않은 최신 객실 PIN만 기존 시트 동기화 작업에서 처리합니다. roomCount는 요청 시점의 대상 객실 수이며 변경이 없으면 0입니다. 전체 시트를
+    복구할 때만 mode: full을 보냅니다.
 
     Args:
         idempotency_key (str):

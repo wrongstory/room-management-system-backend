@@ -1,10 +1,13 @@
 import {
+  complaintDetail,
+  complaintHistory,
   complaintPath,
   complaintReworkDecisionProjection,
   createComplaint,
   createManualMaidPenalty,
   dbError,
   listComplaintInspectionSources,
+  mutateComplaint,
 } from "./complaint-api.ts";
 import {
   complaintCursorScope,
@@ -33,9 +36,168 @@ Deno.test("complaint path parser accepts only the bounded public contract", () =
     "rework",
   );
   assert(
+    complaintPath(`/v1/complaints/${id}/administrative-close`)?.kind ===
+      "administrative-close",
+    "administrator closure",
+  );
+  assert(
     complaintPath(`/v1/complaints/${id}/reopen`) === null,
     "no reopen route",
   );
+});
+
+Deno.test("administrative close uses the live session and preserves the missing maid response", async () => {
+  const id = (n: number) =>
+    "10000000-0000-4000-8000-" + String(n).padStart(12, "0");
+  const actor: EdgeActor = {
+    authUserId: id(1),
+    profileId: id(2),
+    role: "admin",
+    displayName: "관리자",
+    mustChangePassword: false,
+  };
+  const complaintId = id(3);
+  const sessionId = id(4);
+  const time = "2026-12-09T10:00:00Z";
+  const reasonCode = "MAID_INACTIVE";
+  const detail = {
+    id: complaintId,
+    category: "manual_penalty",
+    reason: "현장 기록",
+    maidProfileId: id(5),
+    roomId: null,
+    cleaningTargetId: null,
+    cleaningAttemptId: null,
+    submissionId: null,
+    inspectionDecisionId: null,
+    originalEarningId: null,
+    status: "decided",
+    version: 2,
+    receivedAt: time,
+    updatedAt: time,
+    firstDecidedAt: time,
+    responseDeadline: time,
+    currentDecisionId: id(6),
+    currentDecision: null,
+    maidResponse: null,
+    reworkDecision: null,
+    administrativeCloseEligibleReasonCode: reasonCode,
+  };
+  const expectedClosure = {
+    reasonCode,
+    actorProfileId: actor.profileId,
+    occurredAt: time,
+  };
+  const { administrativeCloseEligibleReasonCode: _eligibility, ...base } =
+    detail;
+  const closed = {
+    ...base,
+    status: "closed",
+    version: 3,
+    administrativeClosure: {
+      ...expectedClosure,
+      untrustedInput: "not in projection",
+    },
+  };
+  const event = {
+    eventId: 3,
+    eventType: "closed",
+    fromStatus: "decided",
+    toStatus: "closed",
+    caseVersion: 3,
+    occurredAt: time,
+    administrativeCloseReasonCode: reasonCode,
+    actorProfileId: actor.profileId,
+  };
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const clients = {
+    admin: {
+      rpc: (name: string, args: Record<string, unknown>) => {
+        calls.push({ name, args });
+        const data = name === "get_complaint_case"
+          ? detail
+          : name === "list_complaint_history_page"
+          ? { events: [event], hasMore: false, lastEventId: null }
+          : closed;
+        return { data, error: null };
+      },
+    },
+  } as unknown as EdgeClients;
+  const url = `http://local/v1/complaints/${complaintId}/administrative-close`;
+  const request = (fields: Record<string, unknown> = {}) =>
+    new Request(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "admin-close-01",
+        Authorization: "Bearer test." +
+          btoa(JSON.stringify({ session_id: sessionId })) + ".test",
+      },
+      body: JSON.stringify({ expectedVersion: 2, reasonCode, ...fields }),
+    });
+  const result = await mutateComplaint(
+    request(),
+    clients,
+    actor,
+    complaintId,
+    "administrative-close",
+  );
+  assert(
+    "administrativeClosure" in result &&
+      result.administrativeClosure?.reasonCode === reasonCode &&
+      result.maidResponse === null && result.status === "closed" &&
+      result.currentDecisionId === id(6) &&
+      !Object.hasOwn(result.administrativeClosure, "untrustedInput"),
+    "safe direct close receipt",
+  );
+  assert(
+    calls[0].name === "administratively_close_complaint_case" &&
+      calls[0].args.p_session_id === sessionId &&
+      calls[0].args.p_reason_code === reasonCode &&
+      calls[0].args.p_expected_version === 2,
+    "cas and verified session binding",
+  );
+  const projected = await complaintDetail(clients, actor, complaintId);
+  assert(
+    projected.administrativeCloseEligibleReasonCode === reasonCode,
+    "eligible administrative action",
+  );
+  const history = await complaintHistory(
+    new Request(`http://local/v1/complaints/${complaintId}/history`),
+    clients,
+    actor,
+    complaintId,
+  );
+  assert(
+    history.events[0].administrativeCloseReasonCode === reasonCode &&
+      history.events[0].actorProfileId === actor.profileId,
+    "actual closer and reason in history",
+  );
+  for (
+    const [requestActor, fields, status] of [
+      [{ ...actor, role: "maid" as const }, {}, 403],
+      [actor, { reasonCode: ["MAID_INACTIVE"] }, 400],
+      [actor, { maidResponse: "acknowledged" }, 400],
+      [actor, { expectedVersion: 0 }, 400],
+    ] as const
+  ) {
+    try {
+      await mutateComplaint(
+        request(fields),
+        clients,
+        requestActor,
+        complaintId,
+        "administrative-close",
+      );
+      throw new Error("invalid administrative closure accepted");
+    } catch (error) {
+      assert(
+        error instanceof EdgeError && error.status === status,
+        "closed admission",
+      );
+    }
+  }
+  assert(calls.length === 3, "invalid commands stop before the database");
 });
 
 Deno.test("admin can select a historical inspected reclean without an earning", async () => {
