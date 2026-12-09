@@ -13,8 +13,7 @@ import {
 } from "./runtime.ts";
 import { validateWebPushProviderConfig } from "./web-push-provider.ts";
 
-export const expectedMigrationName =
-  "cancel_unentered_reservation_after_schedule";
+export const expectedMigrationName = "request_room_pin_sheet_changes";
 // Bundled source release identity, independent of OpenAPI and Deno versions.
 // This is not evidence that rollout, migrations or user acceptance are complete.
 export const backendReleaseVersion = "1.0.5";

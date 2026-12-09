@@ -2131,7 +2131,7 @@ Deno.test("room PIN OpenAPI keeps exact sensitive request and response contracts
   }
 });
 
-Deno.test("room PIN Sheet operator OpenAPI exposes only bounded status and fenced full resync", async () => {
+Deno.test("room PIN Sheet OpenAPI exposes bounded status, changes and explicit full recovery", async () => {
   const doc = await openApiResponse({}).json() as typeof openApiDocument;
   const status = doc.paths["/v1/room-pin-sheet-sync/status"].get;
   const command = doc.paths["/v1/room-pin-sheet-sync/full-resync"].post;
@@ -2169,8 +2169,14 @@ Deno.test("room PIN Sheet operator OpenAPI exposes only bounded status and fence
       doc.components.schemas.RoomPinSheetFullResyncAccepted.properties
         .roomCount,
     ) ===
-      JSON.stringify({ type: "integer", minimum: 1 }),
-    "a positive snapshot count without a fixed catalog size",
+      JSON.stringify({ type: "integer", minimum: 0 }),
+    "no pending change is a valid zero count",
+  );
+  assert(
+    doc.components.schemas.RoomPinSheetFullResyncRequest.properties.mode
+      .const ===
+      "full",
+    "full recovery has an explicit opt-in",
   );
   const auditTypes = doc.components.schemas.DeveloperAuditEventType.enum;
   assert(

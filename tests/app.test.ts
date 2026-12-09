@@ -2808,7 +2808,7 @@ describe('application', () => {
     expect(accepted.headers['cache-control']).toBe('no-store');
     expect(accepted.json()).toEqual({ sync: { status: 'pending', roomCount: 137, version: 4 } });
     expect(appServices.roomPinSheetOperations.requestFullResync).toHaveBeenCalledWith(
-      expect.objectContaining({ role: 'admin' }), 4, 'full-resync-route-0001'
+      expect.objectContaining({ role: 'admin' }), 4, 'full-resync-route-0001', undefined
     );
     const extra = await app.inject({ method: 'POST', url: '/v1/room-pin-sheet-sync/full-resync',
       headers: { authorization: 'Bearer access-token', 'idempotency-key': 'full-resync-route-0002' },

@@ -62,7 +62,8 @@ describe('historical upgrade notification catalog compatibility', () => {
       expect(() => validate(before, after, 172)).not.toThrow();
       expect(() => validate(before, after, 173)).not.toThrow();
       expect(() => validate(before, after, 174)).not.toThrow();
-      expect(() => validate(before, after, 175)).toThrow();
+      expect(() => validate(before, after, 175)).not.toThrow();
+      expect(() => validate(before, after, 176)).toThrow();
     }
     const shape = [{ table: 'private.notification_event_catalog', columns: Object.keys(performer) }];
     expect(upgradeHistorySnapshotSql(shape, 169, true)).not.toContain('payroll.performer_corrected');
