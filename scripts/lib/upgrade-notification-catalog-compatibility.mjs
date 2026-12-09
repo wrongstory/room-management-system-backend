@@ -33,7 +33,7 @@ export const APPROVED_INSPECTION_RECOVERY_NOTIFICATION_ROWS = Object.freeze([
   Object.freeze({
     event_family: 'inspection.rejected_reclean_pending', category: 'cleaning_inspection_rejected',
     source_entity_kind: 'inspection_decision', recipient_capability: 'maid.inspection_subject',
-    requires_action: false, push_eligible: false, resolver_kind: 'none', deep_link_kind: 'submission',
+    requires_action: false, push_eligible: true, resolver_kind: 'none', deep_link_kind: 'submission',
     group_family: 'cleaning_inspection_rejected', group_scope_kind: 'room', contract_version: 1,
   }),
 ]);

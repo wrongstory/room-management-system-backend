@@ -366,7 +366,7 @@ export function validatePostApprovalUpgradeSource(manifest, entries) {
   }
   if (validated.length >= 177) {
     assert.equal(validated[176].file, '20261209141100_inspection_reclean_recovery.sql');
-    assert.equal(validated[176].sha256, 'dee2d565178b790d28ad69785837b904009ef269bc54c7447f7c62493218308d',
+    assert.equal(validated[176].sha256, '7f05013860115b0489c9818b6a696b01fa4e9b46633c8961ba7f8b5e4a250ed1',
       'Only the reviewed inspection reclean recovery migration is permitted');
   }
   if (validated.length >= 178) {
@@ -376,7 +376,7 @@ export function validatePostApprovalUpgradeSource(manifest, entries) {
   }
   if (validated.length >= 180) {
     assert.equal(validated[179].file, '20261209142818_inspection_reclean_assigned_replacement.sql');
-    assert.equal(validated[179].sha256, '4de7b75dd73ff9e1f486de91dd845daf2ff5fc9547eeeb5182305f0f525384bc',
+    assert.equal(validated[179].sha256, 'c49ae3ecb5567867b4abfe2d751d5442fdc0d7a5ed91979eeee9768b2d6811bf',
       'Only the reviewed assigned reclean replacement migration is permitted');
   }
   if (validated.length >= 179) {

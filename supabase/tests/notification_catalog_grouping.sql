@@ -26,7 +26,7 @@ select ok(exists(select 1 from private.notification_event_catalog where
 select ok(exists(select 1 from private.notification_event_catalog where
   event_family='inspection.rejected_reclean_pending' and category='cleaning_inspection_rejected'
   and source_entity_kind='inspection_decision' and recipient_capability='maid.inspection_subject'
-  and not requires_action and not push_eligible and resolver_kind='none'
+  and not requires_action and push_eligible and resolver_kind='none'
   and deep_link_kind='submission' and group_family='cleaning_inspection_rejected'
   and group_scope_kind='room' and contract_version=1), 'blocked reclean notifies the original maid about the rejection');
 select is((select count(distinct category) from private.notification_event_catalog),45::bigint,
