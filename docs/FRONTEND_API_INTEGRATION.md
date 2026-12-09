@@ -1,3 +1,9 @@
+## 예정 체크인 시각이 지난 미입실 예약 취소 (#682 개발 후보)
+
+- 관리자 예약 상세에서 `status === 'active' && actualCheckInAt === null && actualCheckoutAt === null`이면 취소 버튼을 제공한다. 버튼 표시, 확인창 열기, 최종 요청 모두 이 조건을 쓴다. 실제 시각 필드가 누락되면 예약 단건 상세를 다시 조회한다. 실제 입실한 예약은 수동 체크아웃 동작으로 안내한다.
+- 실제 입실 전이면 당일 체크인 시각이 지났거나 예약 등록이 늦었어도 같은 취소 API를 쓴다. `POST /v1/reservations/{reservationId}/cancel`에 관리자 인증, 해당 요청의 `Idempotency-Key`, 최신 `expectedVersion`과 `reasonCode`를 보낸다. 응답을 잃어 같은 요청을 재전송할 때는 키와 본문을 그대로 쓴다.
+- 서버가 자동 입실이나 청소 진행을 먼저 반영했을 수 있다. 409 응답에서는 예약 상세·목록·객실 상태·달력을 다시 조회하고, `CLEANING_WORKFLOW_CANCEL_CONFLICT`면 연결된 청소 상황도 다시 확인한다. `STALE_VERSION`은 버전 변경, `RESERVATION_CANCELLATION_NOT_ALLOWED`는 현재 예약이 실제 입실 전 활성 상태를 벗어났다는 뜻이다. 실제 운영 API에 이 정책이 배포된 뒤 프런트의 시각 제한을 해제한다.
+
 ## 미사용 객실 입실과 관리자 준비 확인 (#678 개발 후보)
 
 - 오늘 객실의 현재 입실 가능 여부는 서버의 `allocationReady`와, 해당 예약에 대해 평가된 경우 `arrival.checkInReady`를 사용한다. 프런트에서 청소·투숙 건수를 빼거나 과거 배정·반려 이력으로 입실 가능 여부를 덮어쓰지 않는다.

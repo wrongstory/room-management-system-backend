@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 173,
+  "totalCount": 174,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 95,
+    "count": 96,
     "first": "assignment_unavailability_reassignment",
-    "head": "room_initial_readiness"
+    "head": "cancel_unentered_reservation_after_schedule"
   },
-  "head": "room_initial_readiness",
+  "head": "cancel_unentered_reservation_after_schedule",
   "migrations": [
     {
       "order": 1,
@@ -878,6 +878,11 @@
       "order": 173,
       "name": "room_initial_readiness",
       "sha256": "40ba12cda3174ec82f86957350c9ae51e503e23bd384adfb671b817d0b30b678"
+    },
+    {
+      "order": 174,
+      "name": "cancel_unentered_reservation_after_schedule",
+      "sha256": "b8d59bdc8dc115ed5417c7d7fe5626468a8a12579426b24d116e73ce0cadc856"
     }
   ]
 }
