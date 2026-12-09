@@ -74,6 +74,10 @@ insert into limited_session_caller_extensions values
 -- #678 adds one service-only write with a fresh administrator session check.
 insert into limited_session_caller_extensions values
   ('public.confirm_room_initial_readiness(uuid,uuid,uuid,bigint,boolean,text,text)','public.confirm_room_initial_readiness','fresh','v','service-only');
+-- 177/178 add these exact service-only administrator writes.
+insert into limited_session_caller_extensions values
+  ('public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)','public.resolve_inspection_reclean_recovery','fresh','v','service-only'),
+  ('public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)','public.administratively_close_complaint_case','fresh','v','service-only');
 select ok(case when to_regprocedure('private.room_cleanliness_state(uuid,timestamptz)') is null then
     to_regprocedure('public.confirm_room_initial_readiness(uuid,uuid,uuid,bigint,boolean,text,text)') is null
   else exists(select 1 from pg_proc p
@@ -115,7 +119,9 @@ select ok(coalesce((select p.prokind='f' and l.lanname='plpgsql' and p.provolati
       else 'private.assert_attempt_actor_session_fresh(' end)=case
       when e.signature in ('public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)',
         'public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',
-        'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)') then 3
+        'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)',
+        'public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)',
+        'public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)') then 3
       when e.signature in (
         'public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)',
         'public.preview_room_ready_correction(uuid,uuid,uuid,text)',

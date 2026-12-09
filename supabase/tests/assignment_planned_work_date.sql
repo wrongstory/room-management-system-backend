@@ -176,7 +176,11 @@ select is(pg_temp.push_changes('reschedule','assignment.cancellation_approved'),
 select is(pg_temp.push_changes('reschedule','assignment.commit_notified'),
  jsonb_build_array(jsonb_build_array(pg_temp.staff(2),'added'::text,pg_temp.today()+1)),'historical outbox intent retains the original recommendation day');
 rollback to summary_decision;
-select is(pg_temp.rows(2,pg_temp.today(),false)->0->>'instruction_memo','오늘로 변경','current list uses changed day and note');
+-- Earlier unfinished targets may also appear on the current day.
+select is((select jsonb_agg(item.value->'instruction_memo')
+  from plans p cross join lateral jsonb_array_elements(pg_temp.rows(2,pg_temp.today(),false)) item(value)
+  where p.label='reschedule' and item.value->>'cleaning_target_id'=p.target_id::text),
+  jsonb_build_array('오늘로 변경'::text),'current list uses changed day and note for exactly one row of the rescheduled target');
 select is(pg_temp.rows(2,pg_temp.today()+1,true)->0->>'instruction_memo','내일 예정','superseded notice retains former day');
 select is(pg_temp.rows(2,pg_temp.today()+1,false),'[]'::jsonb,'former day has no current revision');
 select ok(not has_function_privilege('authenticated','public.list_assignment_rows_for_planning_date(uuid,uuid,text,date,uuid,boolean)','EXECUTE'),
