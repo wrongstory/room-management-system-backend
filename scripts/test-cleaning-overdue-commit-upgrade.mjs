@@ -2,6 +2,7 @@ import { createLegacyUpgradeHistory } from './lib/legacy-upgrade-history.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Disposable local synthetic database only; db:test serializes reset users.
 const cli = 'node_modules/supabase/dist/supabase.js';
@@ -138,5 +139,5 @@ try {
     await Promise.allSettled(holders.map((holder) => holder.done));
   }
 } finally {
-  run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
+  if (shouldRestoreLocalUpgrade()) run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
 }

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 const root = new URL('..', import.meta.url);
 const fixture = readFileSync(new URL('fixtures/payroll-payment-upgrade-v39.sql', import.meta.url));
@@ -38,10 +39,10 @@ try {
   passed = true;
   process.stdout.write('payroll payment 39 -> 40 upgrade compatibility: PASS\n');
 } finally {
-  // Every exit path restores a clean full-migration database so the pgTAP and
-  // concurrency suites never inherit compatibility fixtures or a v39 schema.
+  // Restore the standalone database. The final DB job can hand off to the
+  // next upgrade, which resets to its own baseline before accessing fixtures.
   try {
-    run(process.execPath, [supabaseCli, 'db', 'reset', '--local', '--no-seed']);
+    if (shouldRestoreLocalUpgrade()) run(process.execPath, [supabaseCli, 'db', 'reset', '--local', '--no-seed']);
   } catch (restoreError) {
     process.stderr.write(`failed to restore full local migration state: ${restoreError}\n`);
     if (passed) process.exitCode = 1;

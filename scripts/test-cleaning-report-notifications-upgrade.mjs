@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { legacyOutboxRowSql } from './lib/legacy-upgrade-history.mjs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Only the disposable local synthetic database; parent db:test owns scheduling.
 const cli = 'node_modules/supabase/dist/supabase.js';
@@ -124,5 +125,5 @@ try {
     'New commands do not backfill old source identities');
   console.log('Cleaning report notifications upgrade 90→91: PASS; exact old history/receipts preserved, no backfill, new sources notify.');
 } finally {
-  run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
+  if (shouldRestoreLocalUpgrade()) run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
 }

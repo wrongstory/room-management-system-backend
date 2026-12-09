@@ -110,6 +110,9 @@ jobs:
         if: steps.db_gate.outputs.full == 'true'
       - run: npm run db:test
         if: steps.db_gate.outputs.full == 'true'
+        env:
+          RMS_FINAL_DB_GATE_MODE: ${{ steps.db_gate.outputs.mode }}
+          RMS_FINAL_DB_INPUT_SHA256: ${{ steps.db_gate.outputs.fingerprint }}
       - run: npm run db:test:static-warning
         if: steps.db_gate.outputs.full == 'true'
       - run: npm run db:test:long-stay-clock

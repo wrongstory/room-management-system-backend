@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { validatePostApprovalUpgradeSource } from './test-post-approval-room-issue-upgrade.mjs';
 import { manualCancelFixture, manualCancelId as id } from './test-manual-cleaning-cancel-concurrency.mjs';
 import { assertUpgradeNotificationCatalog, upgradeHistorySnapshotSql } from './lib/upgrade-notification-catalog-compatibility.mjs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Disposable local94→current only. Capture every baseline public/private table
 // and column, so nullable additions cannot hide any original history mutation.
@@ -186,7 +187,7 @@ try {
     sourceLine: sourceLine ? Number(sourceLine) : null })}`);
   process.exitCode = 1;
 } finally {
-  if (resetStarted) {
+  if (resetStarted && shouldRestoreLocalUpgrade()) {
     try { reset(); } catch { console.error('Assignment schedule upgrade fresh cleanup FAIL'); process.exitCode = 1; }
   }
 }
