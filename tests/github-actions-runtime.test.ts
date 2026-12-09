@@ -47,8 +47,8 @@ describe('GitHub Actions runtime pins', () => {
       }
     }
 
-    expect(checkoutUses).toBe(6);
-    expect(setupNodeUses).toBe(5);
+    expect(checkoutUses).toBe(7);
+    expect(setupNodeUses).toBe(6);
     expect(setupPythonUses).toBe(2);
   });
 
