@@ -5,6 +5,10 @@ import { randomInt, randomUUID } from 'node:crypto';
 import type { Actor } from '../../domain/actor.js';
 import { AppError } from '../../lib/app-error.js';
 import { requestHash } from '../../lib/command.js';
+import {
+  parseRoomInitialReadinessInput, parseRoomInitialReadinessReceipt, parseRoomInitialReadinessStatus,
+  roomInitialReadinessErrors, type RoomInitialReadinessReceipt, type RoomInitialReadinessStatus
+} from './room-initial-readiness-contract.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
 import {
   parseRoomReadyPreviewRequest, parseRoomReadyCorrectionRequest, parseRoomReadyPreview, parseRoomReadyCorrectionResult,
@@ -93,6 +97,7 @@ export interface RoomSummary {
   occupancyStatus: RoomOccupancyStatus;
   reservationLifecycle: RoomReservationLifecycle;
   readinessStatus: RoomReadinessStatus;
+  initialReadinessStatus: RoomInitialReadinessStatus | null;
   primaryDisplayStatus: RoomPrimaryDisplayStatus;
   canonicalPrimaryDisplayStatus: RoomPrimaryDisplayStatus;
   displayStatusOverride: RoomPrimaryDisplayStatus | null;
@@ -445,6 +450,7 @@ export interface RoomService {
   setTypeCleaningFee(actor: Actor, input: {roomTypeId: string; body: unknown; idempotencyKey: string}): Promise<RoomTypeFeeResult>;
   setFixedMemo(actor: Actor, input: {roomId: string; body: unknown; idempotencyKey: string}): Promise<RoomFixedMemo>;
   previewReadyCorrection(actor: Actor, input: RoomReadyPreviewRequest & { roomId: string }): Promise<RoomReadyPreview>;
+  confirmInitialReadiness(actor: Actor, input: { roomId: string; body: unknown; idempotencyKey: string }): Promise<RoomInitialReadinessReceipt>;
   applyReadyCorrection(actor: Actor, input: RoomReadyCorrectionRequest & { roomId: string; idempotencyKey: string }): Promise<RoomReadyCorrectionResult>;
   listCandles(actor: Actor, input: { roomId?: string | undefined; cursor?: string | undefined; limit?: number | undefined }): Promise<RoomCandlePage>;
   listTypes(actor: Actor): Promise<RoomTypeCatalogItem[]>;
@@ -489,6 +495,7 @@ interface RoomProjectionRow {
   occupancy_status: RoomOccupancyStatus;
   reservation_lifecycle: RoomReservationLifecycle;
   readiness_status: RoomReadinessStatus;
+  initial_readiness_status?: unknown;
   primary_display_status: RoomPrimaryDisplayStatus;
   canonical_primary_display_status: RoomPrimaryDisplayStatus;
   display_status_override: RoomPrimaryDisplayStatus | null;
@@ -557,6 +564,7 @@ function toRoom(row: RoomProjectionRow): RoomSummary {
     occupancyStatus: row.occupancy_status,
     reservationLifecycle: row.reservation_lifecycle,
     readinessStatus: row.readiness_status,
+    initialReadinessStatus: parseRoomInitialReadinessStatus(row.initial_readiness_status),
     primaryDisplayStatus: row.primary_display_status,
     canonicalPrimaryDisplayStatus: row.canonical_primary_display_status,
     displayStatusOverride: row.display_status_override,
@@ -769,7 +777,7 @@ function fixedMemoAppError(error: unknown): unknown {
 function roomError(error: { message?: string } | null): AppError {
   const fixed=fixedMemoErrors.find(([code])=>error?.message?.includes(code));
   if(fixed) return new AppError(fixed[1],fixed[0],fixed[2]);
-  const correctionError = roomReadyErrors.find(([code]) => error?.message?.includes(code));
+  const correctionError = [...roomReadyErrors, ...roomInitialReadinessErrors].find(([code]) => error?.message?.includes(code));
   if (correctionError) return new AppError(correctionError[1], correctionError[0], correctionError[2]);
   const message = error?.message ?? '';
   if (message.includes('ROOM_OPERATION_PAGE_LIMIT_INVALID')) {
@@ -985,6 +993,26 @@ export function roomReadySessionId(actor: Actor): string {
 }
 
 export class SupabaseRoomService implements RoomService {
+  async confirmInitialReadiness(actor: Actor, input: { roomId: string; body: unknown; idempotencyKey: string }): Promise<RoomInitialReadinessReceipt> {
+    ensureAdmin(actor);
+    if (actor.mustChangePassword) throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', '비밀번호를 먼저 변경해 주세요.');
+    const roomId = roomReadyUuid(input.roomId);
+    try {
+      const body = parseRoomInitialReadinessInput(input.body);
+      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(input.idempotencyKey)) throw new Error('ROOM_INITIAL_READINESS_INVALID_INPUT');
+      const { data, error } = await this.clients.admin.rpc('confirm_room_initial_readiness', {
+        p_actor_profile_id: actor.profileId, p_session_id: roomReadySessionId(actor), p_room_id: roomId,
+        p_expected_room_version: body.expectedRoomVersion, p_confirmed: body.confirmed,
+        p_idempotency_key: input.idempotencyKey, p_request_hash: requestHash({ roomId, ...body })
+      });
+      if (error) throw roomError(error);
+      return parseRoomInitialReadinessReceipt(data, roomId, body.expectedRoomVersion);
+    } catch (error) {
+      if (error instanceof Error && roomInitialReadinessErrors.some(([code]) => code === error.message)) throw roomError(error);
+      throw error;
+    }
+  }
+
   async getFixedMemo(actor: Actor, rawRoomId: string): Promise<RoomFixedMemo> {
     if (!['admin','maid'].includes(actor.role)) throw new AppError(403,'ROOM_FIXED_MEMO_FORBIDDEN','객실 메모 조회 권한이 없습니다.');
     if (actor.mustChangePassword) throw new AppError(403,'PASSWORD_CHANGE_REQUIRED','비밀번호를 먼저 변경해 주세요.');

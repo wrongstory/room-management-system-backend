@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const roomReadyExtension = {
+  confirmRoomInitialReadiness: { path: '/v1/rooms/{roomId}/initial-readiness/confirm', hashMode: 'CALLER', rpc: 'confirm_room_initial_readiness', commandName: 'room.initial_readiness.confirm' },
   previewCleaningPerformerCorrection: { path: '/v1/cleaning/performer-corrections/preview', hashMode: 'READ_ONLY', rpc: null, commandName: null },
   confirmCleaningPerformerCorrection: { path: '/v1/cleaning/performer-corrections', hashMode: 'CALLER', rpc: 'confirm_cleaning_performer_correction', commandName: 'cleaning.performer_correction' },
   createManualMaidPenalty: { path: '/v1/complaints/manual-penalties', hashMode: 'CALLER', rpc: 'create_manual_maid_penalty', commandName: 'complaint.manual_penalty' },
@@ -37,6 +38,7 @@ export function admissionRouteRows(routes) {
     if (route.sqlExtension !== undefined) {
       const expected = roomReadyExtension[route.routeId];
       const extensionName = {
+        confirmRoomInitialReadiness: 'ROOM_INITIAL_READINESS_678',
         previewCleaningPerformerCorrection: 'CLEANING_PERFORMER_CORRECTION_657',
         confirmCleaningPerformerCorrection: 'CLEANING_PERFORMER_CORRECTION_657',
         createManualMaidPenalty: 'MANUAL_MAID_PENALTIES_647',

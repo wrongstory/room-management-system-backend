@@ -250,7 +250,8 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
   });
 
   it('accepts the unchanged historical145 prefix and exact reviewed146 extension', () => {
-    expect(source.entries).toHaveLength(172);
+    expect(source.entries).toHaveLength(173);
+    expect(source.entries[172]?.file).toBe('20261209082722_room_initial_readiness.sql');
     expect(source.entries[171]?.file).toBe('20261208002539_assignment_room_read_performance.sql');
     expect(source.entries[145]?.file).toBe('20261101235131_db_lint_source_corrections.sql');
     expect(source.entries[145]?.sha256).toBe('b7f6834b471877e8a209116e669c566320bd2d67894952947abb351149377282');
@@ -285,6 +286,7 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
     [167, 'Only the reviewed inspection written rejection reason'],
     [168, 'Only the reviewed notified cleaning performer carryover'],
     [169, 'Only the reviewed cleaning performer corrections'],
+    [172, 'Only the reviewed initial room readiness migration'],
   ] as const)('rejects replacement of migration at index %i even with an updated manifest digest', (index, message) => {
     const changed = clone(entries), changedManifest = clone(manifest);
     const tail = changed[index], record = changedManifest.migrations[index];

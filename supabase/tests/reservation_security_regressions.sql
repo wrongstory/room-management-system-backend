@@ -189,14 +189,14 @@ select public.create_reservation(
 );
 
 insert into reservation_security_results values
-  (5, 'target reservation preparation blocks its own check-in', (
-    select 'CLEANING_REQUIRED' = any(private.room_block_reason_codes(
+  (5, 'an unstarted cancelled task does not disqualify the first booking of an unused room', (
+    select not ('CLEANING_REQUIRED' = any(private.room_block_reason_codes(
       (select room_id from public.reservations where id = '74000000-0000-4000-8000-000000000001'),
       '2030-02-01 16:00:00+09',
       false,
       true,
       '74000000-0000-4000-8000-000000000001'
-    ))
+    )))
   )),
   (6, 'an unrelated future preparation obligation does not block the target check-in', (
     select not ('CLEANING_REQUIRED' = any(private.room_block_reason_codes(
@@ -375,12 +375,14 @@ select public.mutate_room_operation(
 select pg_temp.install_room_pin_fixture((select id from public.rooms where room_number='332'),
   '72000000-0000-4000-8000-000000000001',1);
 
+-- The checkout execution guard also checks the real clock. Use a historical
+-- boundary for both adjoining stays so their physical work is admissible.
 select public.create_reservation(
   '72000000-0000-4000-8000-000000000001',
   '74000000-0000-4000-8000-000000000021',
   (select id from public.rooms where room_number = '332'),
-  '2029-01-01 16:00:00+09',
-  '2029-01-02 11:00:00+09',
+  '2025-01-01 16:00:00+09',
+  '2025-01-02 11:00:00+09',
   2,
   null,
   (select state_version from public.rooms where room_number = '332'),
@@ -392,8 +394,8 @@ select public.create_reservation(
   '72000000-0000-4000-8000-000000000001',
   '74000000-0000-4000-8000-000000000022',
   (select id from public.rooms where room_number = '332'),
-  '2029-01-02 11:00:00+09',
-  '2029-01-03 11:00:00+09',
+  '2025-01-02 11:00:00+09',
+  '2025-01-03 11:00:00+09',
   2,
   null,
   (select state_version from public.rooms where room_number = '332'),
@@ -412,9 +414,9 @@ insert into public.cleaning_targets (
   'additional',
   'manual_room_request',
   'adjacent-preparation-proof',
-  '2029-01-02',
-  '2029-01-02',
-  '2029-01-02 11:00:00+09',
+  '2025-01-02',
+  '2025-01-02',
+  '2025-01-02 11:00:00+09',
   'approved',
   '{}'::jsonb,
   16000,
@@ -445,9 +447,9 @@ insert into public.cleaning_attempts (
   1,
   'approved',
   1,
-  '2029-01-02 11:00:00+09',
-  '2029-01-02 11:00:00+09',
-  '2029-01-02 11:00:00+09',
+  '2025-01-02 11:00:00+09',
+  '2025-01-02 11:00:00+09',
+  '2025-01-02 11:00:00+09',
   '{}'::jsonb,
   '{}'::jsonb
 );
@@ -463,7 +465,7 @@ insert into public.cleaning_submissions (
   'approved',
   '{}'::jsonb,
   '72000000-0000-4000-8000-000000000002',
-  '2029-01-02 11:00:00+09'
+  '2025-01-02 11:00:00+09'
 );
 
 insert into public.inspection_decisions (
@@ -474,7 +476,7 @@ insert into public.inspection_decisions (
   'approved',
   'ADJACENT_CHECKIN_PROOF',
   '72000000-0000-4000-8000-000000000001',
-  '2029-01-02 11:00:00+09'
+  '2025-01-02 11:00:00+09'
 );
 
 insert into public.cleaning_targets (
@@ -488,9 +490,9 @@ insert into public.cleaning_targets (
   'additional',
   'manual_room_request',
   'stale-preparation-proof',
-  '2029-01-02',
-  '2029-01-02',
-  '2029-01-02 11:00:00+09',
+  '2025-01-02',
+  '2025-01-02',
+  '2025-01-02 11:00:00+09',
   'approved',
   '{}'::jsonb,
   16000,
@@ -521,9 +523,9 @@ insert into public.cleaning_attempts (
   1,
   'approved',
   1,
-  '2029-01-02 10:00:00+09',
-  '2029-01-02 10:05:00+09',
-  '2029-01-02 10:05:00+09',
+  '2025-01-02 10:00:00+09',
+  '2025-01-02 10:05:00+09',
+  '2025-01-02 10:05:00+09',
   '{}'::jsonb,
   '{}'::jsonb
 );
@@ -539,7 +541,7 @@ insert into public.cleaning_submissions (
   'approved',
   '{}'::jsonb,
   '72000000-0000-4000-8000-000000000002',
-  '2029-01-02 10:05:00+09'
+  '2025-01-02 10:05:00+09'
 );
 
 insert into public.inspection_decisions (
@@ -550,7 +552,7 @@ insert into public.inspection_decisions (
   'approved',
   'STALE_PREVIOUS_OCCUPANCY_PROOF',
   '72000000-0000-4000-8000-000000000001',
-  '2029-01-02 11:00:00+09'
+  '2025-01-02 11:00:00+09'
 );
 
 do $$
@@ -627,8 +629,8 @@ begin
       '72000000-0000-4000-8000-000000000001',
       '74000000-0000-4000-8000-000000000021',
       (select id from public.rooms where room_number = '332'),
-      '2029-01-01 16:00:00+09',
-      '2029-01-02 10:00:00+09',
+      '2025-01-01 16:00:00+09',
+      '2025-01-02 10:00:00+09',
       2,
       'keep',
       null,
@@ -642,8 +644,8 @@ begin
       '72000000-0000-4000-8000-000000000001',
       '74000000-0000-4000-8000-000000000022',
       (select id from public.rooms where room_number = '332'),
-      '2029-01-02 10:30:00+09',
-      '2029-01-03 11:00:00+09',
+      '2025-01-02 10:30:00+09',
+      '2025-01-03 11:00:00+09',
       2,
       'keep',
       null,
@@ -678,18 +680,115 @@ where id = '74000000-0000-4000-8000-000000000021';
 
 select public.process_due_reservation_transitions(
   '72000000-0000-4000-8000-000000000001',
-  '2029-01-02 11:00:00+09',
+  '2025-01-02 11:00:00+09',
   'adjacent-transition-worker-0001',
   repeat('8', 64)
 );
 
 insert into reservation_security_results values
-  (21, 'same-instant adjacent stays checkout before the next check-in', (
-    select
-      (select status = 'checked_out'
-       from public.reservations where id = '74000000-0000-4000-8000-000000000021')
-      and (select actual_check_in_at = '2029-01-02 11:00:00+09'::timestamptz
-       from public.reservations where id = '74000000-0000-4000-8000-000000000022')
+  (21, 'adjacent stays close the first stay before admission and wait for its checkout cleaning', exists (
+    select 1 from public.reservations departing
+    join public.checkout_cleaning_obligations obligation on obligation.reservation_id=departing.id
+    join public.reservations arriving on arriving.room_id=departing.room_id and arriving.check_in_at=departing.check_out_at
+    where departing.id='74000000-0000-4000-8000-000000000021' and departing.status='checked_out'
+      and departing.actual_checkout_at=departing.check_out_at
+      and arriving.id='74000000-0000-4000-8000-000000000022' and arriving.actual_check_in_at is null
+      and obligation.status='materialized' and obligation.current_cleaning_target_id=obligation.planned_cleaning_target_id
+      and 'CLEANING_REQUIRED'=any(private.room_block_reason_codes(arriving.room_id,arriving.check_in_at,true,true,arriving.id))
+  ));
+
+-- In the adjacent case checkout and arrival coincide, leaving no valid work
+-- window. Use a separate room to exercise a feasible 11:00 to 15:30 turnover.
+do $adjacent_checkout$
+declare
+  fixture_room uuid;
+  obligation public.checkout_cleaning_obligations;
+  target public.cleaning_targets;
+  assignment_id uuid;
+  attempt_id uuid;
+  submission_id uuid;
+  maid constant uuid:='72000000-0000-4000-8000-000000000002';
+  admin_id constant uuid:='72000000-0000-4000-8000-000000000001';
+begin
+  insert into public.rooms(room_number,room_type_id,elevator_zone,data_status)
+    select '9667',r.room_type_id,r.elevator_zone,'verified' from public.rooms r where r.room_number='332'
+    returning id into strict fixture_room;
+  perform pg_temp.install_room_pin_fixture(fixture_room,admin_id,1);
+  insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at)
+    values(fixture_room,'verified',1,'SYNTHETIC_FIXTURE',admin_id,'2025-02-01 10:00:00+09');
+  perform public.create_reservation(admin_id,'74000000-0000-4000-8000-000000000031',fixture_room,
+    '2025-02-01 16:00:00+09','2025-02-02 11:00:00+09',2,null,
+    (select state_version from public.rooms where id=fixture_room),'turnover-first-booking',repeat('a',64));
+  perform public.create_reservation(admin_id,'74000000-0000-4000-8000-000000000032',fixture_room,
+    '2025-02-02 16:00:00+09','2025-02-03 11:00:00+09',2,null,
+    (select state_version from public.rooms where id=fixture_room),'turnover-next-booking',repeat('b',64));
+  perform public.process_due_reservation_transitions(admin_id,'2025-02-01 16:00:00+09',
+    'turnover-first-checkin',repeat('c',64));
+  perform public.process_due_reservation_transitions(admin_id,'2025-02-02 11:00:00+09',
+    'turnover-first-checkout',repeat('d',64));
+  select * into strict obligation from public.checkout_cleaning_obligations
+    where reservation_id='74000000-0000-4000-8000-000000000031' and status='materialized';
+  select * into strict target from public.cleaning_targets where id=obligation.current_cleaning_target_id;
+  insert into public.cleaning_assignments(cleaning_target_id,maid_profile_id,service_date,
+    sequence_number,revision,notified_at,changed_by)
+    values(target.id,maid,target.effective_service_date,2,target.assignment_version,target.available_from,admin_id)
+    returning id into assignment_id;
+  insert into public.cleaning_attempts(cleaning_target_id,assignment_id,maid_profile_id,attempt_number,status,
+    assignment_revision,started_at,field_completed_at,ended_at,template_snapshot,room_snapshot)
+    values(target.id,assignment_id,maid,1,'approved',target.assignment_version,
+      target.available_from+interval '1 minute',target.available_from+interval '7 minutes',
+      target.available_from+interval '7 minutes',target.template_snapshot,target.room_type_snapshot)
+    returning id into attempt_id;
+  insert into public.cleaning_submissions(cleaning_attempt_id,client_submission_id,version,status,
+    photo_manifest,submitted_by,submitted_at)
+    values(attempt_id,gen_random_uuid(),1,'approved','{}',maid,target.available_from+interval '8 minutes')
+    returning id into submission_id;
+  insert into public.inspection_decisions(submission_id,decision,reason_code,decided_by,decided_at)
+    values(submission_id,'approved','CHECKOUT_INSPECTED',admin_id,target.available_from+interval '10 minutes');
+  update public.cleaning_targets set status='approved' where id=target.id;
+  update public.checkout_cleaning_obligations set status='completed',completion_submission_id=submission_id,
+    version=version+1 where id=obligation.id;
+end $adjacent_checkout$;
+
+select public.process_due_reservation_transitions('72000000-0000-4000-8000-000000000001',
+  '2025-02-02 15:59:00+09','turnover-before-arrival',repeat('1',64));
+insert into reservation_security_results values
+  (30,'turnover clears only at inspection within the assignment window and the ready guest waits until scheduled arrival', exists (
+    select 1 from public.reservations arriving
+    join public.checkout_cleaning_obligations o on o.room_id=arriving.room_id
+      and o.reservation_id='74000000-0000-4000-8000-000000000031'
+    join public.reservations departing on departing.id=o.reservation_id
+    join public.cleaning_submissions s on s.id=o.completion_submission_id
+    join public.cleaning_attempts a on a.id=s.cleaning_attempt_id
+    join public.cleaning_assignments assigned on assigned.id=a.assignment_id
+    join public.inspection_decisions d on d.submission_id=s.id and d.decision='approved'
+    where arriving.id='74000000-0000-4000-8000-000000000032' and arriving.actual_check_in_at is null
+      and departing.actual_check_in_at='2025-02-01 16:00:00+09'::timestamptz
+      and departing.actual_checkout_at='2025-02-02 11:00:00+09'::timestamptz
+      and exists(select 1 from public.room_occupancy_events e where e.reservation_id=departing.id
+        and e.event_type='scheduled_checkout' and e.before_state->>'occupied'='true')
+      and assigned.available_from_snapshot='2025-02-02 11:00:00+09'::timestamptz
+      and assigned.due_at_snapshot=arriving.check_in_at-interval '30 minutes'
+      and a.started_at>=assigned.available_from_snapshot and d.decided_at<=assigned.due_at_snapshot
+      and 'CLEANING_REQUIRED'=any(private.room_block_reason_codes(arriving.room_id,d.decided_at-interval '1 microsecond',true,true,arriving.id))
+      and cardinality(private.room_block_reason_codes(arriving.room_id,d.decided_at,true,true,arriving.id))=0
+  ));
+
+select public.process_due_reservation_transitions('72000000-0000-4000-8000-000000000001',
+  '2025-02-02 16:01:00+09','turnover-after-arrival',repeat('2',64));
+select public.process_due_reservation_transitions('72000000-0000-4000-8000-000000000001',
+  '2025-02-02 16:02:00+09','turnover-next-tick',repeat('3',64));
+insert into reservation_security_results values
+  (31,'completed checkout admits the next guest once and consumes that inspection once', exists (
+    select 1 from public.reservations arriving
+    join public.checkout_cleaning_obligations obligation on obligation.reservation_id='74000000-0000-4000-8000-000000000031'
+    where arriving.id='74000000-0000-4000-8000-000000000032'
+      and arriving.actual_check_in_at='2025-02-02 16:01:00+09'::timestamptz
+      and obligation.status='completed' and obligation.room_id=arriving.room_id
+      and (select count(*) from public.room_occupancy_events event where event.reservation_id=arriving.id
+        and event.event_type='scheduled_check_in')=1
+      and (select count(*) from private.preparation_proof_usages usage where usage.reservation_id=arriving.id
+        and usage.approved_submission_id=obligation.completion_submission_id)=1
   ));
 
 -- Reservation creation already owns the immutable planned identity.
@@ -1107,7 +1206,7 @@ begin
 end;
 $$;
 
-select '1..29';
+select '1..31';
 
 select case
   when passed then format('ok %s - %s', test_number, description)

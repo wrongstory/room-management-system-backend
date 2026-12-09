@@ -68,6 +68,13 @@ select public.create_reservation_v2(
   repeat('a', 64)
 );
 
+-- This legacy scenario is a room that genuinely still needs cleaning; a
+-- never-used room with no work outstanding follows the #678 first-use path.
+insert into public.cleaning_targets(room_id,cleaning_kind,source,source_key,original_service_date,
+  effective_service_date,available_from,status,room_type_snapshot,fee_snapshot,template_snapshot,created_by)
+values('b5484000-0000-4000-8000-000000000001','additional','manual_room_request','arrival-cleaning-pending',
+  pg_temp.kst_today(),pg_temp.kst_today(),now()-interval '1 hour','unassigned','{}',0,'{}',
+  'b5482000-0000-4000-8000-000000000001');
 
 create temporary table before_arrival_read as select
   (select count(*) from public.audit_events) audits,
@@ -121,7 +128,7 @@ select is(
   (select value from public.get_room_board_arrival_projection(
     'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',null,null) value
    where value ->> 'room_number' = '986'),
-  (select to_jsonb(b) || jsonb_build_object('arrival',
+  (select to_jsonb(b) || jsonb_build_object('initial_readiness_status','FIRST_USE_READY','arrival',
        '{"status":"NONE","checkInReady":null,"reasonCodes":null,"actualCheckInAt":null,"recordedAt":null}'::jsonb)
    from public.get_room_board_projection(
     'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',

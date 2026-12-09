@@ -6809,6 +6809,19 @@ export const openApiDocument = {
         },
       },
     },
+    "/v1/rooms/{roomId}/initial-readiness/confirm": {
+      post: {
+        ...roomMutationOperation(
+          "confirmRoomInitialReadiness",
+          "청소 이력 없는 공실의 입실 준비 확인",
+          "RoomInitialReadinessRequest",
+          "confirmation",
+          200,
+          "initialReadinessStatus가 NEEDS_CONFIRMATION인 공실의 현장 준비를 기록합니다. FIRST_USE_READY인 미사용 객실은 별도 확인이 필요 없습니다. 다음 입실의 청결 근거만 제공하며 다른 입실 차단 사유는 그대로 적용합니다. 완료 후 객실과 현재 예약을 다시 조회하세요.",
+        ),
+        "x-release-status": "candidate",
+      },
+    },
     "/v1/rooms/{roomId}/fixed-memo": {
       get: roomFixedMemoOperation(false),
       put: roomFixedMemoOperation(true),
@@ -9870,6 +9883,9 @@ export const openApiDocument = {
             "INTERNAL_SERVER_ERROR",
             ...postApprovalOpenApiErrorCodes,
             ...roomReadyCorrectionErrorCodes,
+            "ROOM_INITIAL_READINESS_INVALID_INPUT",
+            "ROOM_INITIAL_READINESS_NOT_ELIGIBLE",
+            "ROOM_INITIAL_READINESS_RESPONSE_INVALID",
           ]),
         ],
       },
@@ -14452,6 +14468,33 @@ export const openApiDocument = {
           effectiveAt: { type: "string", format: "date-time" },
         },
       },
+      RoomInitialReadinessRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expectedRoomVersion", "confirmed"],
+        properties: {
+          expectedRoomVersion: {
+            type: "integer",
+            minimum: 1,
+            maximum: 9007199254740990,
+          },
+          confirmed: { type: "boolean", const: true },
+        },
+      },
+      RoomInitialReadinessReceipt: {
+        type: "object",
+        additionalProperties: false,
+        required: ["roomId", "roomStateVersion", "confirmedAt"],
+        properties: {
+          roomId: { type: "string", format: "uuid" },
+          roomStateVersion: {
+            type: "integer",
+            minimum: 1,
+            maximum: 9007199254740991,
+          },
+          confirmedAt: { type: "string", format: "date-time" },
+        },
+      },
       RoomFixedMemo: {
         type: "object",
         additionalProperties: false,
@@ -14539,6 +14582,7 @@ export const openApiDocument = {
           "occupancyStatus",
           "reservationLifecycle",
           "readinessStatus",
+          "initialReadinessStatus",
           "primaryDisplayStatus",
           "canonicalPrimaryDisplayStatus",
           "displayStatusOverride",
@@ -14644,6 +14688,18 @@ export const openApiDocument = {
             $ref: "#/components/schemas/RoomPrimaryDisplayStatus",
             description:
               "점유·예약·운영 차단·readiness 원장으로 계산한 override 적용 전 표시 분류입니다.",
+          },
+          initialReadinessStatus: {
+            type: ["string", "null"],
+            enum: [
+              "FIRST_USE_READY",
+              "NEEDS_CONFIRMATION",
+              "CONFIRMED",
+              "NOT_APPLICABLE",
+              null,
+            ],
+            description:
+              "현재 객실의 청결 근거. FIRST_USE_READY는 미사용 객실, NEEDS_CONFIRMATION은 관리자 현장 확인 대상, CONFIRMED는 확인 완료입니다. 다른 입실 조건은 allocationReady와 arrival.checkInReady에서 확인하세요. 과거·미래 조회는 null입니다.",
           },
           displayStatusOverride: {
             oneOf: [
@@ -17325,7 +17381,12 @@ function roomMutationOperation(
   operationId: string,
   summary: string,
   requestSchema: string,
-  responseKey: "room" | "operation" | "correction" | "statusOverride",
+  responseKey:
+    | "room"
+    | "operation"
+    | "correction"
+    | "statusOverride"
+    | "confirmation",
   successStatus: 200 | 201,
   description: string,
   entityParameter?: Record<string, unknown>,
@@ -17333,6 +17394,8 @@ function roomMutationOperation(
 ): Record<string, unknown> {
   const responseSchema = responseKey === "room"
     ? "#/components/schemas/RoomProjection"
+    : responseKey === "confirmation"
+    ? "#/components/schemas/RoomInitialReadinessReceipt"
     : responseKey === "correction"
     ? "#/components/schemas/RoomOccupancyCorrection"
     : responseKey === "statusOverride"
@@ -17380,6 +17443,7 @@ function roomMutationOperation(
       "403": errorResponse,
       "404": errorResponse,
       "409": errorResponse,
+      ...(responseKey === "confirmation" ? { "503": errorResponse } : {}),
       "500": errorResponse,
     },
   };

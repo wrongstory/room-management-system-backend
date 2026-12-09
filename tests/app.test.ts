@@ -511,6 +511,7 @@ function services(): AppServices {
       listCandidates: vi.fn(async () => [])
     },
     rooms: {
+      confirmInitialReadiness: vi.fn(),
       setTypeCleaningFee: vi.fn(),
       listTypes: vi.fn(async () => [
         { id: '10000000-0000-4000-8000-000000000001', code: 'oceanFamily', displayName: '파셜 오션뷰 패밀리 투룸 로프트', baseCleaningFee: 30000, baseOccupancy: 4, maxOccupancy: 6, active: true, version: 1, roomCount: 35 },
@@ -540,6 +541,7 @@ function services(): AppServices {
       })),
       list: vi.fn(async () => [{
         arrival: null,
+        initialReadinessStatus: 'FIRST_USE_READY' as const,
         id: 'room-1',
         roomNumber: '117',
         roomTypeCode: 'premium',
