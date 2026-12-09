@@ -1276,6 +1276,15 @@ returns jsonb language sql as $$
 $$;
 select throws_ok($$select pg_temp.cancel_assigned_reclean('assigned-reclean-stale',p_assignment_version=>2)$$,
   '40001','ASSIGNMENT_VERSION_CONFLICT','an active reclean replacement still requires the exact assignment version');
+create temp table assigned_reclean_notice_before as
+select notice.* from public.notifications notice join assigned_reclean_rejections reclean
+  on notice.source_entity_id=reclean.second_rejection->>'decisionId'
+  and notice.cleaning_target_id=(reclean.second_rejection->>'recleanTargetId')::uuid
+where notice.event_family='inspection.original_rejected_reclean_created'
+  and notice.source_entity_kind='inspection_decision' and notice.recipient_profile_id=pg_temp.pid(2)
+  and notice.requires_action and notice.resolved_at is null;
+select is((select count(*) from assigned_reclean_notice_before),1::bigint,
+  'the active reclean retains its original maid action until an exact cancellation succeeds');
 create temp table assigned_reclean_cancellation as
 select pg_temp.cancel_assigned_reclean('assigned-second-reclean-cancel') as receipt;
 select is(pg_temp.cancel_assigned_reclean('assigned-second-reclean-cancel'),receipt,
@@ -1306,6 +1315,26 @@ select ok((select predecessor.status='cancelled' and predecessor.fee_snapshot=0
   'the active original reclean is kept as history, and the paid successor keeps the root fee, evidence and checkout lineage');
 select is((select count(*) from private.assignment_unavailability_cancellations
   where attempt_id=pg_temp.pid(6953)),1::bigint,'active reclean cancellation creates one immutable event');
+select ok((select notice.resolved_at=greatest(cancellation.occurred_at,notice.occurred_at)
+    and (to_jsonb(notice)-'resolved_at')=(to_jsonb(prior)-'resolved_at')
+  from assigned_reclean_notice_before prior
+  join public.notifications notice on notice.id=prior.id
+  join private.assignment_unavailability_cancellations cancellation
+    on cancellation.cleaning_target_id=notice.cleaning_target_id and cancellation.attempt_id=pg_temp.pid(6953)),
+  'the cancellation and its replay resolve the prior action without rewriting or replacing the original notice');
+select ok((select private.notification_resolution_is_valid(
+    'inspection.original_rejected_reclean_created','inspection_decision',
+    rejections.second_rejection->>'decisionId','audit_event',audit.id::text)
+  and not private.notification_resolution_is_valid(
+    'inspection.original_rejected_reclean_created','inspection_decision',
+    rejections.first_rejection->>'decisionId','audit_event',audit.id::text)
+  and not private.notification_resolution_is_valid(
+    'inspection.original_rejected_reclean_created','cleaning_assignment',
+    rejections.second_rejection->>'decisionId','audit_event',audit.id::text)
+  from assigned_reclean_rejections rejections
+  join private.assignment_unavailability_cancellations cancellation on cancellation.attempt_id=pg_temp.pid(6953)
+  join public.audit_events audit on audit.entity_id=cancellation.id and audit.event_type='assignment.unavailability_cancelled'),
+  'only the cancellation for the same rejected inspection and typed source is a valid terminal event');
 
 update moved_inspection_cases set approved_submission_id=pg_temp.submit_moved_work(
   (select (receipt->>'replacementTargetId')::uuid from assigned_reclean_cancellation),'assigned-reclean-replacement-submit',3)

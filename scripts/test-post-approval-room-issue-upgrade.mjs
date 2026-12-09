@@ -376,7 +376,7 @@ export function validatePostApprovalUpgradeSource(manifest, entries) {
   }
   if (validated.length >= 180) {
     assert.equal(validated[179].file, '20261209142818_inspection_reclean_assigned_replacement.sql');
-    assert.equal(validated[179].sha256, '4de7b75dd73ff9e1f486de91dd845daf2ff5fc9547eeeb5182305f0f525384bc',
+    assert.equal(validated[179].sha256, 'c49ae3ecb5567867b4abfe2d751d5442fdc0d7a5ed91979eeee9768b2d6811bf',
       'Only the reviewed assigned reclean replacement migration is permitted');
   }
   if (validated.length >= 179) {
