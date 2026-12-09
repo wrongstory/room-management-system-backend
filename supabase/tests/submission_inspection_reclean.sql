@@ -1188,6 +1188,42 @@ select ok((select not before_decision.inspection_ready and after_decision.inspec
   cross join lateral private.room_cleanliness_state(c.room_id,d.decided_at-interval '1 microsecond') before_decision
   cross join lateral private.room_cleanliness_state(c.room_id,d.decided_at) after_decision where c.scenario='chain'),
   'historical stranded checkout is only ready from the actual approval time and reads preserve its original obligation');
+
+-- A new bounded reservation calls refresh_checkout_due_at after creating its
+-- segment. The earlier rejected target remains historical even though the old
+-- release left its obligation materialized. Its due date must not be replanned.
+create temp view stranded_checkout_history as
+select to_jsonb(o) as obligation,to_jsonb(root) as original_target,to_jsonb(s) as terminal_submission,
+  to_jsonb(d) as terminal_inspection,
+  (select jsonb_agg(to_jsonb(a) order by a.id) from public.audit_events a
+   where a.event_type in ('inspection.approved','inspection.rejected')) as inspection_audit,
+  (select jsonb_agg(to_jsonb(e) order by e.id) from public.earnings e) as earnings,
+  (select jsonb_agg(to_jsonb(p) order by p.id) from public.payroll_payment_results p) as payments
+from moved_inspection_cases c join private.stay_segment_checkout_obligations o on o.id=c.obligation_id
+join public.cleaning_targets root on root.id=o.cleaning_target_id
+join public.cleaning_submissions s on s.id=c.approved_submission_id
+join public.inspection_decisions d on d.submission_id=s.id where c.scenario='chain';
+create temp table history_before_booking as select * from stranded_checkout_history;
+create temp table next_source_booking as
+select c.room_id,r.check_out_at+interval '1 day' as arrival_at,r.check_out_at+interval '2 days' as departure_at
+from moved_inspection_cases c join public.reservations r on r.id=c.reservation_id where c.scenario='chain';
+select ok((select o.status='materialized' and t.status='rejected' and t.due_at is distinct from b.arrival_at-interval '30 minutes'
+    and o.due_at is distinct from b.arrival_at-interval '30 minutes'
+  from next_source_booking b join moved_inspection_cases c on c.room_id=b.room_id
+  join private.stay_segment_checkout_obligations o on o.id=c.obligation_id
+  join public.cleaning_targets t on t.id=o.cleaning_target_id),
+  'the next arrival requires a different due date if the historical source checkout is incorrectly treated as open');
+select public.create_reservation(pg_temp.pid(1),pg_temp.pid(6960),b.room_id,b.arrival_at,b.departure_at,
+  2,null,r.state_version,'stranded-source-new-reservation',repeat('e',64))
+from next_source_booking b join public.rooms r on r.id=b.room_id;
+select ok(exists(select 1 from next_source_booking b join public.reservations r on r.room_id=b.room_id
+    and r.id=pg_temp.pid(6960) and r.status='active' and r.check_in_at=b.arrival_at and r.check_out_at=b.departure_at
+  join private.reservation_stays st on st.reservation_id=r.id
+  join private.stay_room_segments seg on seg.stay_id=st.id and seg.room_id=b.room_id
+    and seg.starts_at=b.arrival_at and seg.ends_at=b.departure_at and seg.retired_at is null),
+  'a new reservation and its room segment are recorded after the historical source checkout was inspected');
+select is((select to_jsonb(h) from stranded_checkout_history h),(select to_jsonb(h) from history_before_booking h),
+  'new booking preserves the original obligation, target, submission, inspection audit, earnings and payment results');
 set constraints private.stay_segment_checkout_obligation_validate, public.stay_segment_checkout_target_validate immediate;
 select * from finish();
 rollback;

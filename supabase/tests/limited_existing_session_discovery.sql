@@ -71,6 +71,16 @@ insert into limited_session_caller_extensions values
   ('public.acquire_operation_lifecycle_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)','public.acquire_operation_lifecycle_admission','fresh','v','service-only'),
   ('public.acquire_operation_offline_resolution_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)','public.acquire_operation_offline_resolution_admission','fresh','v','service-only'),
   ('public.complete_operation_offline_resolution_admission(uuid,text,uuid,uuid,text,uuid,text)','public.complete_operation_offline_resolution_admission','fresh','v','service-only');
+-- #678 adds one service-only write with a fresh administrator session check.
+insert into limited_session_caller_extensions values
+  ('public.confirm_room_initial_readiness(uuid,uuid,uuid,bigint,boolean,text,text)','public.confirm_room_initial_readiness','fresh','v','service-only');
+select ok(case when to_regprocedure('private.room_cleanliness_state(uuid,timestamptz)') is null then
+    to_regprocedure('public.confirm_room_initial_readiness(uuid,uuid,uuid,bigint,boolean,text,text)') is null
+  else exists(select 1 from pg_proc p
+    where p.oid=to_regprocedure('public.confirm_room_initial_readiness(uuid,uuid,uuid,bigint,boolean,text,text)')
+      and strpos(regexp_replace(p.prosrc,'[[:space:]]','','g'),
+        'private.assert_attempt_actor_session_fresh(p_actor_profile_id,p_session_id,true)')>0)
+  end,'#678 installs the exact initial-readiness command with fresh administrator mode');
 select ok((to_regprocedure('public.preview_room_ready_correction(uuid,uuid,uuid,text)') is null
     and to_regprocedure('public.apply_room_ready_correction(uuid,uuid,uuid,bigint,text,timestamptz,timestamptz,boolean,boolean,boolean,text,text,text)') is null)
   or (to_regprocedure('public.preview_room_ready_correction(uuid,uuid,uuid,text)') is not null

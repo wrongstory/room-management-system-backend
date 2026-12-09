@@ -53,6 +53,24 @@ $$;
 revoke all on function private.stay_segment_checkout_work_approved(uuid,timestamptz,uuid)
   from public,anon,authenticated,service_role;
 
+-- Older segment checkouts can still be materialized after an approved re-clean.
+-- Reservation and room-move commands both recalculate cleaning deadlines here.
+-- Extend only the segment loop's post-lock terminal check, preserving the
+-- public checkout loop and its separate assignment and revision safeguards.
+do $segment_deadline$ declare
+  definition text;
+  terminal_check constant text := 'if target.id is null or target.status in(''approved'',''cancelled'') then continue; end if;';
+begin
+  definition:=pg_get_functiondef('private.refresh_checkout_due_at(uuid,uuid)'::regprocedure);
+  if cardinality(string_to_array(definition,terminal_check))<>2 then
+    raise exception 'SEGMENT_CHECKOUT_DEADLINE_DEFINITION_CHANGED';
+  end if;
+  execute replace(definition,terminal_check,terminal_check || $guard$
+    if target.status='rejected' and private.stay_segment_checkout_work_approved(item.id,statement_timestamp(),null) then
+      continue;
+    end if;$guard$);
+end $segment_deadline$;
+
 -- Keep the original direct approval, decisions, payment and command receipt in
 -- their existing transaction. Only a newly approved inspection re-clean needs
 -- to close a segment obligation through its ancestor instead of its own FK.
