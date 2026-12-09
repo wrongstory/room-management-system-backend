@@ -277,7 +277,7 @@ insert into private.notification_event_catalog(
     'admin.assignment_decider',true,true,'inspection_reclean_recovered','cleaningTarget',
     'assignment_reassignment_required','room'),
   ('inspection.rejected_reclean_pending','cleaning_inspection_rejected','inspection_decision',
-    'maid.inspection_subject',false,false,'none','submission','cleaning_inspection_rejected','room');
+    'maid.inspection_subject',false,true,'none','submission','cleaning_inspection_rejected','room');
 
 alter function private.notification_source_is_valid(text,uuid,uuid,text,uuid,uuid,uuid)
   rename to notification_source_before_inspection_reclean_recovery;
