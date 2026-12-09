@@ -71,6 +71,22 @@ describe('historical upgrade notification catalog compatibility', () => {
     expect(upgradeHistorySnapshotSql(shape, 170, true)).toContain("t.event_family<>'payroll.performer_corrected'");
   });
   it('allows only the exact recovery families after migration177 without changing old catalog rows', () => {
+    const migrationSource = readFileSync(new URL(
+      '../supabase/migrations/20261209141100_inspection_reclean_recovery.sql', import.meta.url), 'utf8');
+    const catalogInsert = migrationSource.match(
+      /insert into private\.notification_event_catalog\([^)]*\)\s*values([^;]+);/u)?.[1];
+    const pushPolicy = readFileSync(new URL(
+      '../supabase/migrations/20261106010813_all_notification_device_push.sql', import.meta.url), 'utf8');
+    expect(pushPolicy).toContain('constraint notification_all_families_push_eligible check (push_eligible)');
+    for (const row of recoveryRows) {
+      expect(row.push_eligible).toBe(true);
+      const tuple = [
+        `'${row.event_family}'`, `'${row.category}'`, `'${row.source_entity_kind}'`,
+        `'${row.recipient_capability}'`, String(row.requires_action), 'true', `'${row.resolver_kind}'`,
+        `'${row.deep_link_kind}'`, `'${row.group_family}'`, `'${row.group_scope_kind}'`,
+      ];
+      expect(catalogInsert?.replace(/\s/g, '')).toContain(`(${tuple.join(',')})`);
+    }
     const before = cumulativeBefore(), prior = [...cumulativeAfter(), performer], after = [...prior, ...recoveryRows];
     for (const validate of [assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog]) {
       expect(() => validate(before, after, 176)).toThrow();
