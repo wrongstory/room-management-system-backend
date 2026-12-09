@@ -50,7 +50,7 @@ const preservedSnapshot = () => JSON.parse(sql(`select json_build_object(
   select 'case' tag,(to_jsonb(t)-'manual_penalty_reason')::text data from public.complaint_cases t union all
   select 'decision',row_to_json(t)::text from public.complaint_decisions t union all
   select 'response',row_to_json(t)::text from public.complaint_maid_responses t union all
-  select 'event',row_to_json(t)::text from public.complaint_case_events t union all
+  select 'event',(to_jsonb(t)-'administrative_close_reason_code')::text from public.complaint_case_events t union all
   select 'audit',row_to_json(t)::text from public.audit_events t union all
   select 'receipt',row_to_json(t)::text from private.command_executions t union all
   select 'notice',row_to_json(t)::text from public.notifications t union all
@@ -76,6 +76,8 @@ try {
     '91→92 preserves exact complaint cases, decisions, responses, events, audit, receipts and notification history');
   assert.equal(sql('select count(*) from public.complaint_cases where manual_penalty_reason is not null;'), '0',
     'Installing manual penalties leaves the new reason field empty on every existing complaint');
+  assert.equal(sql('select count(*) from public.complaint_case_events where administrative_close_reason_code is not null;'), '0',
+    'Installing administrative closure leaves the new reason field empty on every existing event');
   assert.equal(sql('select count(*) from private.complaint_response_attention_events;'), '0',
     'Installing version 92 never backfills historical attention evidence');
   assert.equal(sql("select count(*) from public.notifications where event_family='complaint.response_attention_admin';"), '0',
