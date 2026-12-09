@@ -183,7 +183,7 @@ try {
   const sourceLine = error instanceof Error ? error.stack?.match(/test-assignment-reservation-schedule-upgrade\.mjs:(\d+):\d+/)?.[1] : null;
   console.error(`Assignment schedule upgrade FAIL: ${JSON.stringify({ phase,
     kind: error instanceof assert.AssertionError ? 'ASSERTION_FAILED' : 'VALIDATION_FAILED',
-    impactContractCode: /^LEGACY_IMPACT_((committableDrafts|blockedDrafts|remainingUnassignedTargets)_(ARRAY|COUNT|MEMO_NULL|UNASSIGNED_MEMO|ORIGINAL_FIELDS)|TOP_LEVEL_FIELDS)$/.test(error?.message ?? '') ? error.message : null,
+    impactContractCode: /^LEGACY_IMPACT_((committableDrafts|blockedDrafts|remainingUnassignedTargets)_(ARRAY|COUNT|MEMO_NULL|UNASSIGNED_MEMO|RECLEAN_REASON_NULL|ORIGINAL_FIELDS)|TOP_LEVEL_FIELDS)$/.test(error?.message ?? '') ? error.message : null,
     sourceLine: sourceLine ? Number(sourceLine) : null })}`);
   process.exitCode = 1;
 } finally {

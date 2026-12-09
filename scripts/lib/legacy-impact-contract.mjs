@@ -4,8 +4,8 @@ export const impactMetadataKeys = ['cleaningKind', 'sourceKind', 'roomTypeSnapsh
   'roomTypeName', 'elevatorZone', 'feeSnapshot', 'originalServiceDate', 'effectiveServiceDate',
   'rolloverCount', 'rolloverReason', 'canCancel', 'cancelReasonCode'];
 const collections = ['committableDrafts', 'blockedDrafts', 'remainingUnassignedTargets'];
-// This pre140 fixture has no memo. Validate its exact additive contract before
-// projecting to the old response; never discard arbitrary new keys or values.
+// These historical fixtures have no memo or inspection rework. Validate the
+// expected new fields before projecting to the historical response.
 export function assertLegacyImpactRows(before, after, { baselineHasMetadata = false } = {}) {
   if (baselineHasMetadata) {
     const header = value => Object.fromEntries(Object.entries(value).filter(([key]) => !collections.includes(key)));
@@ -16,12 +16,14 @@ export function assertLegacyImpactRows(before, after, { baselineHasMetadata = fa
     if (!Array.isArray(before[collection]) || !Array.isArray(after[collection])) fail('ARRAY');
     if (before[collection].length !== after[collection].length) fail('COUNT');
     const projected = after[collection].map(row => {
+      if (row.recleanAssignmentBlockReason !== null) fail('RECLEAN_REASON_NULL');
       const assigned = row.assignmentId != null && row.assignmentId !== '';
       if (assigned) {
         if (!Object.hasOwn(row, 'instructionMemo') || row.instructionMemo !== null) fail('MEMO_NULL');
       } else if (Object.hasOwn(row, 'instructionMemo')) fail('UNASSIGNED_MEMO');
       return Object.fromEntries(Object.entries(row).filter(([key]) =>
-        (baselineHasMetadata || !impactMetadataKeys.includes(key)) && !(assigned && key === 'instructionMemo')));
+        (baselineHasMetadata || !impactMetadataKeys.includes(key))
+        && !(assigned && key === 'instructionMemo') && key !== 'recleanAssignmentBlockReason'));
     });
     if (!isDeepStrictEqual(projected, before[collection])) fail('ORIGINAL_FIELDS');
   }
