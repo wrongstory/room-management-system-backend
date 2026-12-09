@@ -1,3 +1,10 @@
+## 미사용 객실 입실과 관리자 준비 확인 (#678 개발 후보)
+
+- 오늘 객실의 현재 입실 가능 여부는 서버의 `allocationReady`와, 해당 예약에 대해 평가된 경우 `arrival.checkInReady`를 사용한다. 프런트에서 청소·투숙 건수를 빼거나 과거 배정·반려 이력으로 입실 가능 여부를 덮어쓰지 않는다.
+- 오늘 객실 목록·상세의 `initialReadinessStatus`가 `FIRST_USE_READY`면 실제 사용 전인 방이다. 관리자 확인 버튼을 표시하지 않는다. `NEEDS_CONFIRMATION`이면 사용 이력이 있고 청소 증거가 없는 공실이므로 권한 있는 관리자에게 ‘현장 확인 후 입실 준비 완료’ 동작을 제공한다. `CONFIRMED`는 확인이 기록된 상태이고 `NOT_APPLICABLE`과 과거·미래 조회의 `null`에는 해당 동작이 없다. 이 필드는 청결 근거의 종류를 나타낸다. 다른 객실 차단 사유는 계속 표시한다.
+- 관리자 확인은 `POST /v1/rooms/{roomId}/initial-readiness/confirm`에 최신 `expectedRoomVersion`, `confirmed: true`, `Idempotency-Key`를 보낸다. 응답 후 같은 객실과 당일 예약을 다시 읽는다. 준비 확인 자체는 실제 입실 처리 시각이 아니다. 검수 대기 건 또는 수익 항목도 생성하지 않는다.
+- 배포 전에는 새 동작을 활성화하지 않는다. 추적 이슈는 [백엔드 #678](https://github.com/wrongstory/room-management-system-backend/issues/678)과 [프런트 #433](https://github.com/makee-ham/room-management-system/issues/433)이다.
+
 ## 배정 목록·객실 현황 성능 개선 후보 (#675)
 
 관리자 배정 반영 영향, 오늘·내일 배정 목록, 객실 현황의 조회 비용을 줄이는 백엔드 개발 후보입니다. 요청 경로와 본문, 응답 필드, 정렬, 표시 권한이 같아 프런트에서 전환할 기능 플래그는 없습니다.

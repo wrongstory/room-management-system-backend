@@ -1,5 +1,12 @@
 import { roomRecoveryCandidates } from "../../../src/modules/rooms/room-recovery-candidates.ts";
 import {
+  parseRoomInitialReadinessInput,
+  parseRoomInitialReadinessReceipt,
+  parseRoomInitialReadinessStatus,
+  roomInitialReadinessErrors,
+  type RoomInitialReadinessStatus,
+} from "../../../src/modules/rooms/room-initial-readiness-contract.ts";
+import {
   feeRoomTypeId,
   parseRoomTypeFeeInput,
   parseRoomTypeFeeResult,
@@ -111,6 +118,7 @@ interface RoomProjectionRow {
   occupancy_status: RoomOccupancyStatus;
   reservation_lifecycle: RoomReservationLifecycle;
   readiness_status: RoomReadinessStatus;
+  initial_readiness_status?: unknown;
   primary_display_status: RoomPrimaryDisplayStatus;
   canonical_primary_display_status: RoomPrimaryDisplayStatus;
   display_status_override: RoomPrimaryDisplayStatus | null;
@@ -151,6 +159,7 @@ export interface RoomProjection {
   occupancyStatus: RoomOccupancyStatus;
   reservationLifecycle: RoomReservationLifecycle;
   readinessStatus: RoomReadinessStatus;
+  initialReadinessStatus: RoomInitialReadinessStatus | null;
   primaryDisplayStatus: RoomPrimaryDisplayStatus;
   canonicalPrimaryDisplayStatus: RoomPrimaryDisplayStatus;
   displayStatusOverride: RoomPrimaryDisplayStatus | null;
@@ -194,6 +203,9 @@ export function toRoomProjection(row: RoomProjectionRow): RoomProjection {
     occupancyStatus: row.occupancy_status,
     reservationLifecycle: row.reservation_lifecycle,
     readinessStatus: row.readiness_status,
+    initialReadinessStatus: parseRoomInitialReadinessStatus(
+      row.initial_readiness_status,
+    ),
     primaryDisplayStatus: row.primary_display_status,
     canonicalPrimaryDisplayStatus: row.canonical_primary_display_status,
     displayStatusOverride: row.display_status_override,
@@ -499,9 +511,8 @@ async function requestHash(value: unknown): Promise<string> {
 export function roomDatabaseError(
   error: { message?: string } | null,
 ): EdgeError {
-  const correctionError = roomReadyErrors.find(([code]) =>
-    error?.message?.includes(code)
-  );
+  const correctionError = [...roomReadyErrors, ...roomInitialReadinessErrors]
+    .find(([code]) => error?.message?.includes(code));
   if (correctionError) {
     return new EdgeError(
       correctionError[1],
@@ -1728,6 +1739,48 @@ function roomReadyContractEdgeError(error: unknown): unknown {
     );
   }
   return error;
+}
+
+export async function confirmRoomInitialReadiness(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+  rawRoomId: string,
+) {
+  requireRoomAdmin(actor);
+  const roomId = uuidValue(rawRoomId, "roomId").toLowerCase();
+  try {
+    if (new URL(request.url).search) {
+      throw new Error("ROOM_INITIAL_READINESS_INVALID_INPUT");
+    }
+    const body = parseRoomInitialReadinessInput(await readJsonBody(request));
+    const { data, error } = await clients.admin.rpc(
+      "confirm_room_initial_readiness",
+      {
+        p_actor_profile_id: actor.profileId,
+        p_session_id: verifiedRequestSessionId(request),
+        p_room_id: roomId,
+        p_expected_room_version: body.expectedRoomVersion,
+        p_confirmed: body.confirmed,
+        p_idempotency_key: idempotencyKey(request),
+        p_request_hash: await requestHash({ roomId, ...body }),
+      },
+    );
+    if (error) throw roomDatabaseError(error);
+    return parseRoomInitialReadinessReceipt(
+      data,
+      roomId,
+      body.expectedRoomVersion,
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      roomInitialReadinessErrors.some(([code]) => code === error.message)
+    ) {
+      throw roomDatabaseError(error);
+    }
+    throw error;
+  }
 }
 
 export async function previewRoomReadyCorrection(

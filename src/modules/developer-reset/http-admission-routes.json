@@ -1645,5 +1645,20 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "MANUAL_PAYROLL_ADDITION_658"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/rooms/{roomId}/initial-readiness/confirm",
+    "routeId": "confirmRoomInitialReadiness",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "confirm_room_initial_readiness",
+    "commandName": "room.initial_readiness.confirm",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "ROOM_INITIAL_READINESS_678"
   }
 ]
