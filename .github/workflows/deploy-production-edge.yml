@@ -134,3 +134,36 @@ jobs:
             }
           }
           JS
+
+  tag:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the verified production release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repository="repos/$GITHUB_REPOSITORY"
+          tag="v$EXPECTED_RELEASE"
+          current_main=$(gh api "$repository/git/ref/heads/main" --jq '.object.sha')
+          [[ "$current_main" == "$EXPECTED_MAIN_SHA" ]]
+
+          if lookup=$(gh api "$repository/git/ref/tags/$tag" 2>&1); then
+            target=$(jq -er '.object | select(.type == "commit" or .type == "tag") | .sha' <<< "$lookup")
+            if [[ "$(jq -er '.object.type' <<< "$lookup")" == tag ]]; then
+              target=$(gh api "$repository/git/tags/$target" --jq '.object | select(.type == "commit") | .sha')
+            fi
+            if [[ "$target" != "$EXPECTED_MAIN_SHA" ]]; then
+              echo "Release tag $tag points to a different commit" >&2
+              exit 1
+            fi
+            echo "Release tag $tag already points to $EXPECTED_MAIN_SHA"
+          elif grep -Eq '^gh: .*\(HTTP 404\)$' <<< "$lookup"; then
+            gh api --method POST "$repository/git/refs" -f ref="refs/tags/$tag" -f sha="$EXPECTED_MAIN_SHA" --jq '.ref'
+          else
+            printf '%s\n' "$lookup" >&2
+            exit 1
+          fi
