@@ -939,6 +939,21 @@
   },
   {
     "method": "POST",
+    "path": "/v1/complaints/{complaintId}/administrative-close",
+    "routeId": "administrativelyCloseComplaint",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "administratively_close_complaint_case",
+    "commandName": "complaint.administrative_close",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "COMPLAINT_ADMINISTRATIVE_CLOSE"
+  },
+  {
+    "method": "POST",
     "path": "/v1/complaints/{complaintId}/corrections",
     "routeId": "correctComplaintDecision",
     "kind": "BUSINESS_WRITE",
@@ -1660,5 +1675,20 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "ROOM_INITIAL_READINESS_678"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/assignments/{cleaningTargetId}/reclean-recovery",
+    "routeId": "resolveInspectionRecleanRecovery",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "resolve_inspection_reclean_recovery",
+    "commandName": "assignment.inspection_reclean_recovery",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "INSPECTION_RECLEAN_RECOVERY"
   }
 ]

@@ -19,5 +19,6 @@ export function upgradeHistorySnapshotSql(
 
 export const APPROVED_PERFORMER_NOTIFICATION_ROW: Readonly<Record<string, string | number | boolean>>;
 export const APPROVED_AVAILABILITY_NOTIFICATION_ROWS: ReadonlyArray<Readonly<Record<string, string | number | boolean>>>;
+export const APPROVED_INSPECTION_RECOVERY_NOTIFICATION_ROWS: ReadonlyArray<Readonly<Record<string, string | number | boolean>>>;
 
 export const APPROVED_ALL_PUSH_FAMILIES: ReadonlyArray<string>;

@@ -910,6 +910,7 @@ erDiagram
     uuid complaint_case_id FK
     text event_type
     bigint case_version
+    text administrative_close_reason_code
   }
   COMPLAINT_COMPENSATION_DECISIONS {
     uuid id PK

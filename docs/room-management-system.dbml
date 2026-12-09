@@ -1416,6 +1416,7 @@ Table public.complaint_case_events {
   id bigint [pk, increment]
   complaint_case_id uuid [not null]
   event_type text [not null]
+  administrative_close_reason_code text [note: 'A decided-to-closed event records the original maid account as inactive or departed without a maid response.']
   from_status text
   to_status text [not null]
   case_version bigint [not null]

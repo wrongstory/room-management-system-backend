@@ -572,7 +572,16 @@ export class RoomPinSheetSyncWorker {
       return result;
     }
   }
-  async run(): Promise<RoomPinSheetSyncResult> {
+  async runChanges(): Promise<void> {
+    const first = await this.run(true);
+    if (
+      first.claimed === ROOM_PIN_SHEET_SYNC_BATCH_LIMIT &&
+      first.blocked === 0 &&
+      !first.busy && first.retrying === 0
+    ) await this.run(true);
+  }
+
+  async run(incrementalOnly = false): Promise<RoomPinSheetSyncResult> {
     if (this.#operationAdmission) {
       return withPinIncrementalOperationAdmission(
         {
@@ -613,43 +622,45 @@ export class RoomPinSheetSyncWorker {
       const targetIdentityDigest = await roomPinSheetTargetDigest(
         approvedTarget,
       );
-      const fullClaimed = object(
-        await this.#rpc(
-          "claim_room_pin_sheet_full_resync",
-          {
-            p_claim_id: claimId,
-            p_expected_environment: this.#cryptoConfig.environment,
-            p_expected_project_ref: this.#cryptoConfig.projectRef,
-            p_expected_target_identity_digest: targetIdentityDigest,
-          },
-          providerDeadline,
-        ),
-      );
-      const fullStatus = text(fullClaimed.status, /^[a-z_]{2,40}$/);
-      fence = integer(fullClaimed.leaseFence, 0);
-      if (fullStatus === "busy") {
-        result.busy = true;
-        return result;
-      }
-      if (fullStatus === "operator_blocked") {
-        result.blocked = 1;
-        return result;
-      }
-      if (fullStatus === "claimed") {
-        const operation = fullResyncOperation(fullClaimed.operation);
-        if (operation.leaseFence !== fence || fence < 1) return failed();
-        return await this.#runFullResync(
-          operation,
-          claimId,
-          fence,
-          result,
-          providerDeadline,
-          settleDeadline,
-          runDeadline,
+      if (!incrementalOnly) {
+        const fullClaimed = object(
+          await this.#rpc(
+            "claim_room_pin_sheet_full_resync",
+            {
+              p_claim_id: claimId,
+              p_expected_environment: this.#cryptoConfig.environment,
+              p_expected_project_ref: this.#cryptoConfig.projectRef,
+              p_expected_target_identity_digest: targetIdentityDigest,
+            },
+            providerDeadline,
+          ),
         );
+        const fullStatus = text(fullClaimed.status, /^[a-z_]{2,40}$/);
+        fence = integer(fullClaimed.leaseFence, 0);
+        if (fullStatus === "busy") {
+          result.busy = true;
+          return result;
+        }
+        if (fullStatus === "operator_blocked") {
+          result.blocked = 1;
+          return result;
+        }
+        if (fullStatus === "claimed") {
+          const operation = fullResyncOperation(fullClaimed.operation);
+          if (operation.leaseFence !== fence || fence < 1) return failed();
+          return await this.#runFullResync(
+            operation,
+            claimId,
+            fence,
+            result,
+            providerDeadline,
+            settleDeadline,
+            runDeadline,
+          );
+        }
+        if (fullStatus !== "empty") return failed();
+        fence = 0;
       }
-      if (fullStatus !== "empty") return failed();
-      fence = 0;
       const claimed = object(
         await this.#rpc(
           "claim_room_pin_sheet_sync",

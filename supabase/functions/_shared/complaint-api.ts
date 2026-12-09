@@ -1,4 +1,5 @@
 import { normalizeReasonText } from "../../../src/lib/normalized-reason.ts";
+import { isComplaintAdministrativeCloseReason } from "../../../src/modules/complaints/complaint-administrative-close.ts";
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import {
   complaintSourcePage,
@@ -202,6 +203,11 @@ export function complaintReworkDecisionProjection(
     decidedAt: time(r.decidedAt),
   };
 }
+function administrativeCloseReason(value: unknown) {
+  if (!isComplaintAdministrativeCloseReason(value)) throw dbError(null);
+  return value;
+}
+
 function projection(v: unknown) {
   const r = object(v);
   const manual = r.category === "manual_penalty";
@@ -220,6 +226,9 @@ function projection(v: unknown) {
     ].includes(String(r.status))
   ) throw dbError(null);
   const sourceId = manual ? nullableUuid : uuid;
+  const closure = r.administrativeClosure === undefined
+    ? undefined
+    : object(r.administrativeClosure);
   return {
     id: uuid(r.id),
     roomId: sourceId(r.roomId),
@@ -241,6 +250,20 @@ function projection(v: unknown) {
     currentDecision: decisionProjection(r.currentDecision),
     maidResponse: responseProjection(r.maidResponse),
     reworkDecision: complaintReworkDecisionProjection(r.reworkDecision),
+    ...(r.administrativeCloseEligibleReasonCode === undefined ? {} : {
+      administrativeCloseEligibleReasonCode: administrativeCloseReason(
+        r.administrativeCloseEligibleReasonCode,
+      ),
+    }),
+    ...(closure === undefined ? {} : {
+      administrativeClosure: {
+        reasonCode: administrativeCloseReason(closure.reasonCode),
+        occurredAt: time(closure.occurredAt),
+        ...(closure.actorProfileId === undefined ? {} : {
+          actorProfileId: uuid(closure.actorProfileId),
+        }),
+      },
+    }),
   };
 }
 function historyProjection(v: unknown) {
@@ -287,6 +310,14 @@ function historyProjection(v: unknown) {
   if (r.compensationDecisionId !== undefined) {
     event.compensationDecisionId = uuid(r.compensationDecisionId);
   }
+  if (eventType === "closed" && r.administrativeCloseReasonCode !== undefined) {
+    event.administrativeCloseReasonCode = administrativeCloseReason(
+      r.administrativeCloseReasonCode,
+    );
+    if (r.actorProfileId !== undefined) {
+      event.actorProfileId = uuid(r.actorProfileId);
+    }
+  }
   return event;
 }
 export function dbError(error: { message?: string } | null) {
@@ -317,6 +348,16 @@ export function dbError(error: { message?: string } | null) {
       "본인 청소의 컴플레인만 처리할 수 있습니다.",
     ],
     ["COMPLAINT_NOT_FOUND", 404, "컴플레인을 찾을 수 없습니다."],
+    [
+      "INVALID_COMPLAINT_ADMINISTRATIVE_CLOSE_REASON",
+      400,
+      "관리자 종결 사유를 확인해 주세요.",
+    ],
+    [
+      "COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE",
+      409,
+      "원 담당 메이드의 현재 계정 상태를 확인해 주세요.",
+    ],
     [
       "INVALID_MANUAL_MAID_PENALTY_TARGET",
       400,
@@ -467,7 +508,12 @@ async function command(
       }),
     }),
   );
-  if (type === "complaint.manual_penalty") return projection(result);
+  if (
+    type === "complaint.manual_penalty" ||
+    type === "complaint.administrative_close"
+  ) {
+    return projection(result);
+  }
   return projection(
     await rpc(clients, "get_complaint_case", {
       p_actor_profile_id: actor.profileId,
@@ -486,12 +532,13 @@ export function complaintPath(
     | "decision"
     | "response"
     | "close"
+    | "administrative-close"
     | "corrections"
     | "rework";
 } | null {
   if (path === "/v1/complaints/sources") return null;
   const m = path.match(
-    /^\/v1\/complaints\/([^/]+)(?:\/(history|review|decision|response|close|corrections|rework))?$/,
+    /^\/v1\/complaints\/([^/]+)(?:\/(history|review|decision|response|close|administrative-close|corrections|rework))?$/,
   );
   if (!m) return null;
   return { complaintId: uuid(m[1]), kind: (m[2] ?? "detail") as "detail" };
@@ -708,7 +755,14 @@ export async function mutateComplaint(
   clients: EdgeClients,
   actor: EdgeActor,
   id: string,
-  kind: "review" | "decision" | "response" | "close" | "corrections" | "rework",
+  kind:
+    | "review"
+    | "decision"
+    | "response"
+    | "close"
+    | "administrative-close"
+    | "corrections"
+    | "rework",
 ) {
   noQuery(request);
   const body = await readJsonBody(request);
@@ -800,6 +854,23 @@ export async function mutateComplaint(
     );
   }
   admin(actor);
+  if (kind === "administrative-close") {
+    exact(body, ["expectedVersion", "reasonCode"]);
+    if (!isComplaintAdministrativeCloseReason(body.reasonCode)) invalid();
+    return command(
+      request,
+      clients,
+      actor,
+      "administratively_close_complaint_case",
+      "complaint.administrative_close",
+      {
+        complaintId: id,
+        expectedVersion: version(body.expectedVersion),
+        reasonCode: body.reasonCode,
+      },
+      verifiedRequestSessionId(request),
+    );
+  }
   if (kind === "decision" || kind === "corrections") {
     exact(body, [
       "expectedVersion",

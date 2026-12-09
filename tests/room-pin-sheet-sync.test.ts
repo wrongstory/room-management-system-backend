@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClients } from "../src/lib/supabase.js";
 import { SupabaseRoomPinSheetOperationsService } from "../src/modules/rooms/room-pin-sheet-operations.service.js";
 import {
@@ -145,20 +145,28 @@ describe("room PIN Sheet full resync acceptance", () => {
       accessToken: `verified.${session}.signature`, mustChangePassword: false, role: "admin" as const,
     };
     let roomCount: unknown;
-    const clients = { admin: { rpc: async () => ({
+    const rpc = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({
       data: { status: "pending", roomCount, version: 4 }, error: null,
-    }) } } as unknown as SupabaseClients;
+    }));
+    const clients = { admin: { rpc } } as unknown as SupabaseClients;
     const service = new SupabaseRoomPinSheetOperationsService(clients, {
       target: LOCAL_ROOM_PIN_SHEET_TARGET, serviceAccount: account, crypto: config,
     });
     for (roomCount of [1, 121, 137]) {
-      await expect(service.requestFullResync(actor, 4, "synthetic-full-resync"))
+      await expect(service.requestFullResync(actor, 4, "synthetic-full-resync", "full"))
         .resolves.toEqual({ status: "pending", roomCount, version: 4 });
     }
     for (roomCount of [undefined, "121", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-      await expect(service.requestFullResync(actor, 4, "synthetic-full-resync"))
+      await expect(service.requestFullResync(actor, 4, "synthetic-full-resync", "full"))
         .rejects.toMatchObject({ code: "ROOM_PIN_SHEET_OPERATION_FAILED" });
     }
+    expect(rpc.mock.calls.every(([name]) => name === "request_room_pin_sheet_full_resync")).toBe(true);
+    const fullHash = rpc.mock.calls[0]?.[1].p_request_hash;
+    roomCount = 0;
+    await expect(service.requestFullResync(actor, 4, "synthetic-full-resync"))
+      .resolves.toEqual({ status: "pending", roomCount: 0, version: 4 });
+    expect(rpc.mock.lastCall?.[0]).toBe("request_room_pin_sheet_changes");
+    expect(rpc.mock.lastCall?.[1].p_request_hash).not.toBe(fullHash);
   });
 });
 
@@ -210,6 +218,12 @@ describe("room PIN Sheet sync worker", () => {
     expect(JSON.stringify(value.calls)).not.toContain("101-1234");
     expect(JSON.stringify(value.worker)).toBe("{}");
     expect(JSON.stringify(value.worker)).not.toContain(config.key);
+  });
+  it("runs a button-triggered update without claiming a full board", async () => {
+    const { worker, calls } = await setup();
+    expect(await worker.run(true)).toMatchObject({ claimed: 1, projected: 1 });
+    expect(calls[0]?.name).toBe("claim_room_pin_sheet_sync");
+    expect(calls.some(call => call.name === "claim_room_pin_sheet_full_resync")).toBe(false);
   });
   it("settles exact current without authorizing a provider write", async () => {
     const value = await setup("current");

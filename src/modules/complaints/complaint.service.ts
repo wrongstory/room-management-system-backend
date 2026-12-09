@@ -3,6 +3,10 @@ import { AppError } from "../../lib/app-error.js";
 import { requestHash } from "../../lib/command.js";
 import type { SupabaseClients } from "../../lib/supabase.js";
 import { templateSessionId } from "../cleaning-templates/cleaning-template.service.js";
+import {
+  type ComplaintAdministrativeCloseReason,
+  isComplaintAdministrativeCloseReason,
+} from "./complaint-administrative-close.js";
 import { complaintSourcePage, type ComplaintSourceQuery } from "./complaint-inspection-sources.js";
 import {
   COMPLAINT_PAGE_DEFAULT,
@@ -56,6 +60,9 @@ export interface ComplaintDecisionCommand extends ComplaintCommand {
   penaltyScore: number;
   reworkRequired: boolean;
 }
+export interface ComplaintAdministrativeCloseCommand extends ComplaintCommand {
+  reasonCode: ComplaintAdministrativeCloseReason;
+}
 export interface ComplaintReworkCommand extends ComplaintCommand {
   complaintDecisionId: string;
   assigneeMaidProfileId: string;
@@ -95,6 +102,7 @@ export interface ComplaintService {
   ): Promise<unknown>;
   correct(actor: Actor, input: ComplaintDecisionCommand): Promise<unknown>;
   close(actor: Actor, input: ComplaintCommand): Promise<unknown>;
+  administrativeClose(actor: Actor, input: ComplaintAdministrativeCloseCommand): Promise<unknown>;
   rework(actor: Actor, input: ComplaintReworkCommand): Promise<unknown>;
 }
 
@@ -220,6 +228,11 @@ export function complaintReworkDecisionProjection(
     decidedAt: timestamp(r.decidedAt),
   };
 }
+function administrativeCloseReason(value: unknown) {
+  if (!isComplaintAdministrativeCloseReason(value)) throw complaintDatabaseError(null);
+  return value;
+}
+
 export function complaintProjection(value: unknown): Record<string, unknown> {
   const r = object(value);
   const status = text(r.status);
@@ -238,6 +251,9 @@ export function complaintProjection(value: unknown): Record<string, unknown> {
   )
     throw complaintDatabaseError(null);
   const sourceId = manual ? nullableUuid : uuid;
+  const closure = r.administrativeClosure === undefined
+    ? undefined
+    : object(r.administrativeClosure);
   return {
     id: uuid(r.id),
     roomId: sourceId(r.roomId),
@@ -259,6 +275,16 @@ export function complaintProjection(value: unknown): Record<string, unknown> {
     currentDecision: decision(r.currentDecision),
     maidResponse: response(r.maidResponse),
     reworkDecision: complaintReworkDecisionProjection(r.reworkDecision),
+    ...(r.administrativeCloseEligibleReasonCode === undefined ? {} : {
+      administrativeCloseEligibleReasonCode: administrativeCloseReason(r.administrativeCloseEligibleReasonCode),
+    }),
+    ...(closure === undefined ? {} : {
+      administrativeClosure: {
+        reasonCode: administrativeCloseReason(closure.reasonCode),
+        occurredAt: timestamp(closure.occurredAt),
+        ...(closure.actorProfileId === undefined ? {} : { actorProfileId: uuid(closure.actorProfileId) }),
+      },
+    }),
   };
 }
 function historyProjection(value: unknown): Record<string, unknown> {
@@ -302,6 +328,10 @@ function historyProjection(value: unknown): Record<string, unknown> {
     event.maidResponse = response(r.maidResponse);
   if (r.compensationDecisionId !== undefined)
     event.compensationDecisionId = uuid(r.compensationDecisionId);
+  if (eventType === "closed" && r.administrativeCloseReasonCode !== undefined) {
+    event.administrativeCloseReasonCode = administrativeCloseReason(r.administrativeCloseReasonCode);
+    if (r.actorProfileId !== undefined) event.actorProfileId = uuid(r.actorProfileId);
+  }
   return event;
 }
 
@@ -323,6 +353,8 @@ export function complaintDatabaseError(
       "본인 청소의 컴플레인만 조회하거나 응답할 수 있습니다.",
     ],
     ["COMPLAINT_NOT_FOUND", 404, "컴플레인을 찾을 수 없습니다."],
+    ["INVALID_COMPLAINT_ADMINISTRATIVE_CLOSE_REASON", 400, "관리자 종결 사유를 확인해 주세요."],
+    ["COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE", 409, "원 담당 메이드의 현재 계정 상태를 확인해 주세요."],
     ["INVALID_MANUAL_MAID_PENALTY_TARGET", 400, "활성 메이드 계정을 선택해 주세요."],
     ["INVALID_MANUAL_MAID_PENALTY", 400, "벌점과 사유를 확인해 주세요."],
     ["INVALID_COMPLAINT_CATEGORY", 400, "컴플레인 분류가 올바르지 않습니다."],
@@ -541,7 +573,8 @@ export class SupabaseComplaintService implements ComplaintService {
         p_request_hash: requestHash(fingerprint),
       }),
     );
-    if (type === "complaint.manual_penalty") return complaintProjection(commandResult);
+    if (type === "complaint.manual_penalty" || type === "complaint.administrative_close")
+      return complaintProjection(commandResult);
     return complaintProjection(
       await this.rpc("get_complaint_case", {
         p_actor_profile_id: actor.profileId,
@@ -621,6 +654,16 @@ export class SupabaseComplaintService implements ComplaintService {
     return this.command(actor, "close_complaint_case", "complaint.close", {
       ...input,
     });
+  }
+  async administrativeClose(actor: Actor, input: ComplaintAdministrativeCloseCommand) {
+    admin(actor);
+    return this.command(
+      actor,
+      "administratively_close_complaint_case",
+      "complaint.administrative_close",
+      { ...input, complaintId: input.complaintId.toLowerCase() },
+      templateSessionId(actor.accessToken),
+    );
   }
   async rework(actor: Actor, input: ComplaintReworkCommand) {
     admin(actor);

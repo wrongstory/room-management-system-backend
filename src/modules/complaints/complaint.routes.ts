@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AppError } from "../../lib/app-error.js";
 import { normalizeReasonText } from "../../lib/normalized-reason.js";
+import { COMPLAINT_ADMINISTRATIVE_CLOSE_REASONS } from "./complaint-administrative-close.js";
 import { parseComplaintSourceQuery } from "./complaint-inspection-sources.js";
 import {
   assertComplaintResponseSize,
@@ -59,6 +60,10 @@ const manualPenalty = z.strictObject({
   expectedVersion: z.literal(0),
 });
 const command = z.object({ expectedVersion: expected }).strict();
+const administrativeClose = z.strictObject({
+  expectedVersion: expected,
+  reasonCode: z.enum(COMPLAINT_ADMINISTRATIVE_CLOSE_REASONS),
+});
 const decision = z
   .object({
     expectedVersion: expected,
@@ -214,6 +219,17 @@ export function createComplaintRoutes(
       });
     adminCommand("/:complaintId/review", "review");
     adminCommand("/:complaintId/close", "close");
+    app.post("/:complaintId/administrative-close", { preHandler: admin }, async (req) => {
+      exactQuery(req, []);
+      const { complaintId } = params.parse(req.params);
+      return send({
+        complaint: await service.administrativeClose(req.actor, {
+          complaintId,
+          ...administrativeClose.parse(req.body),
+          idempotencyKey: key(req),
+        }),
+      });
+    });
     app.post(
       "/:complaintId/rework",
       { preHandler: admin },

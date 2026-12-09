@@ -455,13 +455,13 @@ Deno.test("photo OpenAPI collection operations retain raw body boundary, CAS and
     "limited cannot read original ID",
   );
   assert(
-    Object.keys(document.paths).length === 178 &&
+    Object.keys(document.paths).length === 180 &&
       Object.values(document.paths).flatMap((item) =>
           Object.keys(item).filter((method) =>
             ["get", "post", "put", "patch", "delete"].includes(method)
           )
-        ).length === 194,
-    "combined source contract 178/194 (not hosted deployment)",
+        ).length === 196,
+    "combined candidate source contract 180/196",
   );
 });
 
@@ -687,7 +687,14 @@ Deno.test(
         }
       >
     >;
-    assert(complaintPaths.length === 11, "eleven exact complaint paths");
+    assert(complaintPaths.length === 12, "twelve exact complaint paths");
+    const administrativeClosure =
+      doc.paths["/v1/complaints/{complaintId}/administrative-close"].post;
+    assert(
+      administrativeClosure.operationId === "administrativelyCloseComplaint" &&
+        administrativeClosure["x-required-roles"].join(",") === "admin",
+      "administrative closure is an explicit admin command",
+    );
     const sources = doc.paths["/v1/complaints/sources"].get;
     assert(
       sources["x-required-roles"].join(",") === "admin",
@@ -730,6 +737,8 @@ Deno.test(
     for (
       const code of [
         "INVALID_COMPLAINT_REWORK",
+        "INVALID_COMPLAINT_ADMINISTRATIVE_CLOSE_REASON",
+        "COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE",
         "COMPLAINT_COMPENSATION_AMOUNT_INVALID",
         "COMPLAINT_REWORK_MAID_UNAVAILABLE",
         "COMPLAINT_REWORK_WINDOW_UNAVAILABLE",
@@ -2131,7 +2140,7 @@ Deno.test("room PIN OpenAPI keeps exact sensitive request and response contracts
   }
 });
 
-Deno.test("room PIN Sheet operator OpenAPI exposes only bounded status and fenced full resync", async () => {
+Deno.test("room PIN Sheet OpenAPI exposes bounded status, changes and explicit full recovery", async () => {
   const doc = await openApiResponse({}).json() as typeof openApiDocument;
   const status = doc.paths["/v1/room-pin-sheet-sync/status"].get;
   const command = doc.paths["/v1/room-pin-sheet-sync/full-resync"].post;
@@ -2169,8 +2178,14 @@ Deno.test("room PIN Sheet operator OpenAPI exposes only bounded status and fence
       doc.components.schemas.RoomPinSheetFullResyncAccepted.properties
         .roomCount,
     ) ===
-      JSON.stringify({ type: "integer", minimum: 1 }),
-    "a positive snapshot count without a fixed catalog size",
+      JSON.stringify({ type: "integer", minimum: 0 }),
+    "no pending change is a valid zero count",
+  );
+  assert(
+    doc.components.schemas.RoomPinSheetFullResyncRequest.properties.mode
+      .const ===
+      "full",
+    "full recovery has an explicit opt-in",
   );
   const auditTypes = doc.components.schemas.DeveloperAuditEventType.enum;
   assert(

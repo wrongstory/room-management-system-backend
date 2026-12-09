@@ -346,6 +346,14 @@ JSON operation9개를 검증했지만 raw binary upload 메서드 및 content bi
 
 ### 후속 scoped 인계 이력
 
+## 제한 계정의 앱 재시작 후 제출 (#641, 배포 후보)
+
+1. 기존 세션으로 `GET /v1/limited/attempts`를 조회하고 선택한 항목의 `attemptId`, `assignmentRevision`으로 `GET /v1/limited/attempts/{attemptId}?assignmentRevision=...`를 호출한다.
+2. 상세 응답의 `capability.kind`가 `upload_submit`이고 `allowedActions`에 `submit`이 있을 때만 최상위 `submissionRevision`을 읽는다. 0도 유효하다. 제출 요청의 `expectedRevision`에 이 값을 그대로 넣는다. 필드가 누락됐을 때는 제출을 보류한다. `assignmentRevision`과 `executionVersion`은 제출 버전을 대신할 수 없다.
+3. `finish_current`와 `evidence_upload` 응답에는 이 필드가 없다. `SUBMISSION_VERSION_CONFLICT`를 받으면 상세를 다시 조회하고 권한이 살아 있는지 확인한다. 성공 응답을 잃은 경우 기존 요청 본문·멱등 키로 재시도한다. 제출 성공 뒤에는 새 제출 권한이 종료된다.
+
+배포 순서는 통합 후보의 격리 DB 검증, 승인받은 운영 migration, API·Swagger 배포, 프런트 연결이다. 제한 계정의 신규 로그인과 사진 원본 조회 정책은 기존 계약을 따른다.
+
 ## 2026-10-03 #329 A안 handoff — 백엔드 구현 중
 
 제한 업무는 최초 제한 전환 당시의 유효·미폐기 로그인 세션으로만 재진입한다.
@@ -513,7 +521,7 @@ Reveal 응답은 `Cache-Control: no-store`이며 `credential`은 화면 메모�
 5. `GET /v1/photos/{photoId}/content`는 인증 proxy다. 공개URL이나 Drive ID를 저장하지 않고 no-store 응답을 영구 브라우저 cache에 넣지 않는다. limited 계정은 photoId=null이며 업로드 권한으로 원본을 읽을 수 없다. #383 신규 사진의 실제 Drive 이름은 서버가 날짜·유형·호실·고유 순번으로 구성한다. 새 client 필드는 필요 없으며 사진 ID/컬렉션 CAS 계약은 유지한다. 권한 검증 후 content 응답의 `Content-Disposition`은 서버 불변 이름을 UTF-8 `filename*`로 제공하고 legacy는 `photo.jpg|webp`를 유지한다. Drive 응답 이름/헤더는 그대로 전달하지 않는다. 개발 후보 계약이며 hosted 배포 여부는 [저장 이름 계약](./PHOTO_STORAGE_NAMES.md)을 확인한다.
 
 서버가 방향·metadata를 정리하고 300KiB 이하 JPEG/WebP output을 재검증하므로 프론트 압축 성공만으로 업로드 성공을 가정하지 않는다.
-408 PHOTO_BODY_TIMEOUT은 본문 수신 시간 초과, 413은 원문/출력 크기 또는 decoder 기술상한, 415는 MIME, 409는 CAS/작업·quota·KST clock 경계, 503은 provider/환경 준비 상태를 구분한다. 업로드 initial/retry 응답의 `quotaWarning:boolean`이 true면 용량 경고를 표시한다. Google raw 사용량은 제공하지 않는다.
+서버가 사진 본문을 읽기 시작한 뒤 처음 바이트를 받기까지 또는 마지막 바이트 이후 30초간 바이트를 받지 못하면 `408 PHOTO_BODY_TIMEOUT`을 반환한다. 청소 슬롯·컬렉션과 사후 특이사항 증빙 업로드에 적용한다. 413은 원문/출력 크기 또는 decoder 기술상한, 415는 MIME, 409는 CAS/작업·quota·KST clock 경계, 503은 provider/환경 준비 상태를 구분한다. `429 PHOTO_UPLOAD_RATE_LIMITED`의 `Retry-After: 60`은 분 단위 DB 제한의 재시도 대기 상한이다. 업로드 initial/retry 응답의 `quotaWarning:boolean`이 true면 용량 경고를 표시한다. Google raw 사용량은 제공하지 않는다.
 사진 accepted가 field_completed/전체 제출/검수/ready로 자동 전이되지 않는다. Python developer 운영 콘솔은 이 business upload/read API를 생성하거나 호출하지 않는다.
 
 ### #137 PIN Sheet 운영 source/bundle 배포, hosted Google 활성화 대기
@@ -908,3 +916,17 @@ slot projection, 명시된 역사 참조의 건수 진단이다. 실제 내용·
 오류 안내·요청 키 수명·복구 후 새 요청 UAT를 인계했다.
 공개 API 계약 변경은 없으며 운영 migration/계정 복구는 아직 실행하지 않았다.
 일반 응답 유실 재시도는 동일 키를 유지하고, 이번 실패 요청의 종료가 확인된 뒤에만 새 키를 쓴다.
+## Google Drive PIN 시트 업데이트 (#683)
+
+- 일반 업데이트 버튼은 기존 `POST /v1/room-pin-sheet-sync/full-resync`에 `{ expectedVersion }`과 `Idempotency-Key`를 보낸다. 202의 `sync.roomCount`는 미반영 객실 수이며 0이면 ‘업데이트할 객실이 없습니다’를 표시한다. 양수면 접수 건수로 표시하고 상태 조회로 처리 결과를 갱신한다.
+- 시트 전체 복구 메뉴에서만 `mode: "full"`을 명시한다. 일반 업데이트는 최신 PIN 변경이 대기 중인 객실의 행을 기존 동기화 작업으로 반영한다. 이전 쓰기의 결과가 불확실하면 서버의 409를 표시한다.
+
+
+
+### 재청소 최종 승인과 메이드 업무 조회 (#686)
+
+반려된 원청소와 이전 재청소는 `GET /v1/cleaning-history`에서 각 회차의 검수 상태와 사유를 조회한다. `GET /v1/assignments`의 메이드 기본 목록에는 최종 승인 회차가 현장 완료일 또는 검수 승인일에 포함된다. 카드의 `planningDate`와 `serviceDate`는 기존 날짜이므로, 이미 목록에 포함된 승인 회차를 프런트에서 해당 날짜 값으로 다시 제외하지 않는다.
+
+검수 승인 응답의 `earningId`와 청소 내역의 `earningTotalAmount`가 최종 승인으로 확정된 적립을 나타낸다. 재청소 배정 자체의 고정 기본료는 0원이고, 별도 재청소비 청구 없이 원청소 기본료를 한 번 적립한다. 과거 반려의 폭탄방 보너스는 승계하지 않는다. API 형식과 필드 이름은 기존과 같다.
+
+#686 소스의 DB 검증 및 운영 적용은 실행 전 승인이 필요하다. 테스트는 두 번 반려한 동일 객실의 최종 승인, 승인 재시도, 타 메이드 미노출, 현장 완료일 기준 적립 및 이전 반려의 이력 보존을 확인한다. 이미 승인된 운영 건의 적립은 마이그레이션과 별도로 심사한다. 운영 139호는 원청소 20,000원, 최종 승인 이력 및 적립·수동 추가 없음이 확인됐으며, 적용 직전 기존 원장과 주차 상태를 재대조하고 승인된 제출에만 원청소비 복구를 실행한다.
