@@ -1369,11 +1369,13 @@ insert into submission_results values
 update public.profiles set status='departed',deactivated_at=clock_timestamp() where id=pg_temp.pid(3);
 
 select public.create_reservation(pg_temp.pid(1),pg_temp.pid(6970),t.room_id,
-  clock_timestamp()+interval '20 minutes',clock_timestamp()+interval '2 days',
+  date_trunc('minute',statement_timestamp())+interval '20 minutes',
+  date_trunc('minute',statement_timestamp())+interval '2 days',
   2,null,r.state_version,'recovery-window-booking',repeat('e',64))
 from public.cleaning_targets t join public.rooms r on r.id=t.room_id where t.id=pg_temp.pid(320);
 select public.create_reservation(pg_temp.pid(1),pg_temp.pid(6971),t.room_id,
-  clock_timestamp()-interval '30 minutes',clock_timestamp()+interval '2 days',
+  date_trunc('minute',statement_timestamp())-interval '30 minutes',
+  date_trunc('minute',statement_timestamp())+interval '2 days',
   2,null,r.state_version,'recovery-occupied-booking',repeat('e',64))
 from public.cleaning_targets t join public.rooms r on r.id=t.room_id where t.id=pg_temp.pid(321);
 update public.reservations set actual_check_in_at=check_in_at where id=pg_temp.pid(6971);
