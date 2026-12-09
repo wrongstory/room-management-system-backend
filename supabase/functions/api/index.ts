@@ -184,6 +184,7 @@ import {
 import {
   applyRoomReadyCorrection,
   changeRoomMasterData,
+  confirmRoomInitialReadiness,
   correctRoomOccupancy,
   createRoomOperationBlock,
   getRoom,
@@ -439,6 +440,10 @@ async function handleApiRequestCore(
       ? path.slice(importPrefix.length)
       : "";
     if (catalogImport) corsHeaders["cache-control"] = "no-store";
+    const initialReadiness = request.method === "POST"
+      ? /^\/v1\/rooms\/([^/]+)\/initial-readiness\/confirm$/.exec(path)
+      : null;
+    if (initialReadiness) corsHeaders["cache-control"] = "no-store";
     const recoveryRoute = request.method === "GET"
       ? /^\/v1\/rooms\/([^/]+)\/pin-recovery$/.exec(path)
       : request.method === "POST"
@@ -2400,6 +2405,15 @@ async function handleApiRequestCore(
         201,
         corsHeaders,
       );
+    }
+    if (initialReadiness) {
+      const confirmation = await confirmRoomInitialReadiness(
+        request,
+        clients,
+        actor,
+        initialReadiness[1],
+      );
+      return jsonResponse({ confirmation }, 200, corsHeaders);
     }
     const readyCorrectionPath = request.method === "POST"
       ? roomReadyCorrectionPath(path)

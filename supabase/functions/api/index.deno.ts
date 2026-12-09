@@ -3,6 +3,56 @@ import type { EdgeActor, EdgeClients } from "../_shared/runtime.ts";
 import { EdgeError } from "../_shared/runtime.ts";
 import { PhotoError } from "../_shared/photo-binary.ts";
 import { PhotoService } from "../_shared/photo-service.ts";
+Deno.test("#678 explicit room readiness uses the administrator route and returns the exact receipt", async () => {
+  const roomId = "10000000-0000-4000-8000-000000000678";
+  const path = `/v1/rooms/${roomId}/initial-readiness/confirm`;
+  const body = { expectedRoomVersion: 3, confirmed: true };
+  const receipt = {
+    roomId,
+    roomStateVersion: 4,
+    confirmedAt: "2026-12-09T08:00:00Z",
+  };
+  const calls: string[] = [];
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: () => Promise.resolve(actor),
+    createClients: () =>
+      ({
+        admin: {
+          rpc: (name: string) => {
+            calls.push(name);
+            return Promise.resolve({ data: receipt, error: null });
+          },
+        },
+      }) as unknown as EdgeClients,
+  };
+  const res = await handleApiRequest(request("POST", path, body), deps);
+  assert(
+    res.status === 200 && res.headers.get("cache-control") === "no-store",
+    "private confirmation",
+  );
+  assert(
+    JSON.stringify((await res.json()).confirmation) === JSON.stringify(receipt),
+    "confirmation receipt",
+  );
+  const invalid = await handleApiRequest(
+    request("POST", path, { ...body, confirmed: false }),
+    deps,
+  );
+  assert(invalid.status === 400, "explicit confirmation required");
+  const denied = await handleApiRequest(request("POST", path, body), {
+    ...deps,
+    authenticateRequest: () => Promise.resolve({ ...actor, role: "maid" }),
+  });
+  assert(
+    denied.status === 403 && denied.headers.get("cache-control") === "no-store",
+    "administrator required",
+  );
+  assert(
+    calls.filter((name) => name === "confirm_room_initial_readiness").length ===
+      1,
+    "single successful command",
+  );
+});
 Deno.test("#625 PIN recovery routes enforce admin-only session, project exact metadata and handle same-key confirmation", async () => {
   const room = "10000000-0000-4000-8000-000000000625";
   const state = {

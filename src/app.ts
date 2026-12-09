@@ -351,6 +351,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
 
   app.setErrorHandler((error, request, reply) => {
+    if (request.method === 'POST' && request.routeOptions.url === '/v1/rooms/:roomId/initial-readiness/confirm') {
+      reply.header('Cache-Control', 'no-store');
+      if (error instanceof Error && 'code' in error &&
+          (error.code === 'FST_ERR_CTP_INVALID_JSON_BODY' || error.code === 'FST_ERR_CTP_EMPTY_JSON_BODY')) {
+        error = new AppError(400, 'ROOM_INITIAL_READINESS_INVALID_INPUT', '현재 객실 버전과 현장 확인이 필요합니다.');
+      }
+    }
     const roomReadyCorrection = request.method === 'POST'
       && ['/v1/rooms/:roomId/ready-correction', '/v1/rooms/:roomId/ready-correction/preview'].includes(request.routeOptions.url ?? '');
     if (roomReadyCorrection) {

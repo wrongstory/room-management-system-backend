@@ -189,14 +189,14 @@ select public.create_reservation(
 );
 
 insert into reservation_security_results values
-  (5, 'target reservation preparation blocks its own check-in', (
-    select 'CLEANING_REQUIRED' = any(private.room_block_reason_codes(
+  (5, 'an unstarted cancelled task does not disqualify the first booking of an unused room', (
+    select not ('CLEANING_REQUIRED' = any(private.room_block_reason_codes(
       (select room_id from public.reservations where id = '74000000-0000-4000-8000-000000000001'),
       '2030-02-01 16:00:00+09',
       false,
       true,
       '74000000-0000-4000-8000-000000000001'
-    ))
+    )))
   )),
   (6, 'an unrelated future preparation obligation does not block the target check-in', (
     select not ('CLEANING_REQUIRED' = any(private.room_block_reason_codes(
