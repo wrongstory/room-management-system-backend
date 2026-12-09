@@ -641,6 +641,7 @@ function readClients(
     target?: Record<string, unknown>;
     schedules?: Record<string, unknown>[];
     overdue?: unknown[];
+    maidCurrentDay?: string;
     count?: number | null;
     attemptCount?: number | null;
     attempts?: Record<string, unknown>[];
@@ -740,9 +741,19 @@ function readClients(
             "plannedRole",
             args.p_expected_actor_role,
           ], ["plannedHistory", args.p_include_history]);
-          const selected = rows.filter((value) => {
+          const maidCurrent = args.p_expected_actor_role === "maid" &&
+            !args.p_include_history;
+          const candidates = maidCurrent
+            ? [...(options.overdue ?? []), ...rows]
+            : rows;
+          const selected = candidates.filter((value) => {
             const row = value as Record<string, unknown>;
-            return (row.planning_date ?? row.service_date) === args.p_date &&
+            const date = String(row.planning_date ?? row.service_date);
+            const matchesDate = date === args.p_date || (maidCurrent &&
+              (row.approved_on === args.p_date ||
+                (args.p_date === options.maidCurrentDay &&
+                  date < String(args.p_date))));
+            return matchesDate &&
               (args.p_include_history || row.is_current) &&
               (!args.p_maid_profile_id ||
                 args.p_maid_profile_id === row.maid_profile_id) &&
@@ -898,7 +909,7 @@ Deno.test("a delayed day read overlaps backlog, preserving merge order and final
   const pending = listAssignments(
     request("/v1/assignments?serviceDate=2026-09-05"),
     clients,
-    maid,
+    admin,
     () => new Date("2026-09-04T15:00:00Z"),
     timing,
   );
@@ -1094,9 +1105,10 @@ Deno.test("pipelined submissions retain exact-count failure and empty-attempt be
 
 Deno.test("today current list includes old unfinished with immutable snapshots and scoped bounded queries", async () => {
   const pastId = "70000000-0000-4000-8000-000000000010";
-  const { clients, access, overdue } = readClients([
+  const { clients, access } = readClients([
     assignmentRow({ service_date: "2026-09-05" }),
   ], {
+    maidCurrentDay: "2026-09-05",
     overdue: [
       assignmentRow({ id: pastId }),
       assignmentRow({ maid_profile_id: otherMaid.profileId }),
@@ -1124,46 +1136,48 @@ Deno.test("today current list includes old unfinished with immutable snapshots a
     "maid immutable notification projection",
   );
   assert(
-    overdue.filters.some(([key, value]) =>
-      key === "lt.service_date" && value === "2026-09-05"
-    ),
-    "past date DB predicate",
-  );
-  assert(
-    overdue.filters.some(([key, value]) =>
-      key === "not.cleaning_targets.status.in" &&
-      value === "(approved,cancelled)"
-    ),
-    "terminal past excluded in DB before max-row limit",
-  );
-  assert(
-    overdue.filters.some(([key, value]) =>
-      key === "select" &&
-      String(value).includes("cleaning_targets!inner(status)")
-    ),
-    "user RLS inner target join",
-  );
-  for (const scoped of [access, overdue]) {
-    assert(
-      scoped.filters.some(([key, value]) =>
-        key === "maid_profile_id" && value === maid.profileId
+    access.filters.some(([key, value]) =>
+      key === "plannedActor" && value === maid.profileId
+    ) &&
+      access.filters.some(([key, value]) =>
+        key === "plannedHistory" && value === false
       ),
-      "self DB scope on both reads",
-    );
-    assert(
-      scoped.filters.some(([key]) => key === "not.notified_at.is"),
-      "notified DB scope on both reads",
-    );
-    assert(
-      scoped.filters.some(([key, value]) => key === "limit" && value === 1000),
-      "technical cap",
-    );
-  }
+    "maid current database projection uses own actor and current history flag",
+  );
+});
+
+Deno.test("#686 keeps older approved reclean on its completion day", async () => {
+  const { clients } = readClients([
+    assignmentRow({ approved_on: "2026-09-05" }),
+  ], {
+    target: {
+      source: "inspection_reclean",
+      cleaning_kind: "reclean",
+      status: "approved",
+    },
+    attempts: [{
+      id: "60000000-0000-4000-8000-000000000001",
+      assignment_id: assignmentId,
+      attempt_number: 1,
+      status: "approved",
+    }],
+  });
+  const result = await listAssignments(
+    request("/v1/assignments?serviceDate=2026-09-05"),
+    clients,
+    maid,
+    () => new Date("2026-09-04T15:00:00Z"),
+  );
+  assert(
+    result[0]?.serviceDate === "2026-09-04" &&
+      result[0]?.attemptStatus === "approved",
+    "old assignment retains its day and the approved attempt",
+  );
 });
 
 Deno.test("admin tomorrow planning includes bounded unfinished backlog but maid tomorrow remains exact", async () => {
   for (const actor of [admin, maid]) {
-    const { clients, overdue } = readClients([], {
+    const { clients, overdue, access } = readClients([], {
       overdue: [assignmentRow()],
     });
     const result = await listAssignments(
@@ -1193,7 +1207,8 @@ Deno.test("admin tomorrow planning includes bounded unfinished backlog but maid 
       );
     } else {
       assert(
-        result.length === 0 && overdue.filters.length > 0,
+        result.length === 0 &&
+          access.filters.some(([key]) => key === "plannedActor"),
         "maid tomorrow does not relabel past work",
       );
     }
@@ -1204,7 +1219,7 @@ for (const actor of [admin, maid]) {
   Deno.test(`${actor.role} tomorrow backlog becomes today at KST midnight with identical card`, async () => {
     const makeClients = () =>
       readClients([], {
-        overdue: [assignmentRow()],
+        overdue: [assignmentRow({ planning_date: "2026-09-06" })],
         scheduleRead: (args) => ({
           data: (args.p_assignment_ids as string[]).map((assignmentId) => ({
             assignmentId,

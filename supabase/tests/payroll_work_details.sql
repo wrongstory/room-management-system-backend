@@ -573,16 +573,21 @@ insert into work_results values('reclean-submission',public.create_cleaning_subm
 insert into work_results values('reclean-approval',public.approve_cleaning_submission(pg_temp.work_id(1),
   (select (value->>'id')::uuid from work_results where label='reclean-submission'),'QUALITY_OK',
   'work-reclean-approval',repeat('c',64)));
-select is((select row->>'attemptStatus' from jsonb_array_elements(pg_temp.work_all(0,'workflow'))row
-  where row->>'attemptId'=pg_temp.work_id(26000)::text),'approved','approved unpaid inspection reclean stays in workflow detail');
-select is((select row->>'inspectionDecision' from jsonb_array_elements(pg_temp.work_all(0,'workflow'))row
-  where row->>'attemptId'=pg_temp.work_id(26000)::text),'approved','approved unpaid workflow retains exact inspection evidence');
-select is((select row->'earningId' from jsonb_array_elements(pg_temp.work_all(0,'workflow'))row
-  where row->>'attemptId'=pg_temp.work_id(26000)::text),'null'::jsonb,'approved inspection reclean does not fabricate a zero earning');
+select is((select row->>'attemptStatus' from jsonb_array_elements(pg_temp.work_all(0,'earnings'))row
+  where row->>'attemptId'=pg_temp.work_id(26000)::text),'approved','final approval moves reclean into the earning detail');
+select is((select row->>'inspectionDecision' from jsonb_array_elements(pg_temp.work_all(0,'earnings'))row
+  where row->>'attemptId'=pg_temp.work_id(26000)::text),'approved','the credit retains final inspection evidence');
+select is((select row->>'totalAmount' from jsonb_array_elements(pg_temp.work_all(0,'earnings'))row
+  where row->>'attemptId'=pg_temp.work_id(26000)::text),
+  (select t.fee_snapshot::text from work_results wr
+    join public.cleaning_submissions s on s.id=(wr.value->>'id')::uuid
+    join public.cleaning_attempts a on a.id=s.cleaning_attempt_id
+    join public.cleaning_targets t on t.id=a.cleaning_target_id where wr.label='rejected'),
+  'the final reclean is paid at the original frozen base fee');
 select is((select count(*) from public.earnings e join public.cleaning_submissions s on s.id=e.submission_id
-  where s.cleaning_attempt_id=pg_temp.work_id(26000)),0::bigint,'the original maid approved reclean has exactly zero earning rows');
-select is((select row->>'expectedContributionAmount' from jsonb_array_elements(pg_temp.work_all(0,'workflow'))row
-  where row->>'attemptId'=pg_temp.work_id(26000)::text),'0','approved unpaid reclean adds no expected or payable money');
+  where s.cleaning_attempt_id=pg_temp.work_id(26000)),1::bigint,'the final reclean has exactly one earning');
+select is((select count(*) from jsonb_array_elements(pg_temp.work_all(0,'workflow'))row
+  where row->>'attemptId'=pg_temp.work_id(26000)::text),0::bigint,'the credited reclean is no longer in the uncredited workflow');
 
 select is(public.list_payroll_work_details_page(pg_temp.work_id(2),pg_temp.work_id(402),'maid',
   pg_temp.work_week(-4),pg_temp.work_id(2),'earnings'),pg_temp.work_read(-4),

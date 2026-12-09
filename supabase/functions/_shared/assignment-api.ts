@@ -1423,7 +1423,7 @@ export async function listAssignments(
     : serviceDate === tomorrow
     ? "tomorrow"
     : "exact";
-  if (!includeOverdue) {
+  if (!includeOverdue || actor.role === "maid") {
     const { data, error } = await timing.read(
       "planned",
       clients.admin.rpc(
@@ -1455,6 +1455,7 @@ export async function listAssignments(
       !includeHistory,
       timing,
     );
+    if (actor.role === "maid" && !includeHistory) return cards;
     return cards.filter((row) => {
       const card = snapshotObject(row);
       return (card.planningDate ?? card.serviceDate) === serviceDate;
@@ -1466,13 +1467,7 @@ export async function listAssignments(
     .eq("service_date", serviceDate).eq("is_current", true)
     .order("sequence_number")
     .order("revision");
-  if (actor.role === "maid") {
-    query = query.eq("maid_profile_id", actor.profileId).not(
-      "notified_at",
-      "is",
-      null,
-    );
-  } else if (maidProfileId) {
+  if (maidProfileId) {
     query = query.eq("maid_profile_id", maidProfileId);
   }
   let overdue = reader.from(
@@ -1492,13 +1487,7 @@ export async function listAssignments(
     .order("service_date").order("sequence_number").order("revision").order(
       "id",
     );
-  if (actor.role === "maid") {
-    overdue = overdue.eq("maid_profile_id", actor.profileId).not(
-      "notified_at",
-      "is",
-      null,
-    );
-  } else if (maidProfileId) {
+  if (maidProfileId) {
     overdue = overdue.eq("maid_profile_id", maidProfileId);
   }
   const dayRead = timing.read("day", query.limit(assignmentReadLimit));
@@ -1540,11 +1529,7 @@ export async function listAssignments(
     const card = snapshotObject(row);
     const planningDate = card.planningDate ?? card.serviceDate;
     if (typeof planningDate !== "string") throw assignmentDatabaseError(null);
-    return serviceDate === today
-      ? planningDate <= today
-      : actor.role === "admin"
-      ? planningDate <= serviceDate
-      : planningDate === serviceDate;
+    return planningDate <= serviceDate;
   });
 }
 
