@@ -1036,5 +1036,158 @@ select is((select public.list_cleaning_performer_corrections(pg_temp.pid(1),pg_t
   'intermediate B never pays a debit when A authored and C holds the entitlement at approval');
 select ok((select s.submitted_by=f.submitted_by and s.photo_manifest=f.photo_manifest from submitted_transfer f
   join public.cleaning_submissions s on s.id=f.submission_id),'corrected approval preserves the original author and photo references');
+-- Move-source checkout is distinct from the reservation's final checkout.
+-- Use real room moves and inspection commands, including their immutable decisions.
+create temp table moved_inspection_cases (
+  scenario text primary key, room_id uuid, reservation_id uuid, obligation_id uuid,
+  root_target_id uuid, move_at timestamptz, approved_submission_id uuid
+);
+insert into public.rooms(id,room_number,room_type_id,elevator_zone,data_status)
+select pg_temp.pid(6800+n),(9600+n)::text,t.id,'A','verified'
+from generate_series(0,5) n cross join public.room_types t where t.code='premium';
+select pg_temp.install_room_pin_fixture(pg_temp.pid(6800+n),pg_temp.pid(1)) from generate_series(0,5) n;
+insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at)
+select pg_temp.pid(6800+n),'verified',1,'TEST',pg_temp.pid(1),clock_timestamp() from generate_series(0,5) n;
+do $move_cases$
+declare scenario text; idx integer:=0; source_id uuid; dest_id uuid; booking uuid;
+  preview jsonb; move_at timestamptz;
+begin
+  foreach scenario in array array['chain','direct','cancelled'] loop
+    source_id:=pg_temp.pid(6800+idx*2);
+    dest_id:=pg_temp.pid(6801+idx*2);
+    booking:=pg_temp.pid(6900+idx);
+    perform public.create_reservation(pg_temp.pid(1),booking,source_id,date_trunc('minute',now())-interval '1 day',
+      date_trunc('minute',now())+interval '2 days',2,null,(select state_version from public.rooms where id=source_id),
+      'segment-inspection-book-'||scenario,repeat('a',64));
+    update public.reservations set actual_check_in_at=check_in_at where id=booking;
+    move_at:=clock_timestamp()+interval '15 seconds';
+    select public.preview_reservation_room_move(pg_temp.pid(1),booking,dest_id,r.version,
+      src.state_version,dest.state_version,move_at,'OPERATIONAL_ADJUSTMENT') into strict preview
+      from public.reservations r join public.rooms src on src.id=source_id
+      join public.rooms dest on dest.id=dest_id where r.id=booking;
+    perform public.commit_reservation_room_move(pg_temp.pid(1),booking,dest_id,
+      (preview->>'reservationVersion')::bigint,(preview->>'sourceRoomVersion')::bigint,
+      (preview->>'targetRoomVersion')::bigint,(preview->>'evaluatedAt')::timestamptz,
+      (preview->>'expiresAt')::timestamptz,(preview->>'effectiveAt')::timestamptz,
+      preview->>'impactFingerprint','OPERATIONAL_ADJUSTMENT','segment-inspection-move-'||scenario,repeat('b',64));
+    insert into moved_inspection_cases(scenario,room_id,reservation_id,obligation_id,root_target_id,move_at)
+    select scenario,source_id,booking,o.id,o.cleaning_target_id,move_at
+      from private.stay_segment_checkout_obligations o where o.room_id=source_id;
+    if scenario='cancelled' then
+      perform public.manual_checkout_reservation(pg_temp.pid(1),booking,
+        (select version from public.reservations where id=booking),'TEST',clock_timestamp(),
+        'segment-inspection-early-checkout',repeat('c',64));
+    end if;
+    idx:=idx+1;
+  end loop;
+  perform pg_sleep(greatest(0,extract(epoch from ((select max(c.move_at) from moved_inspection_cases c)-clock_timestamp()))));
+end $move_cases$;
+
+create function pg_temp.submit_moved_work(target_id uuid,command_key text) returns uuid language plpgsql as $$
+declare t public.cleaning_targets; a public.cleaning_assignments; attempt_id uuid:=gen_random_uuid();
+  slot private.target_photo_slot_snapshots; worked_at timestamptz:=clock_timestamp(); submitted jsonb;
+begin
+  select * into strict t from public.cleaning_targets where id=target_id;
+  select * into a from public.cleaning_assignments where cleaning_target_id=t.id and is_current;
+  if not found then
+    insert into public.cleaning_assignments(cleaning_target_id,maid_profile_id,service_date,sequence_number,
+      revision,is_current,notified_at,changed_by)
+    select t.id,pg_temp.pid(2),t.effective_service_date,coalesce(max(sequence_number),0)+1,
+      t.assignment_version,true,worked_at,pg_temp.pid(1)
+      from public.cleaning_assignments where maid_profile_id=pg_temp.pid(2) and service_date=t.effective_service_date
+      returning * into a;
+    update public.cleaning_targets set status='notified' where id=t.id;
+  end if;
+  insert into public.cleaning_attempts(id,cleaning_target_id,assignment_id,maid_profile_id,attempt_number,status,
+    assignment_revision,started_at,field_completed_at,ended_at,template_snapshot,room_snapshot)
+  values(attempt_id,t.id,a.id,a.maid_profile_id,1,'field_completed',a.revision,worked_at,worked_at,worked_at,
+    t.template_snapshot,t.room_type_snapshot);
+  select * into strict slot from private.target_photo_slot_snapshots where cleaning_target_id=t.id
+    and slot_key in ('proof','cleaning-proof');
+  if slot.slot_key='cleaning-proof' then
+    perform private.record_validated_collection_photo(a.maid_profile_id,attempt_id,slot.id,gen_random_uuid(),0,0,
+      repeat('a',64),'image/jpeg',100,clock_timestamp());
+  else
+    perform private.record_validated_attempt_photo(a.maid_profile_id,attempt_id,slot.id,0,
+      repeat('a',64),'image/jpeg',100,clock_timestamp());
+  end if;
+  submitted:=public.create_cleaning_submission(a.maid_profile_id,attempt_id,gen_random_uuid(),0,0,command_key,repeat('d',64));
+  return (submitted->>'id')::uuid;
+end $$;
+create temp table moved_rejections as select public.reject_cleaning_submission(pg_temp.pid(1),
+  pg_temp.submit_moved_work(root_target_id,'move-root-submit'),'QUALITY_REWORK','move-root-reject',repeat('a',64)) first_rejection
+  from moved_inspection_cases where scenario='chain';
+alter table moved_rejections add column second_rejection jsonb;
+update moved_rejections set second_rejection=public.reject_cleaning_submission(pg_temp.pid(1),
+  pg_temp.submit_moved_work((first_rejection->>'recleanTargetId')::uuid,'move-first-reclean-submit'),
+  'QUALITY_REWORK','move-first-reclean-reject',repeat('b',64));
+update moved_inspection_cases set approved_submission_id=pg_temp.submit_moved_work(root_target_id,'move-direct-submit')
+  where scenario='direct';
+select public.approve_cleaning_submission(pg_temp.pid(1),approved_submission_id,'QUALITY_OK','move-direct-approve',repeat('c',64))
+  from moved_inspection_cases where scenario='direct';
+select ok((select o.status='completed' and o.completion_submission_id=c.approved_submission_id from moved_inspection_cases c
+  join private.stay_segment_checkout_obligations o on o.id=c.obligation_id where c.scenario='direct'),
+  'direct inspection still completes its own moved-source checkout');
+select ok((select o.status='materialized' and o.completion_submission_id is null and not state.inspection_ready
+  from moved_inspection_cases c join private.stay_segment_checkout_obligations o on o.id=c.obligation_id
+  cross join lateral private.room_cleanliness_state(c.room_id,clock_timestamp()) state where c.scenario='chain'),
+  'neither the two rejections nor approval for another moved room clears this checkout');
+insert into public.cleaning_template_versions(id,room_type_id,cleaning_kind,version,status,duration_minutes,photo_slots,created_by)
+select pg_temp.pid(6950),id,'additional',6,'published',30,pg_temp.slots(),pg_temp.pid(1) from public.room_types where code='premium';
+insert into public.cleaning_targets(id,room_id,cleaning_kind,source,source_key,original_service_date,effective_service_date,
+  available_from,due_at,room_type_snapshot,fee_snapshot,template_snapshot,created_by)
+select pg_temp.pid(6951),root.room_id,'additional','manual_room_request','unrelated-move-work',
+  root.effective_service_date,root.effective_service_date,clock_timestamp(),clock_timestamp()+interval '1 day',root.room_type_snapshot,12000,
+  jsonb_build_object('id',pg_temp.pid(6950),'version',6,'durationMinutes',30,'photoSlots',pg_temp.slots()),pg_temp.pid(1)
+from moved_inspection_cases c join public.cleaning_targets root on root.id=c.root_target_id where c.scenario='chain';
+select public.approve_cleaning_submission(pg_temp.pid(1),pg_temp.submit_moved_work(pg_temp.pid(6951),'move-unrelated-submit'),
+  'QUALITY_OK','move-unrelated-approve',repeat('f',64));
+select ok((select o.status='materialized' and o.completion_submission_id is null and not state.inspection_ready
+  from moved_inspection_cases c join private.stay_segment_checkout_obligations o on o.id=c.obligation_id
+  cross join lateral private.room_cleanliness_state(c.room_id,clock_timestamp()) state where c.scenario='chain'),
+  'an unrelated approved cleaning in the same source room cannot discharge the open segment checkout');
+create temp table unaffected_move_obligations as select o.* from private.stay_segment_checkout_obligations o
+  join moved_inspection_cases c on c.obligation_id=o.id where c.scenario in ('direct','cancelled');
+create temp table unaffected_final_checkout as select o.* from public.checkout_cleaning_obligations o
+  join moved_inspection_cases c on c.reservation_id=o.reservation_id;
+update moved_inspection_cases set approved_submission_id=pg_temp.submit_moved_work(
+  (select (second_rejection->>'recleanTargetId')::uuid from moved_rejections),'move-second-reclean-submit') where scenario='chain';
+create temp table terminal_move_receipt as select public.approve_cleaning_submission(pg_temp.pid(1),approved_submission_id,
+  'QUALITY_OK','move-second-reclean-approve',repeat('e',64)) receipt from moved_inspection_cases where scenario='chain';
+create temp table terminal_move_version as select o.version from private.stay_segment_checkout_obligations o
+  join moved_inspection_cases c on c.obligation_id=o.id where c.scenario='chain';
+select ok((select o.status='completed' and o.completion_submission_id=c.approved_submission_id
+    and o.cleaning_target_id=c.root_target_id and root.status='rejected' and state.inspection_ready
+    and state.proof_submission_id=c.approved_submission_id
+  from moved_inspection_cases c join private.stay_segment_checkout_obligations o on o.id=c.obligation_id
+  join public.cleaning_targets root on root.id=c.root_target_id
+  cross join lateral private.room_cleanliness_state(c.room_id,clock_timestamp()) state where c.scenario='chain'),
+  'approved second reclean releases only its moved-source room while preserving the rejected original');
+select is((select public.approve_cleaning_submission(pg_temp.pid(1),approved_submission_id,
+  'QUALITY_OK','move-second-reclean-approve',repeat('e',64)) from moved_inspection_cases where scenario='chain'),
+  (select receipt from terminal_move_receipt),'approval replay returns the same receipt');
+select is((select o.version from private.stay_segment_checkout_obligations o join moved_inspection_cases c
+  on c.obligation_id=o.id where c.scenario='chain'),(select version from terminal_move_version),
+  'replaying approval preserves the completed segment revision');
+select ok((select count(*)=2 and bool_and(to_jsonb(o)=to_jsonb(snapshot))
+    and count(*) filter (where snapshot.status='cancelled')=1 and count(*) filter (where snapshot.status='completed')=1
+  from unaffected_move_obligations snapshot join private.stay_segment_checkout_obligations o using(id))
+  and (select count(*)=3 and bool_and(to_jsonb(o)=to_jsonb(snapshot)) from unaffected_final_checkout snapshot
+    join public.checkout_cleaning_obligations o using(id)),
+  'previously completed and cancelled segments and all final reservation checkouts keep their original facts and versions');
+-- Reproduce the prior release's stored shape inside this disposable transaction.
+update private.stay_segment_checkout_obligations o set status='materialized',completed_at=null,completion_submission_id=null
+  from moved_inspection_cases c where c.scenario='chain' and c.obligation_id=o.id;
+select is((select public.approve_cleaning_submission(pg_temp.pid(1),approved_submission_id,
+  'QUALITY_OK','move-second-reclean-approve',repeat('e',64)) from moved_inspection_cases where scenario='chain'),
+  (select receipt from terminal_move_receipt),'replaying a prior-release approval returns its stored receipt');
+select ok((select not before_decision.inspection_ready and after_decision.inspection_ready
+    and after_decision.proof_submission_id=c.approved_submission_id and o.status='materialized' and o.completion_submission_id is null
+  from moved_inspection_cases c join private.stay_segment_checkout_obligations o on o.id=c.obligation_id
+  join public.inspection_decisions d on d.submission_id=c.approved_submission_id
+  cross join lateral private.room_cleanliness_state(c.room_id,d.decided_at-interval '1 microsecond') before_decision
+  cross join lateral private.room_cleanliness_state(c.room_id,d.decided_at) after_decision where c.scenario='chain'),
+  'historical stranded checkout is only ready from the actual approval time and reads preserve its original obligation');
+set constraints private.stay_segment_checkout_obligation_validate, public.stay_segment_checkout_target_validate immediate;
 select * from finish();
 rollback;

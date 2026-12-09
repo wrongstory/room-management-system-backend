@@ -366,7 +366,7 @@ export function validatePostApprovalUpgradeSource(manifest, entries) {
   }
   if (validated.length >= 173) {
     assert.equal(validated[172].file, '20261209082722_room_initial_readiness.sql');
-    assert.equal(validated[172].sha256, '8cc82eb875c71c01a85039f31405f0980b2436c3eb51cfe20227dc3bb9100749',
+    assert.equal(validated[172].sha256, 'ecae9cd85eb93feda08a5b6a6be8f8ad728721bf9e0b822027ea2d241cc03d67',
       'Only the reviewed initial room readiness migration is permitted');
   }
   if (validated.length >= 172) {
