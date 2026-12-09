@@ -2,6 +2,7 @@ import { createLegacyUpgradeHistory } from './lib/legacy-upgrade-history.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Only the disposable local synthetic database; parent db:test owns scheduling.
 const cli = 'node_modules/supabase/dist/supabase.js';
@@ -42,5 +43,5 @@ try {
   history.assertUnchanged(before, 'Old public RPC replay cannot manufacture new start history');
   console.log('Cleaning started upgrade 87→88: PASS; completed/running history and exact receipts preserved; no backfill.');
 } finally {
-  run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
+  if (shouldRestoreLocalUpgrade()) run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed']);
 }

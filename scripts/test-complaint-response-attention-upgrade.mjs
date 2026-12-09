@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { legacyOutboxRowSql } from './lib/legacy-upgrade-history.mjs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Only the disposable local synthetic database; the parent db:test owns scheduling.
 const cli = 'node_modules/supabase/dist/supabase.js';
@@ -117,5 +118,5 @@ try {
   }, 'New detection uses UUID event provenance, exact admin fanout, original threshold and excludes answered history');
   console.log('Complaint response attention upgrade 91→92: PASS; exact old history/receipt preserved, no backlog writes, new detection valid.');
 } finally {
-  run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed', '--version', '20261001210323']);
+  if (shouldRestoreLocalUpgrade()) run(process.execPath, [cli, 'db', 'reset', '--local', '--no-seed', '--version', '20261001210323']);
 }

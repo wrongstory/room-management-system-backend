@@ -545,13 +545,17 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
     tail.file = '20261009081847_room_event_effective_lookup_indexes.sql';
     expect(() => validatePostApprovalUpgradeSource(manifest, renamed)).toThrow();
   });
-  it('runs every prior27 upgrade unchanged, the candidate exactly once as28, then the unchanged full local SQL suite', () => {
+  it('runs every prior27 upgrade in order, the candidate exactly once as28, then the unchanged full local SQL suite', async () => {
     expect(previousUpgradeCommands).toHaveLength(27);
-    const command = get(packageJson.scripts, 'db:test');
-    assertRequiredDbTestCommand(command);
-    expect(command.split(' && ').slice(0, 27)).toEqual(previousUpgradeCommands);
-    expect(command.split(' && ')[27]).toBe(candidateUpgradeCommand);
-    expect(command.split(' && ')[28]).toBe(fullSqlCommand);
+    expect(get(packageJson.scripts, 'db:test')).toBe('node scripts/run-db-upgrade-suite.mjs');
+    const { runDbUpgradeSuite } = await import(new URL('../scripts/run-db-upgrade-suite.mjs', import.meta.url).href);
+    const commands: string[] = [];
+    runDbUpgradeSuite({ env: {}, run(executable: string, args: string[]) {
+      expect(executable).toBe(process.execPath);
+      if (args[0] === 'node_modules/supabase/dist/supabase.js') commands.push(['supabase', ...args.slice(1)].join(' '));
+      else commands.push(['node', ...args].join(' '));
+    } });
+    assertRequiredDbTestCommand(commands.join(' && '));
     expect(execFileSync).not.toHaveBeenCalled();
   });
   it.each(['omit-old', 'reorder-old', 'duplicate-old', 'omit-candidate', 'duplicate-candidate', 'candidate-before-old', 'omit-sql', 'linked-sql', 'skip-on-failure'])

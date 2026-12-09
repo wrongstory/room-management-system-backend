@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { assertCumulativeNotificationCatalog } from "./lib/upgrade-notification-catalog-compatibility.mjs";
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 const root = new URL("..", import.meta.url);
 const supabaseCli = fileURLToPath(
@@ -205,7 +206,7 @@ try {
   );
 } finally {
   try {
-    reset();
+    if (shouldRestoreLocalUpgrade()) reset();
   } catch (error) {
     process.stderr.write(`failed to restore full local migration state: ${error}\n`);
     if (passed) process.exitCode = 1;
