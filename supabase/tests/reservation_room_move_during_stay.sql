@@ -407,7 +407,8 @@ end
 $$;
 
 create function pg_temp.seed_future_moved_reservation(
-  p_reservation_id uuid,p_source_number text,p_target_number text,p_key text,p_hash text
+  p_reservation_id uuid,p_source_number text,p_target_number text,p_key text,p_hash text,
+  p_move_delay interval default interval '1 hour'
 ) returns jsonb language plpgsql as $$
 declare source_room public.rooms; target_room public.rooms; reservation public.reservations;
   v_check_in_at timestamptz; v_check_out_at timestamptz; v_effective_at timestamptz;
@@ -417,7 +418,6 @@ begin
   select * into strict target_room from public.rooms where room_number=p_target_number;
   v_check_in_at:=clock_timestamp()-interval '1 day';
   v_check_out_at:=clock_timestamp()+interval '2 days';
-  v_effective_at:=clock_timestamp()+interval '1 hour';
   perform public.create_reservation(
     '8a100000-0000-4000-8000-000000000001',p_reservation_id,source_room.id,
     date_trunc('minute',v_check_in_at),date_trunc('minute',v_check_out_at),2,null,
@@ -437,6 +437,7 @@ begin
   select * into strict reservation from public.reservations where id=p_reservation_id;
   select * into strict source_room from public.rooms where id=source_room.id;
   select * into strict target_room from public.rooms where id=target_room.id;
+  v_effective_at:=clock_timestamp()+p_move_delay;
   select public.preview_reservation_room_move(
     '8a100000-0000-4000-8000-000000000001',reservation.id,target_room.id,
     reservation.version,source_room.state_version,target_room.state_version,v_effective_at,
@@ -1145,8 +1146,17 @@ select ok((select obligation.status='private' and obligation.current_cleaning_ta
 -- A later return to the original room is evaluated per segment, not by
 -- excluding the whole stay. The source cleanup must finish before that room
 -- becomes READY, and an assigned due-date change fails atomically.
+-- Earlier move-only fixtures have no photo requirements. Give this checkout
+-- the production evidence slot so its submission and approval can run normally.
+update public.cleaning_template_versions t set status='retired'
+from public.rooms r where r.room_number='410' and t.room_type_id=r.room_type_id
+  and t.cleaning_kind='checkout' and t.status='published';
+insert into public.cleaning_template_versions(room_type_id,cleaning_kind,version,status,
+  duration_minutes,photo_slots,published_at,created_by)
+select room_type_id,'checkout',9,'published',60,private.flat_cleaning_photo_slots(),clock_timestamp(),
+  '8a100000-0000-4000-8000-000000000001' from public.rooms where room_number='410';
 select pg_temp.seed_future_moved_reservation(
-  '8a200000-0000-4000-8000-000000000009','410','413','chained-return',repeat('e',64));
+  '8a200000-0000-4000-8000-000000000009','410','413','chained-return',repeat('e',64),interval '15 seconds');
 create temporary table chained_context as
 select reservation.id reservation_id,reservation.room_id original_room_id,
   stay.id stay_id,event.effective_at first_move_at,
@@ -1166,6 +1176,11 @@ join private.stay_room_segments source_segment on source_segment.id=source_oblig
 join private.stay_room_segments target_segment on target_segment.stay_id=stay.id
   and target_segment.move_event_id=event.id
 where reservation.id='8a200000-0000-4000-8000-000000000009';
+select pg_temp.install_room_pin_fixture(
+  (select original_room_id from chained_context),'8a100000-0000-4000-8000-000000000001',1);
+insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at)
+select original_room_id,'verified',1,'TEST','8a100000-0000-4000-8000-000000000001',clock_timestamp()
+from chained_context;
 with chained_preview_context as materialized (
   select reservation.id reservation_id,reservation.version reservation_version,
     source_room.state_version source_room_version,
@@ -1179,6 +1194,7 @@ with chained_preview_context as materialized (
 )
 select ok((select not (preview->>'eligible')::boolean
     and preview->'rejectionReasonCodes'?'TARGET_ROOM_NOT_READY'
+    and preview->'targetBlockReasonCodes'?'CLEANING_REQUIRED'
   from chained_preview_context context
   cross join lateral public.preview_reservation_room_move(
     '8a100000-0000-4000-8000-000000000001',context.reservation_id,context.target_room_id,
@@ -1221,21 +1237,50 @@ select ok((select count(*)=context.segment_count
   group by context.segment_count,context.check_out_at,context.target_segment_id,
     context.source_target_id,context.source_due_at),
   'failed chained replan rolls back the segment boundary and source target schedule');
-update public.cleaning_assignments assignment
-set is_current=false,ended_at=clock_timestamp(),change_reason_code='TEST_CLEANUP_COMPLETED'
-from chained_context context where assignment.cleaning_target_id=context.source_target_id
-  and assignment.is_current;
-update public.cleaning_targets target set status='approved'
-from chained_context context where target.id=context.source_target_id;
-select pg_temp.install_room_pin_fixture(
-  (select original_room_id from chained_context),
-  '8a100000-0000-4000-8000-000000000001',1
-);
-insert into public.room_pin_sync_events(
-  room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at
-) select original_room_id,'verified',1,'TEST',
-  '8a100000-0000-4000-8000-000000000001',clock_timestamp()
-from chained_context;
+-- Wait for the committed A→B departure, then supply synthetic field work and
+-- a verified photo. The production RPCs own the submission, decision and
+-- completion of the exact source-segment obligation before the B→A preview.
+select pg_sleep_until(first_move_at) from chained_context;
+insert into public.cleaning_attempts(id,cleaning_target_id,assignment_id,maid_profile_id,attempt_number,
+  status,assignment_revision,started_at,field_completed_at,ended_at,template_snapshot,room_snapshot)
+select '8af10000-0000-4000-8000-000000000001',t.id,a.id,a.maid_profile_id,1,'field_completed',a.revision,
+  greatest(c.first_move_at,a.notified_at),statement_timestamp(),statement_timestamp(),t.template_snapshot,t.room_type_snapshot
+from chained_context c join public.cleaning_targets t on t.id=c.source_target_id
+join public.cleaning_assignments a on a.cleaning_target_id=t.id and a.is_current;
+-- A synthetic storage acknowledgement still passes through the ordinary
+-- admission and finalization RPCs, producing the accepted object for retention.
+do $chained_photo$
+declare maid constant uuid:='8a100000-0000-4000-8000-000000000003';
+  session_id constant uuid:='328a0000-0000-4000-8000-000000000203';
+  claim_token constant text:=repeat('c',64); attempt public.cleaning_attempts; slot_id uuid;
+  admission jsonb; v_operation_id uuid; lease integer; folder jsonb; acceptance jsonb;
+begin
+  select * into strict attempt from public.cleaning_attempts where id='8af10000-0000-4000-8000-000000000001';
+  select id into strict slot_id from private.target_photo_slot_snapshots
+    where cleaning_target_id=attempt.cleaning_target_id and slot_key='cleaning-proof';
+  perform public.refresh_photo_storage_quota(clock_timestamp(),1000);
+  admission:=public.admit_photo_collection_upload(maid,session_id,attempt.id,attempt.assignment_id,
+    attempt.assignment_revision,slot_id,gen_random_uuid(),0,0,repeat('d',64));
+  v_operation_id:=(public.begin_admitted_photo_collection_upload(maid,session_id,(admission->>'admissionId')::uuid,
+    repeat('a',64),'image/jpeg',100,repeat('d',64),repeat('b',64))->>'operationId')::uuid;
+  lease:=(public.claim_admitted_photo_upload(maid,session_id,v_operation_id,claim_token)->>'leaseVersion')::integer;
+  perform public.reserve_photo_drive_folder(maid,session_id,v_operation_id,lease,claim_token,
+    'date','synthetic_return_root','synthetic_return_date');
+  folder:=public.reserve_photo_drive_folder(maid,session_id,v_operation_id,lease,claim_token,
+    'room','synthetic_return_root','synthetic_return_room');
+  perform public.reserve_photo_provider_identity(maid,session_id,v_operation_id,lease,claim_token,
+    'synthetic_return_file',folder->>'folderId');
+  perform public.record_admitted_photo_provider_success(v_operation_id,lease,claim_token,'synthetic_return_file',
+    (select identity_row.reserved_at from private.photo_drive_identities identity_row
+     where identity_row.operation_id=v_operation_id));
+  acceptance:=public.finalize_admitted_photo_upload(maid,session_id,v_operation_id,lease,claim_token);
+  if acceptance->>'status' is distinct from 'accepted' then raise exception 'RETURN_PHOTO_NOT_ACCEPTED'; end if;
+end $chained_photo$;
+create temporary table chained_submission as
+select (public.create_cleaning_submission('8a100000-0000-4000-8000-000000000003',
+  '8af10000-0000-4000-8000-000000000001',gen_random_uuid(),0,0,'chained-return-submit',repeat('a',64))->>'id')::uuid id;
+select public.approve_cleaning_submission('8a100000-0000-4000-8000-000000000001',id,
+  'QUALITY_OK','chained-return-approve',repeat('b',64)) from chained_submission;
 create temporary table chained_preview as
 select public.preview_reservation_room_move(
   '8a100000-0000-4000-8000-000000000001',reservation.id,context.original_room_id,
@@ -1246,8 +1291,16 @@ join public.reservations reservation on reservation.id=context.reservation_id
 join private.stay_room_segments source_segment on source_segment.id=context.target_segment_id
 join public.rooms source_room on source_room.id=source_segment.room_id
 join public.rooms target_room on target_room.id=context.original_room_id;
-select ok((select (value->>'eligible')::boolean from chained_preview),
-  'A to B to A becomes eligible only after the original room cleanup is terminal and READY');
+select ok((select (value->>'eligible')::boolean from chained_preview) and exists(
+  select 1 from chained_context c join private.stay_segment_checkout_obligations o
+    on o.cleaning_target_id=c.source_target_id and o.source_segment_id=c.source_segment_id
+  join chained_submission s on s.id=o.completion_submission_id
+  join public.inspection_decisions d on d.submission_id=s.id and d.decision='approved'
+  cross join lateral private.room_cleanliness_state(c.original_room_id,d.decided_at-interval '1 microsecond') before_review
+  cross join lateral private.room_cleanliness_state(c.original_room_id,c.return_at) at_return
+  where o.status='completed' and c.first_move_at<=d.decided_at and d.decided_at<c.return_at
+    and not before_review.inspection_ready and at_return.inspection_ready and at_return.proof_submission_id=s.id),
+  'A to B to A becomes eligible only after the original room cleanup is inspected and its segment obligation is completed');
 create temporary table chained_result as
 select public.commit_reservation_room_move(
   '8a100000-0000-4000-8000-000000000001',context.reservation_id,context.original_room_id,

@@ -24,6 +24,108 @@ language sql stable security definer set search_path='' as $$
 $$;
 revoke all on function private.room_turnover_work(uuid,uuid) from public,anon,authenticated,service_role;
 
+-- A vacated room has its own checkout obligation, separate from the final
+-- reservation checkout. Only a physical approval on its exact inspection
+-- lineage can settle it. UNION terminates even for malformed cyclic history.
+create function private.stay_segment_checkout_work_approved(p_obligation uuid,p_at timestamptz,p_submission uuid)
+returns boolean language sql stable security definer set search_path='' as $$
+  with recursive lineage(target_id,room_id,available_from) as (
+    select t.id,o.room_id,o.available_from
+    from private.stay_segment_checkout_obligations o join public.cleaning_targets t
+      on t.id=o.cleaning_target_id and t.stay_segment_checkout_obligation_id=o.id and t.room_id=o.room_id
+    where o.id=p_obligation and t.source='stay_room_move_checkout' and t.cleaning_kind='checkout'
+    union
+    select child.id,l.room_id,l.available_from
+    from lineage l
+    join public.cleaning_attempts a on a.cleaning_target_id=l.target_id and a.status='rejected'
+    join public.cleaning_submissions s on s.cleaning_attempt_id=a.id and s.status='rejected'
+    join public.inspection_decisions d on d.submission_id=s.id and d.decision='rejected' and d.decided_at<=p_at
+    join public.cleaning_targets child on child.room_id=l.room_id and child.source='inspection_reclean'
+      and child.cleaning_kind='reclean' and child.reclean_of_attempt_id=a.id
+      and child.reclean_of_submission_id=s.id and child.reclean_of_inspection_decision_id=d.id
+  )
+  select exists(select 1 from lineage l
+    join public.cleaning_attempts a on a.cleaning_target_id=l.target_id and a.status='approved'
+    join public.cleaning_submissions s on s.cleaning_attempt_id=a.id and s.status='approved'
+    where (p_submission is null or s.id=p_submission)
+      and private.approved_submission_work_proof(s.id,a.id,l.room_id,l.available_from,p_at));
+$$;
+revoke all on function private.stay_segment_checkout_work_approved(uuid,timestamptz,uuid)
+  from public,anon,authenticated,service_role;
+
+-- Older segment checkouts can still be materialized after an approved re-clean.
+-- Reservation and room-move commands both recalculate cleaning deadlines here.
+-- Extend only the segment loop's post-lock terminal check, preserving the
+-- public checkout loop and its separate assignment and revision safeguards.
+do $segment_deadline$ declare
+  definition text;
+  terminal_check constant text := 'if target.id is null or target.status in(''approved'',''cancelled'') then continue; end if;';
+begin
+  definition:=pg_get_functiondef('private.refresh_checkout_due_at(uuid,uuid)'::regprocedure);
+  if cardinality(string_to_array(definition,terminal_check))<>2 then
+    raise exception 'SEGMENT_CHECKOUT_DEADLINE_DEFINITION_CHANGED';
+  end if;
+  execute replace(definition,terminal_check,terminal_check || $guard$
+    if target.status='rejected' and private.stay_segment_checkout_work_approved(item.id,statement_timestamp(),null) then
+      continue;
+    end if;$guard$);
+end $segment_deadline$;
+
+-- Keep the original direct approval, decisions, payment and command receipt in
+-- their existing transaction. Only a newly approved inspection re-clean needs
+-- to close a segment obligation through its ancestor instead of its own FK.
+create or replace function private.finalize_submission_inspection(
+  p_actor_profile_id uuid,p_submission_id uuid,p_decision text,p_reason_code text,
+  p_idempotency_key text,p_request_hash text
+) returns jsonb language plpgsql security definer set search_path='' as $$
+declare result jsonb; target public.cleaning_targets; submission public.cleaning_submissions;
+  approved_at timestamptz;
+begin
+  select s.* into submission from public.cleaning_submissions s where s.id=p_submission_id;
+  select t.* into target from public.cleaning_targets t
+    join public.cleaning_attempts a on a.cleaning_target_id=t.id where a.id=submission.cleaning_attempt_id;
+  result:=private.finalize_submission_inspection_before_stay_segments(
+    p_actor_profile_id,p_submission_id,p_decision,p_reason_code,p_idempotency_key,p_request_hash);
+  if p_decision='approved' and target.stay_segment_checkout_obligation_id is not null then
+    update private.stay_segment_checkout_obligations set status='completed',
+      completion_submission_id=p_submission_id,completed_at=clock_timestamp(),version=version+1
+    where id=target.stay_segment_checkout_obligation_id and status='materialized';
+    if not found and not exists(select 1 from private.stay_segment_checkout_obligations
+      where id=target.stay_segment_checkout_obligation_id and status='completed'
+        and completion_submission_id=p_submission_id) then
+      raise exception using errcode='55000',message='INSPECTION_INVALID_TRANSITION';
+    end if;
+  elsif p_decision='approved' and target.source='inspection_reclean' and submission.status<>'approved' then
+    select d.decided_at into strict approved_at from public.inspection_decisions d
+      where d.submission_id=p_submission_id and d.decision='approved';
+    update private.stay_segment_checkout_obligations o set status='completed',
+      completion_submission_id=p_submission_id,completed_at=approved_at,version=version+1
+    where o.room_id=target.room_id and o.status='materialized'
+      and private.stay_segment_checkout_work_approved(o.id,approved_at,p_submission_id);
+  end if;
+  return result;
+end $$;
+revoke all on function private.finalize_submission_inspection(uuid,uuid,text,text,text,text)
+  from public,anon,authenticated,service_role;
+
+create or replace function private.room_current_cleaning_required_at(p_room_id uuid,p_at timestamptz)
+returns boolean language sql stable security definer set search_path='' as $$
+  select exists(select 1 from public.cleaning_targets t where t.room_id=p_room_id and (
+    (t.cleaning_kind='checkout' and t.status not in ('approved','cancelled') and exists(
+      select 1 from public.checkout_cleaning_obligations o join public.reservations r on r.id=o.reservation_id
+      where o.id=t.checkout_obligation_id and o.current_cleaning_target_id=t.id and o.status='materialized'
+        and r.actual_checkout_at is not null and r.actual_checkout_at<=p_at))
+    or (t.cleaning_kind<>'checkout' and t.status in
+      ('unassigned','draft_assigned','notified','in_progress','upload_pending','inspection_pending')
+      and t.effective_service_date<=(p_at at time zone 'Asia/Seoul')::date
+      and (t.available_from is null or t.available_from<=p_at))
+  )) or exists(select 1 from private.stay_segment_checkout_obligations o where o.room_id=p_room_id
+    and o.available_from<=p_at and (o.status='materialized' or (o.status='completed' and o.completed_at>p_at))
+    and not private.stay_segment_checkout_work_approved(o.id,p_at,null));
+$$;
+revoke all on function private.room_current_cleaning_required_at(uuid,timestamptz)
+  from public,anon,authenticated,service_role;
+
 create function private.room_cleanliness_state(p_room uuid,p_at timestamptz)
 returns table(initial_readiness_status text,inspection_ready boolean,proof_submission_id uuid,
   proof_attempt_id uuid,proof_decided_at timestamptz,actually_occupied boolean)
@@ -84,8 +186,6 @@ begin
   if private.room_current_cleaning_required_at(p_room,p_at)
     or exists(select 1 from public.checkout_cleaning_obligations o where o.room_id=p_room
       and o.status in ('available','materialized') and (o.available_from is null or o.available_from<=p_at))
-    or exists(select 1 from private.stay_segment_checkout_obligations o where o.room_id=p_room
-      and o.status='materialized' and o.available_from<=p_at)
   then return next; return; end if;
 
   select max(a.started_at) into latest_work
