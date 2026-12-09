@@ -47,7 +47,8 @@ Phase A에는 encrypted PIN revision/current pointer, 물리 변경 조정, 안�
 ## Phase C status와 full resync
 
 - `GET /v1/room-pin-sheet-sync/status`는 active developer/admin, 변경 완료 비밀번호와 live session을 요구한다. 응답은 `pending`, `failed`, `operatorBlocked`, `oldestPendingAt`, `lastSuccessAt`, `lastErrorCode`, `version`, `checkedAt`만 포함한다. local credential 또는 approved target이 현재 invalid이면 과거 성공 heartbeat가 있어도 healthy로 해석하지 않는다.
-- `POST /v1/room-pin-sheet-sync/full-resync`는 strict `{expectedVersion}` body, `Idempotency-Key`, status에서 읽은 `version` CAS를 요구한다. 서버만 room/PIN snapshot, target identity와 request hash를 만든다. 같은 actor/key/hash는 replay하고 retryable failed run을 포함한 logical active run이 있으면 다른 key는 충돌한다.
+- `POST /v1/room-pin-sheet-sync/full-resync`의 일반 요청은 `{expectedVersion}`과 `Idempotency-Key`를 받는다. 미반영 최신 PIN이 있는 객실 수를 반환하며, 0건이면 작업자를 호출하지 않는다. 대상이 있으면 기존 펜스와 재시도 규칙으로 한 번에 최대 20건을 처리하기 시작한다. 남은 항목과 재시도는 기존 대기열에 남아 다음 작업자 실행에서 처리된다.
+- 전체 시트 복구는 `{expectedVersion, mode: "full"}`로 요청한다. 서버가 room/PIN snapshot, target identity와 request hash를 만든다. 같은 actor/key/hash를 재전송하면 기존 결과를 응답하고, 이전 전체 작업이 진행 중이면 별도 요청은 충돌한다.
 - 스냅숏은 요청 시점의 전체 객실 N개를 `room_number,id` 순서로 고정한다. N이 0이면 시트를 쓰기 전에 중단한다. 작업자는 현재 PIN revision을 검증하고 전용 탭의 2행부터 N+1행까지 DB 값을 반영한다. 응답의 `roomCount`는 이 스냅숏의 실제 건수다. Sheet의 삭제·정렬·변조 값은 입력으로 채택하지 않으며 Sheet→DB 경로는 없다.
 - 대상 탭이 처음이거나 객실이 늘면 새로 차지할 A:H 영역을 검사한다. 빈 행과 같은 환경·객실의 관리 형식이 확인된 행만 사용한다. 객실이 줄면 동일 대상에서 이전 쓰기 기록으로 확인한 끝 행까지만 정리한다. 다른 값이나 수식이 섞이면 쓰기 전에 중단한다. 시트에 필요한 행 추가와 값 갱신은 Google의 한 요청으로 처리한다. 외부 편집자는 사전 검사와 쓰기 사이에 해당 범위를 편집하지 않아야 한다.
 - #642 배포 시 기존 작업자를 비우고 DB 변경과 새 작업자를 함께 반영한 후 전체 재동기화를 요청한다. 121개 초과 카탈로그 전환 검증은 릴리스 검증 대상이다.

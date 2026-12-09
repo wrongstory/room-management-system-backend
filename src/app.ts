@@ -249,7 +249,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
           environment: options.env.APP_ENV,
           projectRef: options.env.SUPABASE_PROJECT_REF ?? 'local'
         }
-      }),
+      }, operationConfig ? { admission: { target: operationConfig.target } } : {}),
       reservations: new SupabaseReservationService(
         clients,
         options.env.RESERVATION_PII_KEY_BASE64,

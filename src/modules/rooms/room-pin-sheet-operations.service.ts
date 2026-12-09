@@ -4,6 +4,7 @@ import { AppError } from '../../lib/app-error.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
 import {
   assertApprovedRoomPinSheetTarget,
+  GoogleSheetsPinProvider,
   type GoogleSheetsServiceAccount,
   type RoomPinSheetTarget,
   RoomPinSheetProviderError,
@@ -11,6 +12,8 @@ import {
   validateGoogleSheetsServiceAccount
 } from './google-sheets-pin.js';
 import { validateRoomPinCryptoConfig, type RoomPinCryptoConfig, RoomPinCryptoError } from './room-pin-crypto.js';
+import { RoomPinSheetSyncWorker } from './room-pin-sheet-sync.js';
+import type { OperationWorkerConfig } from '../developer-reset/worker-admission.js';
 
 export interface RoomPinSheetOperationsConfig {
   target: RoomPinSheetTarget;
@@ -29,7 +32,7 @@ export interface RoomPinSheetStatus {
 }
 export interface RoomPinSheetOperationsService {
   status(actor: Actor): Promise<RoomPinSheetStatus>;
-  requestFullResync(actor: Actor, expectedVersion: number, idempotencyKey: string): Promise<{
+  requestFullResync(actor: Actor, expectedVersion: number, idempotencyKey: string, mode?: 'full'): Promise<{
     status: 'pending'; roomCount: number; version: number;
   }>;
 }
@@ -55,7 +58,7 @@ function dbError(error: { message?: string } | null): AppError {
     ['ROOM_PIN_SHEET_OPERATOR_REQUIRED', 403, 'ROOM_PIN_SHEET_OPERATOR_REQUIRED', 'PIN Sheet 운영 권한이 필요합니다.'],
     ['PASSWORD_CHANGE_REQUIRED', 403, 'PASSWORD_CHANGE_REQUIRED', '계속하려면 먼저 임시 비밀번호를 변경해 주세요.'],
     ['ROOM_PIN_SHEET_FULL_RESYNC_STALE', 409, 'ROOM_PIN_SHEET_FULL_RESYNC_STALE', 'PIN Sheet 상태가 변경되었습니다. 새 상태를 조회해 주세요.'],
-    ['ROOM_PIN_SHEET_WORKER_BUSY', 409, 'ROOM_PIN_SHEET_WORKER_BUSY', 'PIN Sheet worker가 실행 중입니다.'],
+    ['ROOM_PIN_SHEET_WORKER_BUSY', 409, 'ROOM_PIN_SHEET_WORKER_BUSY', '시트 동기화 상태와 이전 쓰기 결과를 확인해 주세요.'],
     ['ROOM_PIN_SHEET_FULL_RESYNC_PENDING', 409, 'ROOM_PIN_SHEET_FULL_RESYNC_PENDING', '이미 전체 동기화가 대기 중입니다.'],
     ['ROOM_PIN_SHEET_ROOM_MASTER_INVALID', 503, 'ROOM_PIN_SHEET_ROOM_MASTER_INVALID', '등록된 객실 목록을 확인해 주세요.'],
     ['IDEMPOTENCY_KEY_REUSED', 409, 'IDEMPOTENCY_KEY_REUSED', '이미 다른 요청에 사용한 Idempotency-Key입니다.']
@@ -86,11 +89,11 @@ function statusProjection(value: unknown): RoomPinSheetStatus {
   return row as unknown as RoomPinSheetStatus;
 }
 
-function pendingProjection(value: unknown): { status: 'pending'; roomCount: number; version: number } {
+function pendingProjection(value: unknown, minimumRoomCount: number): { status: 'pending'; roomCount: number; version: number } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw dbError(null);
   const row = value as Record<string, unknown>;
   if (Object.keys(row).sort().join(',') !== 'roomCount,status,version' || row.status !== 'pending' ||
-    typeof row.roomCount !== 'number' || !Number.isSafeInteger(row.roomCount) || row.roomCount < 1 ||
+    typeof row.roomCount !== 'number' || !Number.isSafeInteger(row.roomCount) || row.roomCount < minimumRoomCount ||
     typeof row.version !== 'number' || !Number.isSafeInteger(row.version) || row.version < 0) throw dbError(null);
   return { status: row.status, roomCount: row.roomCount, version: row.version };
 }
@@ -102,7 +105,11 @@ function assertSize(value: unknown): void {
 }
 
 export class SupabaseRoomPinSheetOperationsService implements RoomPinSheetOperationsService {
-  constructor(private readonly clients: SupabaseClients, private readonly config: RoomPinSheetOperationsConfig) {}
+  constructor(
+    private readonly clients: SupabaseClients,
+    private readonly config: RoomPinSheetOperationsConfig,
+    private readonly background?: { admission?: OperationWorkerConfig }
+  ) {}
 
   async #rpc(name: string, args: Record<string, unknown>): Promise<unknown> {
     const { data, error } = await this.clients.admin.rpc(name, args);
@@ -139,14 +146,16 @@ export class SupabaseRoomPinSheetOperationsService implements RoomPinSheetOperat
     return result;
   }
 
-  async requestFullResync(actor: Actor, expectedVersion: number, idempotencyKey: string) {
+  async requestFullResync(actor: Actor, expectedVersion: number, idempotencyKey: string, mode?: 'full') {
     await this.#validateConfiguration();
     const targetIdentityDigest = await roomPinSheetTargetDigest(this.config.target);
     const requestHash = createHash('sha256').update(JSON.stringify({
       expectedVersion,
-      targetIdentityDigest
+      targetIdentityDigest,
+      ...(mode === 'full' ? {} : { mode: 'changes' })
     })).digest('hex');
-    const result = pendingProjection(await this.#rpc('request_room_pin_sheet_full_resync', {
+    const rpc = mode === 'full' ? 'request_room_pin_sheet_full_resync' : 'request_room_pin_sheet_changes';
+    const result = pendingProjection(await this.#rpc(rpc, {
       p_actor_profile_id: actor.profileId,
       p_session_id: sessionId(actor),
       p_expected_fence: expectedVersion,
@@ -155,8 +164,14 @@ export class SupabaseRoomPinSheetOperationsService implements RoomPinSheetOperat
       p_expected_target_identity_digest: targetIdentityDigest,
       p_idempotency_key: idempotencyKey,
       p_request_hash: requestHash
-    }));
+    }), mode === 'full' ? 1 : 0);
     assertSize(result);
+    if (mode !== 'full' && result.roomCount > 0 && this.background) {
+      const worker = new RoomPinSheetSyncWorker(this.clients.admin,
+        new GoogleSheetsPinProvider(this.config.target, this.config.serviceAccount),
+        this.config.crypto, Date.now, this.background.admission);
+      void worker.runChanges().catch(() => undefined);
+    }
     return result;
   }
 }

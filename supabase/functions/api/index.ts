@@ -878,8 +878,18 @@ async function handleApiRequestCore(
       request.method === "POST" &&
       path === "/v1/room-pin-sheet-sync/full-resync"
     ) {
+      const runtime = (globalThis as typeof globalThis & {
+        EdgeRuntime?: { waitUntil(task: Promise<unknown>): void };
+      }).EdgeRuntime;
       return jsonResponse(
-        { sync: await requestRoomPinSheetFullResync(request, clients, actor) },
+        {
+          sync: await requestRoomPinSheetFullResync(
+            request,
+            clients,
+            actor,
+            runtime?.waitUntil.bind(runtime),
+          ),
+        },
         202,
         corsHeaders,
       );

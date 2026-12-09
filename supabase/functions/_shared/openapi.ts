@@ -3042,9 +3042,9 @@ export const openApiDocument = {
       post: {
         tags: ["Rooms"],
         operationId: "requestRoomPinSheetFullResync",
-        summary: "등록된 전체 객실의 PIN 시트 재동기화 요청",
+        summary: "아직 반영되지 않은 객실 PIN을 시트에 반영",
         description:
-          "요청 시점에 등록된 전체 객실 목록을 고정해 전용 시트에 반영합니다. 응답의 roomCount는 이번 작업의 실제 객실 수입니다. 목록이 비어 있거나 쓰기 전에 달라졌으면 처리를 중단합니다. 시트의 값으로 객실 PIN을 변경하지 않습니다.",
+          "기본 요청은 아직 반영되지 않은 최신 객실 PIN만 기존 시트 동기화 작업에서 처리합니다. roomCount는 요청 시점의 대상 객실 수이며 변경이 없으면 0입니다. 전체 시트를 복구할 때만 mode: full을 보냅니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["developer", "admin"],
         parameters: [idempotencyHeader],
@@ -3060,7 +3060,7 @@ export const openApiDocument = {
         },
         responses: {
           "202": {
-            description: "fenced full-resync command accepted",
+            description: "PIN 시트 업데이트 요청 접수",
             headers: { "Cache-Control": noStoreHeader },
             content: {
               "application/json": {
@@ -10476,7 +10476,13 @@ export const openApiDocument = {
         type: "object",
         additionalProperties: false,
         required: ["expectedVersion"],
-        properties: { expectedVersion: { type: "integer", minimum: 0 } },
+        properties: {
+          expectedVersion: { type: "integer", minimum: 0 },
+          mode: {
+            const: "full",
+            description: "전체 시트 복구를 명시적으로 요청할 때만 사용합니다.",
+          },
+        },
       },
       RoomPinSheetFullResyncAccepted: {
         type: "object",
@@ -10484,7 +10490,7 @@ export const openApiDocument = {
         required: ["status", "roomCount", "version"],
         properties: {
           status: { const: "pending" },
-          roomCount: { type: "integer", minimum: 1 },
+          roomCount: { type: "integer", minimum: 0 },
           version: { type: "integer", minimum: 0 },
         },
       },

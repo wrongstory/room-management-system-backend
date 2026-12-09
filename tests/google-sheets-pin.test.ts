@@ -153,6 +153,43 @@ describe('Google Sheets PIN projection adapter', () => {
     const duplicate = await harness(board);
     await expect(duplicate.provider.inspect(candidate, liveDeadline())).rejects.toMatchObject({reason: 'PROVIDER_CONFIGURATION_ERROR'});
   });
+  it('updates only the two changed room rows and preserves the intervening room', async () => {
+    const board = [boardRow('101'), [...boardRow('102'), 'keep this note'], boardRow('103')];
+    const untouched = [...board[1]!];
+    const { provider, calls } = await harness(board);
+    const updates = [
+      { ...row, sheetRow: 2 },
+      { ...row, sheetRow: 4, roomNumber: '103', canonicalPin: '103-test-new' }
+    ];
+    for (const update of updates) {
+      const inspected = await provider.inspect(update, liveDeadline());
+      expect(inspected).toEqual({ outcome: 'write', sheetRow: update.sheetRow });
+      await provider.write(update, liveDeadline(), inspected);
+    }
+    const writes = sheetWrites(calls);
+    expect(writes).toHaveLength(2);
+    const result = [Array.from(ROOM_PIN_SHEET_HEADERS), ...board.map(cells => [...cells])];
+    expect(writes.map(call => {
+      const requests = JSON.parse(String(call.init.body)).requests as Array<{ updateCells: {
+        range: { startRowIndex: number; endRowIndex: number };
+        rows: Array<{ values: Array<{ userEnteredValue: { stringValue: string } }> }>;
+      } }>;
+      expect(requests).toHaveLength(2);
+      const [header, update] = requests.map(request => request.updateCells);
+      if (!header || !update) throw new Error('expected header and one room update');
+      expect(header.range).toMatchObject({ startRowIndex: 0, endRowIndex: 1 });
+      for (const { range, rows } of [header, update]) {
+        result[range.startRowIndex] = rows[0]!.values.map(cell => cell.userEnteredValue.stringValue);
+      }
+      return update.range;
+    })).toEqual([
+      { sheetId: gridSheetId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 8 },
+      { sheetId: gridSheetId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 8 }
+    ]);
+    expect(result[2]).toEqual(untouched);
+    expect(result[0]).toEqual(ROOM_PIN_SHEET_HEADERS);
+    expect([result[1]?.[1], result[3]?.[1]]).toEqual(updates.map(update => update.canonicalPin));
+  });
   it('uses text cell values, the approved sheet ID and an exact single-room mutation range', async () => {
     const {provider, calls} = await harness([], 200, {rowCount: 1});
     const inspection = await provider.inspect(row, liveDeadline());

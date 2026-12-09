@@ -438,6 +438,7 @@ def test_room_pin_full_resync_contract_is_generated_as_safe_bounded_metadata() -
     }
     assert {field.name for field in fields(RoomPinSheetFullResyncRequest)} == {
         "expected_version",
+        "mode",
     }
     assert {field.name for field in fields(RoomPinSheetFullResyncAccepted)} == {
         "status",
