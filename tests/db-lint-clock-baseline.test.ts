@@ -36,7 +36,7 @@ describe('#558 exact clock guard policy, without DB execution', () => {
       - CLOCK_EXPECTED_LINT.findIndex((row: Row) => row.function === b.function)));
     expect(FINAL_EXPECTED_CATALOG.slice(0, 3)).toEqual(EXPECTED_CATALOG.map((row: Row) =>
       row.function === 'private.assignment_preview_source_reason'
-        ? { ...row, sourceMd5: 'a061f43e98a33c1d7bf96f3be1d99d68' } : row));
+        ? { ...row, sourceMd5: 'f5e7b5c666df8c7b17cbf62e789d0bd3' } : row));
     expect(FINAL_EXPECTED_LINT.slice(0, 3)).toEqual(EXPECTED_LINT);
     expect(validateFinalLintBaseline(valid())).toEqual({ rawStrictResult: 'FAIL', rawStrictExitCode: 1, acceptedWarningCount: 19, catalogFunctionCount: 6 });
     expect(() => validateFinalLintWarnings(JSON.stringify(EXPECTED_LINT))).toThrow('six approved');
@@ -134,20 +134,30 @@ describe('#558 exact clock guard policy, without DB execution', () => {
     expect(() => validateFinalLintBaseline(catalogError)).toThrow('emitted a diagnostic');
   });
 
-  it('pins the distinct historical and checkout-template preview definitions to their reviewed SQL', () => {
+  it('pins the historical and active preview definitions to their reviewed SQL', () => {
     const retired = read('supabase/migrations/20260920094931_retire_assignment_duration_policy.sql');
     const overdue = read('supabase/migrations/20261001001449_cleaning_overdue_preserve_work.sql');
     const checkout = read('supabase/migrations/20261205103612_catalog_checkout_criteria.sql');
+    const recovery = read('supabase/migrations/20261209141100_inspection_reclean_recovery.sql');
     const original = retired.match(/create or replace function private\.assignment_preview_source_reason\([\s\S]*? as \$\$([\s\S]*?)\$\$;/)?.[1];
     const removed = overdue.match(/'private\.assignment_preview_source_reason\([^']+\)',\s*E'((?:''|[^'])*)', ''\)/)?.[1]
       ?.replaceAll("''", "'").replaceAll('\\n', '\n');
     const anchor = checkout.match(/anchor text := '([^']+)'/)?.[1];
     const guard = checkout.match(/execute replace\(definition,anchor,\s*\$a\$([\s\S]*?)\$a\$\)/)?.[1];
-    if (!original || !removed || !anchor || !guard) throw new Error('Missing reviewed preview SQL');
+    const [, recoveryAnchor, recoveryGuard] = recovery.match(
+      /'private\.assignment_preview_source_reason\([^']+\)',\s*'([^']+)',\s*\$patch\$([\s\S]*?)\$patch\$\)/,
+    ) ?? [];
+    if (!original || !removed || !anchor || !guard || !recoveryAnchor || !recoveryGuard) {
+      throw new Error('Missing reviewed preview SQL');
+    }
     expect(original.split(removed)).toHaveLength(2);
     const historical = original.replace(removed, '');
     expect(historical.split(anchor)).toHaveLength(2);
-    const active = historical.replace(anchor, guard);
+    const checkoutPreview = historical.replace(anchor, guard);
+    expect(createHash('sha256').update(checkoutPreview).digest('hex'))
+      .toBe('9841753fbf30a00d1b1c4861c3da13b7f80b85cf251c44394370cf6a7944a11b');
+    expect(checkoutPreview.split(recoveryAnchor)).toHaveLength(2);
+    const active = checkoutPreview.replace(recoveryAnchor, recoveryGuard);
     const md5 = (body: string) => createHash('md5').update(body).digest('hex');
     const name = 'private.assignment_preview_source_reason';
     expect(EXPECTED_CATALOG.find((row: Row) => row.function === name)?.sourceMd5).toBe(md5(historical));
@@ -157,7 +167,7 @@ describe('#558 exact clock guard policy, without DB execution', () => {
     expect(finalPgTap).toContain(`('${signature}',\n   '${md5(active)}')`);
     expect(finalPgTap).not.toContain(md5(historical));
     expect(createHash('sha256').update(active).digest('hex'))
-      .toBe('9841753fbf30a00d1b1c4861c3da13b7f80b85cf251c44394370cf6a7944a11b');
+      .toBe('10c19f0853384baf0b0694480f58b9554a27156ae60502e5a12670b5cc75bf10');
     expect(() => validateFinalInstalledCatalog(JSON.stringify([...EXPECTED_CATALOG, ...CLOCK_EXPECTED_CATALOG]))).toThrow('drift');
     expect(() => validateInstalledCatalog(JSON.stringify(FINAL_EXPECTED_CATALOG.slice(0, 3)))).toThrow('drift');
   });

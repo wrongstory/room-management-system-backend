@@ -60,7 +60,7 @@ from (values
   ('public.confirm_assignment_duration_policy(uuid,bigint,integer,integer,integer,integer,text,text)',
    '5536dad130df79162031d85929d32133'),
   ('private.assignment_preview_source_reason(public.cleaning_targets,integer,timestamptz)',
-   'a061f43e98a33c1d7bf96f3be1d99d68'),
+   'f5e7b5c666df8c7b17cbf62e789d0bd3'),
   ('private.assignment_preview_source_reason_before_stay_segments(public.cleaning_targets,integer,timestamptz)',
    '6645c7dc97faadd39c752bb4846cce0c'))compat(signature,expected_md5);
 select ok((select prosecdef and proowner='postgres'::regrole
