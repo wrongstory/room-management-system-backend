@@ -1,6 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 const cli='node_modules/supabase/dist/supabase.js';
 const run=(cmd,args,input)=>execFileSync(cmd,args,{encoding:'utf8',input,stdio:input?['pipe','pipe','pipe']:'inherit'});
 const sql=input=>run('docker',['exec','-i','supabase_db_room-management-system-backend','psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres'],input).trim();
@@ -28,5 +29,5 @@ try {
  from private.target_photo_snapshot_contracts c join private.flat_evidence_migration_receipts r on r.cleaning_target_id=c.cleaning_target_id;`),'t');
  console.log(`Flat evidence upgrade: PASS; ${eligible} untouched targets converted, submitted photos preserved.`);
 } finally {
- run(process.execPath,[cli,'db','reset','--local','--no-seed']);
+ if (shouldRestoreLocalUpgrade()) run(process.execPath,[cli,'db','reset','--local','--no-seed']);
 }

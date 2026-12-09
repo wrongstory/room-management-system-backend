@@ -53,7 +53,7 @@ describe('#326 assignment read OpenAPI contract', () => {
       const fields = [...metadata, 'cleaningTargetId', 'roomId', 'roomNumber', 'serviceDate',
         'expectedAssignmentVersion', 'targetAssignmentVersion', 'durationMinutes', 'availableFrom', 'dueAt', 'reason',
         ...(name === 'AssignmentPreviewRemainingTarget' ? ['reasonCodes'] : [])];
-      expect(Object.keys(schema.properties).sort()).toEqual(fields.sort());
+      expect(Object.keys(schema.properties).sort()).toEqual([...fields, 'recleanAssignmentBlockReason'].sort());
       expect([...schema.required].sort()).toEqual(fields.sort());
       expect(schema.properties.durationMinutes.type).toBe('null');
       expect(schema.properties.expectedAssignmentVersion).toMatchObject({ type: 'integer', minimum: 1 });
@@ -61,9 +61,9 @@ describe('#326 assignment read OpenAPI contract', () => {
 
   it('does not add endpoints or change the target-cancel request keys', () => {
     const paths = openApiDocument.paths;
-    expect(Object.keys(paths)).toHaveLength(178);
+    expect(Object.keys(paths)).toHaveLength(180);
     expect(Object.values(paths).flatMap((path) => Object.keys(path).filter((method) =>
-      ['get', 'post', 'put', 'patch', 'delete'].includes(method)))).toHaveLength(194);
+      ['get', 'post', 'put', 'patch', 'delete'].includes(method)))).toHaveLength(196);
     expect(schemas.ReservationMutationRequest.required).toEqual(['expectedVersion', 'reasonCode']);
   });
 });

@@ -32,13 +32,27 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 178, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 194, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 180, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 196, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const initialReadiness = document.paths['/v1/rooms/{roomId}/initial-readiness/confirm']?.post;
 assert(initialReadiness?.operationId === 'confirmRoomInitialReadiness' && initialReadiness['x-required-roles'].join(',') === 'admin',
   'Only the administrator can confirm initial room readiness.');
 assert(resolveRef(initialReadiness.requestBody.content['application/json'].schema).properties.confirmed.const === true,
   'The client must explicitly confirm the room readiness check.');
+const recleanRecovery = document.paths['/v1/assignments/{cleaningTargetId}/reclean-recovery']?.post;
+assert(recleanRecovery?.operationId === 'resolveInspectionRecleanRecovery' && recleanRecovery['x-required-roles'].join(',') === 'admin',
+  'The administrator must use the reclean recovery command.');
+const recoveryRequest = resolveRef(recleanRecovery.requestBody.content['application/json'].schema);
+assert(recoveryRequest.oneOf.map(option => option.properties.action.const).join(',') === 'resume_original,replace_unavailable',
+  'The reclean recovery command must document both authorized actions.');
+const administrativeClose = document.paths['/v1/complaints/{complaintId}/administrative-close']?.post;
+assert(administrativeClose?.operationId === 'administrativelyCloseComplaint' && administrativeClose['x-required-roles'].join(',') === 'admin',
+  'An administrator can close an unanswered complaint by an unavailable original maid.');
+const errorCodes = document.components.schemas.ErrorCode.enum;
+for (const code of ['RECLEAN_WINDOW_NOT_AVAILABLE', 'INSPECTION_RECLEAN_RECOVERY_REQUIRED',
+  'COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE', 'PHOTO_BODY_TIMEOUT']) {
+  assert(errorCodes.includes(code), `The source error inventory must include ${code}.`);
+}
 const complaintSources = document.paths['/v1/complaints/sources']?.get;
 const attempts = document.paths['/v1/attempts/current/batch']?.post;
 const badge = document.paths['/v1/notifications/unread-count']?.get;

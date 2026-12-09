@@ -1,5 +1,6 @@
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import {
+  GoogleSheetsPinProvider,
   RoomPinSheetProviderError,
   roomPinSheetTargetDigest,
   validateGoogleSheetsServiceAccount,
@@ -11,7 +12,9 @@ import {
 import {
   loadRoomPinSheetRuntimeConfig,
   RoomPinSheetSyncError,
+  RoomPinSheetSyncWorker,
 } from "./room-pin-sheet-sync.ts";
+import { operationWorkerConfig } from "./worker-admission.ts";
 import {
   type EdgeActor,
   type EdgeClients,
@@ -66,7 +69,7 @@ function dbError(error: { message?: string } | null): EdgeError {
       "ROOM_PIN_SHEET_WORKER_BUSY",
       409,
       "ROOM_PIN_SHEET_WORKER_BUSY",
-      "PIN Sheet worker가 실행 중입니다.",
+      "시트 동기화 상태와 이전 쓰기 결과를 확인해 주세요.",
     ],
     [
       "ROOM_PIN_SHEET_FULL_RESYNC_PENDING",
@@ -230,6 +233,7 @@ export async function requestRoomPinSheetFullResync(
   request: Request,
   clients: EdgeClients,
   actor: EdgeActor,
+  waitUntil?: (task: Promise<unknown>) => void,
 ) {
   operator(actor);
   if (new URL(request.url).search !== "") {
@@ -240,8 +244,10 @@ export async function requestRoomPinSheetFullResync(
     );
   }
   const body = await readJsonBody(request);
+  const fullRecovery = body.mode === "full";
   if (
-    Object.keys(body).sort().join(",") !== "expectedVersion" ||
+    Object.keys(body).sort().join(",") !==
+      (fullRecovery ? "expectedVersion,mode" : "expectedVersion") ||
     !Number.isSafeInteger(body.expectedVersion) ||
     (body.expectedVersion as number) < 0
   ) {
@@ -256,9 +262,12 @@ export async function requestRoomPinSheetFullResync(
   const requestHash = await hash({
     expectedVersion: body.expectedVersion,
     targetIdentityDigest,
+    ...(fullRecovery ? {} : { mode: "changes" }),
   });
   const { data, error } = await clients.admin.rpc(
-    "request_room_pin_sheet_full_resync",
+    fullRecovery
+      ? "request_room_pin_sheet_full_resync"
+      : "request_room_pin_sheet_changes",
     {
       p_actor_profile_id: actor.profileId,
       p_session_id: verifiedRequestSessionId(request),
@@ -278,9 +287,27 @@ export async function requestRoomPinSheetFullResync(
   if (
     Object.keys(row).sort().join(",") !== "roomCount,status,version" ||
     row.status !== "pending" || typeof row.roomCount !== "number" ||
-    !Number.isSafeInteger(row.roomCount) || row.roomCount < 1 ||
+    !Number.isSafeInteger(row.roomCount) ||
+    row.roomCount < (fullRecovery ? 1 : 0) ||
     !Number.isSafeInteger(row.version) || (row.version as number) < 0
   ) throw dbError(null);
   assertSize(row);
+  if (!fullRecovery && row.roomCount > 0 && waitUntil) {
+    const admission = operationWorkerConfig(
+      Deno.env.get("PIN_OPERATION_ADMISSION_MODE"),
+      Deno.env.get("DEVELOPER_OPERATION_TARGET"),
+      Deno.env.get("SUPABASE_URL"),
+    );
+    const worker = new RoomPinSheetSyncWorker(
+      clients.admin,
+      new GoogleSheetsPinProvider(loaded.target, loaded.serviceAccount),
+      loaded.crypto,
+      Date.now,
+      admission,
+    );
+    // A fenced run can start even when the periodic worker is idle.
+    // The outbox retains any remaining jobs and provider backoff.
+    waitUntil(worker.runChanges().catch(() => undefined));
+  }
   return row;
 }

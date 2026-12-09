@@ -13,7 +13,7 @@ const receipt = routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.has
 describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
-    expect(receipt).toHaveLength(76);
+    expect(receipt).toHaveLength(78);
     expect(routes.find(r => r.routeId === 'confirmRoomInitialReadiness')).toMatchObject({
       path: '/v1/rooms/{roomId}/initial-readiness/confirm', method: 'POST', authority: 'ACTIVE_SESSION',
       rpc: 'confirm_room_initial_readiness', commandName: 'room.initial_readiness.confirm',
@@ -23,6 +23,16 @@ describe('finite HTTP admission SQL contract', () => {
       path: '/v1/complaints/manual-penalties', method: 'POST', authority: 'ACTIVE_SESSION',
       rpc: 'create_manual_maid_penalty', commandName: 'complaint.manual_penalty',
       hashMode: 'CALLER', sqlExtension: 'MANUAL_MAID_PENALTIES_647',
+    });
+    expect(routes.find(r => r.routeId === 'resolveInspectionRecleanRecovery')).toMatchObject({
+      path: '/v1/assignments/{cleaningTargetId}/reclean-recovery', method: 'POST', authority: 'ACTIVE_SESSION',
+      rpc: 'resolve_inspection_reclean_recovery', commandName: 'assignment.inspection_reclean_recovery',
+      hashMode: 'CALLER', sqlExtension: 'INSPECTION_RECLEAN_RECOVERY',
+    });
+    expect(routes.find(r => r.routeId === 'administrativelyCloseComplaint')).toMatchObject({
+      path: '/v1/complaints/{complaintId}/administrative-close', method: 'POST', authority: 'ACTIVE_SESSION',
+      rpc: 'administratively_close_complaint_case', commandName: 'complaint.administrative_close',
+      hashMode: 'CALLER', sqlExtension: 'COMPLAINT_ADMINISTRATIVE_CLOSE',
     });
     expect(routes.find(r => r.routeId === 'applyDeveloperRoomCatalogImport')).toMatchObject({
       path: '/v1/developer/room-catalog/import/apply', rpc: 'apply_developer_room_catalog_import',

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { validatePostApprovalUpgradeSource } from '../scripts/test-post-approval-room-issue-upgrade.mjs';
-import { APPROVED_ALL_PUSH_FAMILIES, APPROVED_AVAILABILITY_NOTIFICATION_ROWS, APPROVED_PERFORMER_NOTIFICATION_ROW as performer, APPROVED_UPGRADE_NOTIFICATION_CATALOG_ROW as addition, assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog,
+import { APPROVED_ALL_PUSH_FAMILIES, APPROVED_AVAILABILITY_NOTIFICATION_ROWS, APPROVED_PERFORMER_NOTIFICATION_ROW as performer, APPROVED_INSPECTION_RECOVERY_NOTIFICATION_ROWS as recoveryRows, APPROVED_UPGRADE_NOTIFICATION_CATALOG_ROW as addition, assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog,
   upgradeHistorySnapshotSql } from '../scripts/lib/upgrade-notification-catalog-compatibility.mjs';
 
 const old = [{ event_family: 'existing.family', category: 'existing-category', preserved: { value: 1 } }];
@@ -61,11 +61,56 @@ describe('historical upgrade notification catalog compatibility', () => {
       expect(() => validate(before, after, 171)).not.toThrow();
       expect(() => validate(before, after, 172)).not.toThrow();
       expect(() => validate(before, after, 173)).not.toThrow();
-      expect(() => validate(before, after, 174)).toThrow();
+      expect(() => validate(before, after, 174)).not.toThrow();
+      expect(() => validate(before, after, 175)).not.toThrow();
+      expect(() => validate(before, after, 176)).not.toThrow();
+      expect(() => validate(before, after, 177)).toThrow();
     }
     const shape = [{ table: 'private.notification_event_catalog', columns: Object.keys(performer) }];
     expect(upgradeHistorySnapshotSql(shape, 169, true)).not.toContain('payroll.performer_corrected');
     expect(upgradeHistorySnapshotSql(shape, 170, true)).toContain("t.event_family<>'payroll.performer_corrected'");
+  });
+  it('allows only the exact recovery families after migration177 without changing old catalog rows', () => {
+    const migrationSource = readFileSync(new URL(
+      '../supabase/migrations/20261209141100_inspection_reclean_recovery.sql', import.meta.url), 'utf8');
+    const catalogInsert = migrationSource.match(
+      /insert into private\.notification_event_catalog\([^)]*\)\s*values([^;]+);/u)?.[1];
+    const pushPolicy = readFileSync(new URL(
+      '../supabase/migrations/20261106010813_all_notification_device_push.sql', import.meta.url), 'utf8');
+    expect(pushPolicy).toContain('constraint notification_all_families_push_eligible check (push_eligible)');
+    for (const row of recoveryRows) {
+      expect(row.push_eligible).toBe(true);
+      const tuple = [
+        `'${row.event_family}'`, `'${row.category}'`, `'${row.source_entity_kind}'`,
+        `'${row.recipient_capability}'`, String(row.requires_action), 'true', `'${row.resolver_kind}'`,
+        `'${row.deep_link_kind}'`, `'${row.group_family}'`, `'${row.group_scope_kind}'`,
+      ];
+      expect(catalogInsert?.replace(/\s/g, '')).toContain(`(${tuple.join(',')})`);
+    }
+    const before = cumulativeBefore(), prior = [...cumulativeAfter(), performer], after = [...prior, ...recoveryRows];
+    for (const validate of [assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog]) {
+      expect(() => validate(before, after, 176)).toThrow();
+      for (const count of [177, 178, 179, 180]) {
+        expect(() => validate(before, after, count)).not.toThrow();
+        expect(() => validate(before, prior, count)).toThrow();
+        for (const row of recoveryRows) {
+          expect(() => validate(before, after.filter(item => item.event_family !== row.event_family), count)).toThrow();
+          for (const key of Object.keys(row)) {
+            expect(() => validate(before, after.map(item => item.event_family === row.event_family
+              ? { ...item, [key]: 'unexpected' } : item), count)).toThrow();
+          }
+        }
+      }
+      expect(() => validate(before, after, 181)).toThrow();
+    }
+    const shape = [{ table: 'private.notification_event_catalog', columns: Object.keys(performer) }];
+    const beforeDigest = upgradeHistorySnapshotSql(shape, 176, true);
+    const afterDigest = upgradeHistorySnapshotSql(shape, 177, true);
+    for (const { event_family } of recoveryRows) {
+      expect(beforeDigest).not.toContain(event_family);
+      expect(afterDigest).toContain(`t.event_family<>'${event_family}'`);
+    }
+    expect(afterDigest).toContain('jsonb_agg(to_jsonb(c) order by c.event_family)');
   });
   it('permits only the complete approved111 addition with every original whole row intact', () => {
     expect(() => assertUpgradeNotificationCatalog(old, installed(), 111)).not.toThrow();

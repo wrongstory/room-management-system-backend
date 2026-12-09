@@ -4,7 +4,7 @@ import type { AppEnv } from '../../config/env.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
 import { AppError } from '../../lib/app-error.js';
 import { PhotoError, PHOTO_INPUT_MAX_BYTES } from './photo-binary.js';
-import { PhotoService, photoError, photoRoute, type PhotoIdentity } from './photo-service.js';
+import { PhotoService, PhotoTiming, photoError, photoErrorHeaders, photoRoute, type PhotoIdentity } from './photo-service.js';
 import { createPhotoRuntimeDependencies, type PhotoRuntimeDependencies } from './photo.runtime.js';
 
 export interface PhotoHttpServices {
@@ -59,6 +59,7 @@ export function createPhotoRoutes(services: PhotoHttpServices): FastifyPluginAsy
     app.removeAllContentTypeParsers();
     app.addContentTypeParser('*', (_request, payload, done) => done(null, payload));
     const identities = new WeakMap<FastifyRequest, PhotoIdentity>();
+    const timings = new WeakMap<FastifyRequest, PhotoTiming>();
     app.setErrorHandler(async (error, request, reply) => {
       const frameworkCode = error && typeof error === 'object' && 'code' in error ? error.code : null;
       let safe = frameworkCode === 'FST_ERR_CTP_BODY_TOO_LARGE' ? new PhotoError(413, 'PHOTO_TOO_LARGE')
@@ -67,7 +68,9 @@ export function createPhotoRoutes(services: PhotoHttpServices): FastifyPluginAsy
       if (identity && ['PHOTO_ACCESS_REQUIRED', 'CAPABILITY_ACCESS_REQUIRED'].includes(safe.code)) {
         try { await services.denied(identity, safe.code); } catch (auditError) { safe = admissionFailure(auditError) ?? new PhotoError(500, 'ACTIVITY_RECORD_FAILED'); }
       }
-      return reply.code(safe.statusCode).header('cache-control', 'no-store').send({ error: { code: safe.code, message: '사진 작업 조건을 확인해 주세요.' }, requestId: request.id });
+      return reply.code(safe.statusCode).header('cache-control', 'no-store')
+        .headers(photoErrorHeaders(safe.code, timings.get(request)?.header()))
+        .send({ error: { code: safe.code, message: '사진 작업 조건을 확인해 주세요.' }, requestId: request.id });
     });
     const routes = [
       ['POST', '/v1/attempts/:attemptId/photo-slots/:slotId/upload'],
@@ -84,7 +87,9 @@ export function createPhotoRoutes(services: PhotoHttpServices): FastifyPluginAsy
       handler: async (request, reply) => {
         const web = webRequest(request, method === 'POST'), route = photoRoute(method, new URL(web.url).pathname), identity = identities.get(request);
         if (!route || !identity) throw new PhotoError(404, 'ROUTE_NOT_FOUND');
-        const service = services.service.withTiming();
+        const timing = new PhotoTiming();
+        timings.set(request, timing);
+        const service = services.service.withTiming(timing);
         if (route.kind === 'content' || route.kind === 'thumbnail') {
           const result = await service.content(web, identity, route.photoId, route.kind);
           result.headers.forEach((value, name) => { reply.header(name, value); });

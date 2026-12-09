@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { manualCancelFixture, manualCancelId as id } from './test-manual-cleaning-cancel-concurrency.mjs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Disposable local93→current94-contract upgrade only. The shared actual request
 // fixture preserves SQL dollar quoting, including the encrypted PIN fixture.
@@ -210,11 +211,11 @@ try {
   console.error(`Assignment metadata upgrade FAIL: ${JSON.stringify({ phase,
     kind: error instanceof assert.AssertionError ? 'ASSERTION_FAILED' : 'VALIDATION_FAILED',
     stable_domain_code: error instanceof Error && knownDomainCodes.has(error.stableDomainCode) ? error.stableDomainCode : null,
-    impactContractCode: /^LEGACY_IMPACT_(committableDrafts|blockedDrafts|remainingUnassignedTargets)_(ARRAY|COUNT|MEMO_NULL|UNASSIGNED_MEMO|ORIGINAL_FIELDS)$/.test(error?.message ?? '') ? error.message : null,
+    impactContractCode: /^LEGACY_IMPACT_(committableDrafts|blockedDrafts|remainingUnassignedTargets)_(ARRAY|COUNT|MEMO_NULL|UNASSIGNED_MEMO|RECLEAN_REASON_NULL|ORIGINAL_FIELDS)$/.test(error?.message ?? '') ? error.message : null,
     sourceLine: sourceLine ? Number(sourceLine) : null })}`);
   process.exitCode = 1;
 } finally {
-  if (resetStarted) {
+  if (resetStarted && shouldRestoreLocalUpgrade()) {
     try { reset(); } catch { console.error('Assignment metadata upgrade fresh cleanup FAIL'); process.exitCode = 1; }
   }
 }

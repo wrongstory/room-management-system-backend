@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 173,
+  "totalCount": 180,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 95,
+    "count": 102,
     "first": "assignment_unavailability_reassignment",
-    "head": "room_initial_readiness"
+    "head": "inspection_reclean_assigned_replacement"
   },
-  "head": "room_initial_readiness",
+  "head": "inspection_reclean_assigned_replacement",
   "migrations": [
     {
       "order": 1,
@@ -878,6 +878,41 @@
       "order": 173,
       "name": "room_initial_readiness",
       "sha256": "40ba12cda3174ec82f86957350c9ae51e503e23bd384adfb671b817d0b30b678"
+    },
+    {
+      "order": 174,
+      "name": "cancel_unentered_reservation_after_schedule",
+      "sha256": "b8d59bdc8dc115ed5417c7d7fe5626468a8a12579426b24d116e73ce0cadc856"
+    },
+    {
+      "order": 175,
+      "name": "request_room_pin_sheet_changes",
+      "sha256": "d1b5306a09cd2a76f2b4f9981be64a28498f838f2b7966a0ad61fd293d381e66"
+    },
+    {
+      "order": 176,
+      "name": "inspection_reclean_original_fee_and_current_work",
+      "sha256": "3b132d890b6ea813b30dcc1c7fab993cc8925c42fc0163f2e7c295163c6a4e39"
+    },
+    {
+      "order": 177,
+      "name": "inspection_reclean_recovery",
+      "sha256": "7f05013860115b0489c9818b6a696b01fa4e9b46633c8961ba7f8b5e4a250ed1"
+    },
+    {
+      "order": 178,
+      "name": "complaint_administrative_close",
+      "sha256": "c6305b203949590b91d0abb42a965781fc09e70c34f47fc1545ab18717b9c638"
+    },
+    {
+      "order": 179,
+      "name": "limited_submission_revision",
+      "sha256": "04a02d3fd396d7d21a498c662882d6f19d35c5abea58cfe1ffa2c2001353a976"
+    },
+    {
+      "order": 180,
+      "name": "inspection_reclean_assigned_replacement",
+      "sha256": "c49ae3ecb5567867b4abfe2d751d5442fdc0d7a5ed91979eeee9768b2d6811bf"
     }
   ]
 }

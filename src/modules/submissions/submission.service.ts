@@ -215,7 +215,7 @@ export class SupabaseSubmissionService implements SubmissionService {
       ...(reasonText === undefined ? {} : { p_reason_text: reasonText }),
       p_idempotency_key: key, p_request_hash: requestHash(input)
     });
-    const inspection = this.project(result, ['submissionId', 'decisionId', 'decision', 'reasonCode', 'decidedAt', 'earningId', 'recleanTargetId', 'recleanAssignmentId', ...(decision === 'reject' ? ['reasonText'] : [])]);
+    const inspection = this.project(result, ['submissionId', 'decisionId', 'decision', 'reasonCode', 'decidedAt', 'earningId', 'recleanTargetId', 'recleanAssignmentId', 'recleanAssignmentBlockReason', ...(decision === 'reject' ? ['reasonText'] : [])]);
     if (decision === 'reject') {
       inspection.reasonText ??= null;
       if (inspection.reasonText !== null && typeof inspection.reasonText !== 'string') throw submissionDatabaseError(null);

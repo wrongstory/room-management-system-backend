@@ -609,5 +609,121 @@ select ok(not exists(select from public.cleaning_attempts where maid_profile_id=
   and not exists(select from public.payroll_adjustments where maid_profile_id=pg_temp.pid(10)),
   'penalty, appeal and correction create no cleaning or payroll rows');
 
+insert into complaint_results values('administrative-close-candidate',
+  pg_temp.manual_penalty('보존할 벌점 사유','administrative-close-penalty'));
+create function pg_temp.administrative_close_candidate() returns uuid language sql stable as $$
+  select (value->>'id')::uuid from complaint_results where label='administrative-close-candidate'
+$$;
+create function pg_temp.administrative_close(
+  p_reason text default 'MAID_INACTIVE',p_version bigint default 2,
+  p_actor integer default 1,p_session integer default 901,p_hash text default repeat('a',64)
+) returns jsonb language sql as $$
+  select public.administratively_close_complaint_case(pg_temp.pid(p_actor),pg_temp.pid(p_session),
+    pg_temp.administrative_close_candidate(),p_version,p_reason,'administrative-close-test',p_hash)
+$$;
+select ok(not has_function_privilege('anon',
+  'public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)','execute')
+  and not has_function_privilege('authenticated',
+  'public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)','execute')
+  and has_function_privilege('service_role',
+  'public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)','execute'),
+  'administrative closure is a server-only command');
+select throws_ok($$select pg_temp.administrative_close(p_actor=>10,p_session=>910)$$,
+  '42501','ADMIN_REQUIRED','the original maid cannot administratively close their own case');
+select throws_ok($$select pg_temp.administrative_close(p_actor=>3,p_session=>903)$$,
+  '42501','ADMIN_REQUIRED','another maid cannot administratively close the case');
+select throws_ok($$select pg_temp.administrative_close(p_actor=>4,p_session=>904)$$,
+  '42501','ADMIN_REQUIRED','an inactive admin lacks closure authority');
+select throws_ok($$select pg_temp.administrative_close(p_actor=>5,p_session=>905)$$,
+  '42501','ADMIN_REQUIRED','an upload-only account lacks closure authority');
+select throws_ok($$select pg_temp.administrative_close(p_actor=>6,p_session=>906)$$,
+  '42501','ADMIN_REQUIRED','a developer lacks business admin authority');
+select throws_ok($$select pg_temp.administrative_close(p_actor=>8,p_session=>908)$$,
+  '42501','PASSWORD_CHANGE_REQUIRED','admin must have completed required password change');
+select throws_ok($$select pg_temp.administrative_close(p_session=>903)$$,
+  '42501','SESSION_REVOKED','a session belonging to another profile is rejected');
+select throws_ok($$select pg_temp.administrative_close(p_reason=>'TIME_ELAPSED')$$,
+  '22023','INVALID_COMPLAINT_ADMINISTRATIVE_CLOSE_REASON','time elapsed is not a closure reason');
+select throws_ok($$select pg_temp.administrative_close(p_version=>1)$$,
+  '40001','STALE_VERSION','stale case versions cannot close');
+select throws_ok($$select pg_temp.administrative_close()$$,
+  '55000','COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE','an active maid retains the response route');
+select ok(not (public.get_complaint_case(pg_temp.pid(1),pg_temp.administrative_close_candidate())
+  ? 'administrativeCloseEligibleReasonCode'),'active cases offer no administrative closure');
+select throws_ok($$update public.complaint_cases set status='closed',version=version+1
+  where id=pg_temp.administrative_close_candidate()$$,'55000','COMPLAINT_INVALID_TRANSITION',
+  'a direct decided-to-closed transition without evidence remains impossible');
+
+select public.change_account_status(pg_temp.pid(1),pg_temp.pid(10),'inactive',
+  'ADMIN_DEACTIVATE','administrative-close-deactivate',repeat('b',64));
+select is(public.get_complaint_case(pg_temp.pid(1),pg_temp.administrative_close_candidate())
+  ->>'administrativeCloseEligibleReasonCode','MAID_INACTIVE','the latest original maid state is the admin action hint');
+select throws_ok($$select pg_temp.administrative_close('MAID_DEPARTED')$$,
+  '55000','COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE','inactive and departed evidence cannot be interchanged');
+select throws_ok($$select public.close_complaint_case(pg_temp.pid(1),pg_temp.administrative_close_candidate(),2,
+  'ordinary-close-inactive',repeat('a',64))$$,'55000','COMPLAINT_RESPONSE_REQUIRED',
+  'ordinary closure still requires a real response');
+select throws_ok($$select public.administratively_close_complaint_case(pg_temp.pid(1),pg_temp.pid(901),
+  pg_temp.manual_penalty_id(),4,'MAID_INACTIVE','administrative-close-appeal',repeat('a',64))$$,
+  '55000','COMPLAINT_INVALID_TRANSITION','a real appeal stays in the ordinary closure workflow');
+insert into complaint_results values('administrative-close-result',pg_temp.administrative_close());
+select is(value->>'status','closed','administrator closes an inactive maid’s unanswered case')
+from complaint_results where label='administrative-close-result';
+select ok(value->'maidResponse'='null'::jsonb and value->>'version'='3'
+  and value->>'reason'='보존할 벌점 사유','closure preserves the absence of a response and the source reason')
+from complaint_results where label='administrative-close-result';
+select is((select value->'currentDecision' from complaint_results where label='administrative-close-result'),
+  (select value->'currentDecision' from complaint_results where label='administrative-close-candidate'),
+  'the original penalty decision is unchanged');
+select is(public.list_complaint_history_page(pg_temp.pid(1),pg_temp.administrative_close_candidate())
+  #>>'{events,0,actorProfileId}',pg_temp.pid(1)::text,'history names the actual closing administrator');
+select is(public.list_complaint_history_page(pg_temp.pid(1),pg_temp.administrative_close_candidate())
+  #>>'{events,0,administrativeCloseReasonCode}','MAID_INACTIVE','history stores immutable closure evidence');
+select ok(exists(select from public.audit_events where entity_id=pg_temp.administrative_close_candidate()
+  and event_type='complaint.closed' and reason_code='MAID_INACTIVE' and actor_profile_id=pg_temp.pid(1)),
+  'audit records the actual actor and status reason');
+select ok(exists(select from public.notifications where deep_link_entity_id=pg_temp.administrative_close_candidate()
+  and event_family='complaint.decided' and resolved_at is not null)
+  and exists(select from public.notifications where deep_link_entity_id=pg_temp.administrative_close_candidate()
+  and event_family='complaint.closed' and not requires_action),
+  'the old response action is resolved and the standard closure notice is informational');
+select ok(not exists(select from public.complaint_maid_responses where complaint_case_id=pg_temp.administrative_close_candidate())
+  and not exists(select from private.command_executions where command_type='complaint.administrative_close'
+    and entity_id=pg_temp.administrative_close_candidate() and response_payload ? 'reason'),
+  'there is no synthetic response and no copy of the penalty reason in the receipt');
+
+select public.change_account_status(pg_temp.pid(1),pg_temp.pid(10),'active',
+  'ADMIN_REACTIVATE','administrative-close-reactivate',repeat('c',64));
+select is(pg_temp.administrative_close(),(select value from complaint_results where label='administrative-close-result'),
+  'a replay returns the exact original closure even after the maid account reactivates');
+select throws_ok($$select pg_temp.administrative_close('MAID_DEPARTED',p_hash=>repeat('d',64))$$,
+  '23505','IDEMPOTENCY_KEY_REUSED','the receipt key cannot identify a different close reason');
+select ok(not (public.get_complaint_case(pg_temp.pid(10),pg_temp.administrative_close_candidate())
+  ->'administrativeClosure' ? 'actorProfileId'),
+  'the reactivated original maid can see why the case was closed without the administrator profile ID');
+select throws_ok($$select public.respond_to_complaint(pg_temp.pid(10),pg_temp.administrative_close_candidate(),3,
+  'acknowledged',null,'administrative-close-late-response',repeat('e',64))$$,
+  '55000','COMPLAINT_INVALID_TRANSITION','a closed case cannot acquire a response after reactivation');
+
+select public.start_complaint_review(pg_temp.pid(1),(select (value->>'id')::uuid from complaint_results where label='boundary'),
+  1,'administrative-close-room-review',repeat('b',64));
+select public.decide_complaint_case(pg_temp.pid(1),(select (value->>'id')::uuid from complaint_results where label='boundary'),
+  2,'confirmed',2,false,'administrative-close-room-decision',repeat('b',64));
+select public.change_account_status(pg_temp.pid(1),pg_temp.pid(2),'inactive',
+  'ADMIN_DEACTIVATE','administrative-close-room-deactivate',repeat('b',64));
+select public.change_account_status(pg_temp.pid(1),pg_temp.pid(2),'departed',
+  'ADMIN_DEPARTURE','administrative-close-room-departure',repeat('b',64));
+insert into complaint_results
+select 'administrative-close-room-result',public.administratively_close_complaint_case(pg_temp.pid(1),pg_temp.pid(901),
+  (value->>'id')::uuid,3,'MAID_DEPARTED','administrative-close-room-test',repeat('e',64))
+from complaint_results where label='boundary';
+select ok(value->>'status'='closed' and value#>>'{administrativeClosure,reasonCode}'='MAID_DEPARTED'
+  and value->>'originalEarningId'=pg_temp.pid(5001)::text and value->>'maidProfileId'=pg_temp.pid(2)::text,
+  'a departed original maid permits closure while preserving the room-backed case provenance')
+from complaint_results where label='administrative-close-room-result';
+update auth.sessions set not_after=clock_timestamp()-interval '1 second' where id=pg_temp.pid(901);
+select throws_ok($$select pg_temp.administrative_close()$$,'42501','SESSION_REVOKED',
+  'an expired session cannot replay a completed administrative close');
+
 select * from finish();
 rollback;

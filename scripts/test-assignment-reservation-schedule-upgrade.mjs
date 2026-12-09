@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { validatePostApprovalUpgradeSource } from './test-post-approval-room-issue-upgrade.mjs';
 import { manualCancelFixture, manualCancelId as id } from './test-manual-cleaning-cancel-concurrency.mjs';
 import { assertUpgradeNotificationCatalog, upgradeHistorySnapshotSql } from './lib/upgrade-notification-catalog-compatibility.mjs';
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 // Disposable local94→current only. Capture every baseline public/private table
 // and column, so nullable additions cannot hide any original history mutation.
@@ -182,11 +183,11 @@ try {
   const sourceLine = error instanceof Error ? error.stack?.match(/test-assignment-reservation-schedule-upgrade\.mjs:(\d+):\d+/)?.[1] : null;
   console.error(`Assignment schedule upgrade FAIL: ${JSON.stringify({ phase,
     kind: error instanceof assert.AssertionError ? 'ASSERTION_FAILED' : 'VALIDATION_FAILED',
-    impactContractCode: /^LEGACY_IMPACT_((committableDrafts|blockedDrafts|remainingUnassignedTargets)_(ARRAY|COUNT|MEMO_NULL|UNASSIGNED_MEMO|ORIGINAL_FIELDS)|TOP_LEVEL_FIELDS)$/.test(error?.message ?? '') ? error.message : null,
+    impactContractCode: /^LEGACY_IMPACT_((committableDrafts|blockedDrafts|remainingUnassignedTargets)_(ARRAY|COUNT|MEMO_NULL|UNASSIGNED_MEMO|RECLEAN_REASON_NULL|ORIGINAL_FIELDS)|TOP_LEVEL_FIELDS)$/.test(error?.message ?? '') ? error.message : null,
     sourceLine: sourceLine ? Number(sourceLine) : null })}`);
   process.exitCode = 1;
 } finally {
-  if (resetStarted) {
+  if (resetStarted && shouldRestoreLocalUpgrade()) {
     try { reset(); } catch { console.error('Assignment schedule upgrade fresh cleanup FAIL'); process.exitCode = 1; }
   }
 }

@@ -635,6 +635,7 @@ export async function decideSubmission(
     "earningId",
     "recleanTargetId",
     "recleanAssignmentId",
+    "recleanAssignmentBlockReason",
     ...(decision === "reject" ? ["reasonText"] : []),
   ]);
   if (decision === "reject") {

@@ -24,7 +24,15 @@ export interface AssignmentReadMetadata {
   rolloverReason: "ROLLED_OVER_UNASSIGNED" | "ROLLED_OVER_NOT_STARTED" | null;
   canCancel: boolean;
   cancelReasonCode: CancelReasonCode | null;
+  recleanAssignmentBlockReason?: RecleanAssignmentBlockReason;
 }
+export const recleanAssignmentBlockReasons = [
+  "RECLEAN_ORIGINAL_MAID_UNAVAILABLE",
+  "RECLEAN_WINDOW_NOT_AVAILABLE",
+  "CLEANING_TEMPLATE_NOT_CONFIGURED",
+] as const;
+export type RecleanAssignmentBlockReason =
+  typeof recleanAssignmentBlockReasons[number];
 export type CancelReasonCode =
   | "NOT_MANUAL_CLEANING_REQUEST"
   | "CLEANING_REQUEST_CANCEL_CONFLICT"
@@ -178,6 +186,13 @@ export function parseAssignmentReadMetadata(
   ) metadataInvalid();
   const sourceKind = metadataText(row.sourceKind);
   if (preview && sourceKind !== row.source) metadataInvalid();
+  const recleanBlock = row.recleanAssignmentBlockReason;
+  if (
+    recleanBlock != null && (sourceKind !== "inspection_reclean" ||
+      !recleanAssignmentBlockReasons.includes(
+        recleanBlock as RecleanAssignmentBlockReason,
+      ))
+  ) metadataInvalid();
   return {
     cleaningKind: metadataText(row.cleaningKind),
     sourceKind,
@@ -192,6 +207,10 @@ export function parseAssignmentReadMetadata(
     rolloverReason: reason as AssignmentReadMetadata["rolloverReason"],
     canCancel: row.canCancel,
     cancelReasonCode: row.cancelReasonCode as CancelReasonCode | null,
+    ...(recleanBlock != null && {
+      recleanAssignmentBlockReason:
+        recleanBlock as RecleanAssignmentBlockReason,
+    }),
   };
 }
 /** Mirrors #348's unstarted-current-assignment guard, without PIN history. */
@@ -370,6 +389,7 @@ export interface PreviewAssignmentRow {
   rolloverReason: AssignmentReadMetadata["rolloverReason"];
   canCancel: boolean;
   cancelReasonCode: CancelReasonCode | null;
+  recleanAssignmentBlockReason?: RecleanAssignmentBlockReason;
 }
 export type PreviewTargetMetadata = Omit<
   PreviewAssignmentRow,

@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { shouldRestoreLocalUpgrade } from './run-db-upgrade-suite.mjs';
 
 const root = new URL("..", import.meta.url);
 const fixture = readFileSync(
@@ -451,11 +452,13 @@ try {
   process.stdout.write("room PIN nonce 52 -> 53 atomic online upgrade: PASS\n");
 } finally {
   try {
-    run(
-      process.execPath,
-      [supabaseCli, "db", "reset", "--local", "--no-seed"],
-      { stdio: "inherit" },
-    );
+    if (shouldRestoreLocalUpgrade()) {
+      run(
+        process.execPath,
+        [supabaseCli, "db", "reset", "--local", "--no-seed"],
+        { stdio: "inherit" },
+      );
+    }
   } catch (restoreError) {
     process.stderr.write(
       `failed to restore full local migration state: ${restoreError}\n`,

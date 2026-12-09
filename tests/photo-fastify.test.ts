@@ -113,6 +113,28 @@ describe('Fastify photo parity through actual raw parser/router', () => {
       expect(calls.filter(x=>x==='get_attempt_photo_slots')).toHaveLength(1);
     } finally {await app.close();}
   });
+  it.each(['PHOTO_UPLOAD_RATE_LIMITED', 'PHOTO_UPLOAD_LIMIT_EXCEEDED'])('reports safe admission timing and retries only the minute limit (%s)', async code => {
+    const rpc = vi.fn(async () => ({ data: null, error: { message: code, details: 'synthetic private detail' } }));
+    const service = new PhotoService({ rpc }, () => ({} as PhotoProvider), async () => {});
+    const app = Fastify({ logger: false });
+    await app.register(createPhotoRoutes({ service, authenticate: async () => identity, denied: async () => {} }));
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/v1/attempts/${id(3)}/photo-slots/${id(4)}/upload?assignmentId=${id(8)}&assignmentRevision=1&expectedPhotoRevision=0`,
+        headers: { 'content-type': 'image/jpeg', 'idempotency-key': 'synthetic-rate-check' },
+        payload: Buffer.from(jpeg)
+      });
+      const rateLimited = code === 'PHOTO_UPLOAD_RATE_LIMITED';
+      expect(res.statusCode).toBe(429);
+      expect(res.json().error.code).toBe(code);
+      expect(res.headers['retry-after']).toBe(rateLimited ? '60' : undefined);
+      expect(res.headers['access-control-expose-headers']).toBe(rateLimited ? 'Server-Timing, Retry-After' : 'Server-Timing');
+      expect(res.headers['server-timing']).toMatch(/photo_db_admit;dur=\d+\.\d/);
+      expect(res.body).not.toContain('synthetic private detail');
+      expect(rpc).toHaveBeenCalledOnce();
+    } finally { await app.close(); }
+  });
   it('separate photo authentication validates Auth, latest status, password and active session without exposing bearer', async () => {
     let role='maid',status='active',active=true,password=false;
     const query={select:()=>query,eq:()=>query,single:async()=>({error:null,data:{id:id(1),auth_user_id:id(10),role,status,must_change_password:password}})};

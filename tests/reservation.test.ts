@@ -46,6 +46,51 @@ const commandResult = {
 };
 
 describe('reservation privacy and idempotency', () => {
+  it('returns the server cancellation after scheduled check-in with no actual stay', async () => {
+    const cancelledAt = '2026-09-01T08:15:00+00:00';
+    const rpc = vi.fn().mockResolvedValue({
+      data: { ...commandResult, status: 'cancelled', version: 2, cancelled_at: cancelledAt },
+      error: null
+    });
+    const service = new SupabaseReservationService(
+      { admin: { rpc } } as unknown as SupabaseClients, piiKey, '1', guestNamePepper
+    );
+    const result = await service.cancel(actor, {
+      reservationId: commandResult.id,
+      expectedVersion: 1,
+      reasonCode: 'GUEST_REQUEST',
+      idempotencyKey: 'late-booking-cancel'
+    });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('cancel_reservation', expect.objectContaining({
+      p_actor_profile_id: actor.profileId,
+      p_reservation_id: commandResult.id,
+      p_expected_version: 1,
+      p_idempotency_key: 'late-booking-cancel'
+    }));
+    expect(result).toMatchObject({
+      status: 'cancelled', actualCheckInAt: null, actualCheckoutAt: null, cancelledAt, version: 2
+    });
+  });
+
+  it.each([
+    ['RESERVATION_CANCELLATION_NOT_ALLOWED', '실제 입실 전인 활성 예약만 취소할 수 있습니다. 최신 예약 상태를 확인해 주세요.'],
+    ['CLEANING_WORKFLOW_CANCEL_CONFLICT', '연결된 청소 업무 상태 때문에 예약을 취소할 수 없습니다. 청소 진행 상황을 확인해 주세요.']
+  ])('returns a safe %s conflict for reservation cancellation', async (code, message) => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: null, error: { message: code + ': private database detail' }
+    });
+    const service = new SupabaseReservationService(
+      { admin: { rpc } } as unknown as SupabaseClients, piiKey, '1', guestNamePepper
+    );
+    await expect(service.cancel(actor, {
+      reservationId: commandResult.id,
+      expectedVersion: 1,
+      reasonCode: 'GUEST_REQUEST',
+      idempotencyKey: 'late-booking-cancel'
+    })).rejects.toMatchObject({ statusCode: 409, code, message });
+  });
+
   it('explains cleaning replan conflict without leaking the database error', async () => {
     const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'CLEANING_DUE_REPLAN_REQUIRED: private database detail' } });
     const service = new SupabaseReservationService({ admin: { rpc } } as unknown as SupabaseClients, piiKey, '1', guestNamePepper);

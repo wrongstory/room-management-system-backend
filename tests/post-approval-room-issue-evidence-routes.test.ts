@@ -79,6 +79,8 @@ describe('supplemental evidence isolated raw-stream routes (synthetic transport)
     const f = await upload({ denial: new AppError(429, 'PHOTO_UPLOAD_RATE_LIMITED', 'private raw SQL detail') });
     try {
       expect(f.response.statusCode).toBe(429); expect(f.events).toEqual(['auth', 'password', 'synthetic-admission']);
+      expect(f.response.headers['retry-after']).toBe('60');
+      expect(f.response.headers['access-control-expose-headers']).toBe('Retry-After');
       expect(f.consumed).toEqual([]); expect(f.response.body).not.toContain('private');
     } finally { await f.app.close(); }
   });

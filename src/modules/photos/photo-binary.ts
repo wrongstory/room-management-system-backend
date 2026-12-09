@@ -8,6 +8,8 @@ export const PHOTO_MAX_DIMENSION = 4096;
 export const PHOTO_INPUT_MAX_PIXELS = 12582912;
 export const PHOTO_INPUT_MAX_DIMENSION = 5000;
 export const PHOTO_DECODE_BUDGET_MS = 1500;
+const PHOTO_UPLOAD_IDLE_TIMEOUT_MS = 30_000;
+const PHOTO_BODY_TIMEOUT_MS = 5_000;
 export type PhotoMime = 'image/jpeg' | 'image/webp';
 export type PhotoInputMime = PhotoMime | 'image/heic' | 'image/heif';
 const diagnosticPhases = ['BODY', 'INPUT_ENVELOPE', 'INPUT_DECODE', 'INPUT_VALIDATE', 'TRANSFORM', 'ENCODE', 'OUTPUT_ENVELOPE', 'OUTPUT_DECODE', 'OUTPUT_VALIDATE', 'BUDGET', 'PROVIDER_AUTH', 'PROVIDER_HTTP', 'PROVIDER_RESPONSE'] as const;
@@ -71,30 +73,61 @@ export function photoMime(value: string | null): PhotoInputMime {
 }
 
 /** Content-Length는 증거가 아니다. 초과 chunk에서 cancel하고 decoder/provider는 호출하지 않는다. */
-export async function readPhotoBody(stream: ReadableStream<Uint8Array> | null, contentLength: string | null, maxBytes = PHOTO_MAX_BYTES): Promise<Uint8Array> {
-  try { return await readPhotoBodyUnchecked(stream, contentLength, maxBytes); }
+export function readPhotoBody(stream: ReadableStream<Uint8Array> | null, contentLength: string | null, maxBytes = PHOTO_MAX_BYTES): Promise<Uint8Array> {
+  return readBoundedPhotoBody(stream, contentLength, maxBytes, 'total');
+}
+export function readPhotoUploadBody(stream: ReadableStream<Uint8Array> | null, contentLength: string | null): Promise<Uint8Array> {
+  return readBoundedPhotoBody(stream, contentLength, PHOTO_INPUT_MAX_BYTES, 'idle');
+}
+async function readBoundedPhotoBody(stream: ReadableStream<Uint8Array> | null, contentLength: string | null, maxBytes: number, mode: 'total' | 'idle'): Promise<Uint8Array> {
+  try { return await readPhotoBodyUnchecked(stream, contentLength, maxBytes, mode); }
   catch (error) { throw diagnosed(error, 'BODY'); }
 }
-async function readPhotoBodyUnchecked(stream: ReadableStream<Uint8Array> | null, contentLength: string | null, maxBytes: number): Promise<Uint8Array> {
-  if (contentLength !== null && (!/^\d{1,10}$/.test(contentLength) || Number(contentLength) > maxBytes)) tooLarge();
+async function readPhotoBodyUnchecked(stream: ReadableStream<Uint8Array> | null, contentLength: string | null, maxBytes: number, mode: 'total' | 'idle'): Promise<Uint8Array> {
+  if (contentLength !== null && (!/^\d{1,10}$/.test(contentLength) || Number(contentLength) > maxBytes)) {
+    if (stream) void stream.cancel().catch(() => undefined);
+    tooLarge();
+  }
   if (!stream) return invalid();
-  const reader = stream.getReader();
   const bytes = new Uint8Array(maxBytes);
-  let length = 0, timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; void reader.cancel().catch(() => undefined); }, 5000);
+  const reader = stream.getReader();
+  const timeoutMs = mode === 'idle' ? PHOTO_UPLOAD_IDLE_TIMEOUT_MS : PHOTO_BODY_TIMEOUT_MS;
+  let length = 0;
+  let reachedEnd = false;
+  let timedOut = false;
+  let deadline = performance.now() + timeoutMs;
+  const expire = () => {
+    const remaining = deadline - performance.now();
+    if (remaining > 0) {
+      timer = setTimeout(expire, Math.ceil(remaining));
+      return;
+    }
+    timedOut = true;
+    // Cancel resolves a pending read even if the stream's underlying cleanup never finishes.
+    void reader.cancel().catch(() => undefined);
+  };
+  let timer = setTimeout(expire, timeoutMs);
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      if (done) break;
+      const now = performance.now();
+      if (timedOut || now >= deadline) throw new PhotoError(408, 'PHOTO_BODY_TIMEOUT', { phase: 'BODY', kind: 'LIMIT' });
+      if (done) {
+        reachedEnd = true;
+        break;
+      }
       if (!(value instanceof Uint8Array)) invalid();
-      if (length + value.byteLength > maxBytes) { await reader.cancel(); tooLarge(); }
-      bytes.set(value, length); length += value.byteLength;
+      if (length + value.byteLength > maxBytes) tooLarge();
+      if (value.byteLength === 0) continue;
+      if (mode === 'idle') deadline = now + timeoutMs;
+      bytes.set(value, length);
+      length += value.byteLength;
     }
-  } catch (error) {
-    if (error instanceof PhotoError) throw error;
-    throw new PhotoError(400, 'INVALID_PHOTO_BINARY');
-  } finally { clearTimeout(timer); reader.releaseLock(); }
-  if (timedOut) throw new PhotoError(408, 'PHOTO_BODY_TIMEOUT');
+  } finally {
+    clearTimeout(timer);
+    if (!reachedEnd && !timedOut) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
   if (!length || (contentLength !== null && Number(contentLength) !== length)) invalid();
   return bytes.slice(0, length);
 }

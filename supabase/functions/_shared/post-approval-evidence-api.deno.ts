@@ -191,6 +191,8 @@ Deno.test("upload admission rejection leaves raw body unread", async () => {
   });
   const request = uploadRequest(),
     response = await checked(await f.handle(request), 429);
+  equal(response.headers.get("retry-after"), "60");
+  equal(response.headers.get("access-control-expose-headers"), "Retry-After");
   equal(f.events, ["authenticate", "admission"]);
   assert(!request.bodyUsed);
   equal(f.received, []);

@@ -3,6 +3,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { AppError } from '../../lib/app-error.js';
 import { PHOTO_INPUT_MAX_BYTES, PHOTO_MAX_BYTES } from '../photos/photo-binary.js';
+import { photoErrorHeaders } from '../photos/photo-service.js';
 import { projectPostApprovalRoomIssueUpload, validatePostApprovalRoomIssueUpload } from './post-approval-room-issue-upload-contract.js';
 import type { SupabasePostApprovalRoomIssueEvidenceService } from './post-approval-room-issue-evidence.service.js';
 
@@ -77,6 +78,7 @@ export function createPostApprovalRoomIssueEvidenceRoutes(service: PostApprovalR
       } catch { /* Never expose exception/getter values, SQL, locator, token, PIN or extra headers. */ }
       const requestId = typeof request.id === 'string' && z.uuid().safeParse(request.id).success ? request.id.toLowerCase() : 'unavailable';
       return reply.code(postApprovalRoomIssueEvidenceHttpErrorStatuses[code] ?? 500).header('cache-control', 'no-store')
+        .headers(photoErrorHeaders(code))
         .send({ error: { code, message: '사후 특이사항 증빙 조건을 확인해 주세요.' }, requestId });
     });
     const onRequest = [app.authenticate, app.requirePasswordChanged, async (request: FastifyRequest) => {

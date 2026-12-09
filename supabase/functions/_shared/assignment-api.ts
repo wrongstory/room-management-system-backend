@@ -10,6 +10,13 @@ import {
   recallProjection,
 } from "../../../src/modules/assignments/force-recall.ts";
 import {
+  recleanRecoveryArgs,
+  recleanRecoveryCommand,
+  recleanRecoveryFailure,
+  recleanRecoveryHashInput,
+  recleanRecoveryProjection,
+} from "../../../src/modules/assignments/reclean-recovery.ts";
+import {
   AssignmentHydrationError,
   loadAssignmentHydration,
 } from "./assignment-hydration.ts";
@@ -172,6 +179,7 @@ export type PrestartAction =
   | "change"
   | "unassign"
   | "force-recall"
+  | "reclean-recovery"
   | "unavailable-cancel"
   | "cancellation-requests"
   | "decision";
@@ -180,7 +188,7 @@ export function prestartPath(
   path: string,
 ): { id: string; action: PrestartAction } | null {
   const match =
-    /^\/v1\/assignments\/([^/]+)\/(change|unassign|force-recall|unavailable-cancel|cancellation-requests)$/
+    /^\/v1\/assignments\/([^/]+)\/(change|unassign|force-recall|reclean-recovery|unavailable-cancel|cancellation-requests)$/
       .exec(path);
   if (match) {
     return {
@@ -265,6 +273,24 @@ export async function prestartCommand(
     return data;
   }
   const body = await readJsonBody(request);
+  if (action === "reclean-recovery") {
+    if (!sessionId) {
+      throw new EdgeError(401, "INVALID_ACCESS_TOKEN", "다시 로그인해 주세요.");
+    }
+    const args = recleanRecoveryArgs(body, id, actor.profileId, sessionId);
+    if (!args || new URL(request.url).search) {
+      validationError("재청소 처리 방법과 배정 버전을 확인해 주세요.");
+    }
+    const { data, error } = await clients.admin.rpc(recleanRecoveryCommand, {
+      ...args,
+      p_idempotency_key: idempotencyKey(request),
+      p_request_hash: await requestHash(recleanRecoveryHashInput(args)),
+    });
+    if (error) throw new EdgeError(...recleanRecoveryFailure(error.message));
+    const recovery = recleanRecoveryProjection(data, args);
+    if (!recovery) throw new EdgeError(...recleanRecoveryFailure());
+    return { recovery };
+  }
   if (action === "force-recall") {
     if (!sessionId) {
       throw new EdgeError(401, "INVALID_ACCESS_TOKEN", "다시 로그인해 주세요.");
@@ -456,6 +482,7 @@ export function prestartDatabaseError(error: { message?: string } | null) {
     "ASSIGNMENT_UNAVAILABILITY_INVALID_TRANSITION",
     "IDEMPOTENCY_KEY_REUSED",
     "ASSIGNMENT_SCHEDULE_INVALID",
+    "INSPECTION_RECLEAN_RECOVERY_REQUIRED",
     "ASSIGNMENT_QUERY_INVALID",
     "ASSIGNMENT_INPUT_INVALID",
     "ASSIGNMENT_INSTRUCTION_INVALID",
@@ -796,6 +823,12 @@ export function assignmentDatabaseError(
 ): EdgeError {
   const message = error?.message ?? "";
   const mappings: Array<[string, number, string, string]> = [
+    [
+      "INSPECTION_RECLEAN_RECOVERY_REQUIRED",
+      409,
+      "INSPECTION_RECLEAN_RECOVERY_REQUIRED",
+      "배정하기 전에 미배정 재청소의 처리 방법을 확인해 주세요.",
+    ],
     [
       "CLEANING_TEMPLATE_NOT_CONFIGURED",
       409,
@@ -1423,7 +1456,7 @@ export async function listAssignments(
     : serviceDate === tomorrow
     ? "tomorrow"
     : "exact";
-  if (!includeOverdue) {
+  if (!includeOverdue || actor.role === "maid") {
     const { data, error } = await timing.read(
       "planned",
       clients.admin.rpc(
@@ -1455,6 +1488,7 @@ export async function listAssignments(
       !includeHistory,
       timing,
     );
+    if (actor.role === "maid" && !includeHistory) return cards;
     return cards.filter((row) => {
       const card = snapshotObject(row);
       return (card.planningDate ?? card.serviceDate) === serviceDate;
@@ -1466,13 +1500,7 @@ export async function listAssignments(
     .eq("service_date", serviceDate).eq("is_current", true)
     .order("sequence_number")
     .order("revision");
-  if (actor.role === "maid") {
-    query = query.eq("maid_profile_id", actor.profileId).not(
-      "notified_at",
-      "is",
-      null,
-    );
-  } else if (maidProfileId) {
+  if (maidProfileId) {
     query = query.eq("maid_profile_id", maidProfileId);
   }
   let overdue = reader.from(
@@ -1492,13 +1520,7 @@ export async function listAssignments(
     .order("service_date").order("sequence_number").order("revision").order(
       "id",
     );
-  if (actor.role === "maid") {
-    overdue = overdue.eq("maid_profile_id", actor.profileId).not(
-      "notified_at",
-      "is",
-      null,
-    );
-  } else if (maidProfileId) {
+  if (maidProfileId) {
     overdue = overdue.eq("maid_profile_id", maidProfileId);
   }
   const dayRead = timing.read("day", query.limit(assignmentReadLimit));
@@ -1540,11 +1562,7 @@ export async function listAssignments(
     const card = snapshotObject(row);
     const planningDate = card.planningDate ?? card.serviceDate;
     if (typeof planningDate !== "string") throw assignmentDatabaseError(null);
-    return serviceDate === today
-      ? planningDate <= today
-      : actor.role === "admin"
-      ? planningDate <= serviceDate
-      : planningDate === serviceDate;
+    return planningDate <= serviceDate;
   });
 }
 

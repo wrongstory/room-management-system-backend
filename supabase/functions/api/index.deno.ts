@@ -2,7 +2,7 @@ import { type ApiHandlerDependencies, handleApiRequest } from "./index.ts";
 import type { EdgeActor, EdgeClients } from "../_shared/runtime.ts";
 import { EdgeError } from "../_shared/runtime.ts";
 import { PhotoError } from "../_shared/photo-binary.ts";
-import { PhotoService } from "../_shared/photo-service.ts";
+import { PhotoService, type PhotoTiming } from "../_shared/photo-service.ts";
 Deno.test("#678 explicit room readiness uses the administrator route and returns the exact receipt", async () => {
   const roomId = "10000000-0000-4000-8000-000000000678";
   const path = `/v1/rooms/${roomId}/initial-readiness/confirm`;
@@ -1179,7 +1179,9 @@ Deno.test("photo failure logs only bounded status/code/request ID and preserves 
       authenticateRequest: () => Promise.resolve(actor),
       photoService: () =>
         ({
-          withTiming: () => ({ upload: () => Promise.reject(error) }),
+          withTiming: (timing: PhotoTiming) => ({
+            upload: () => timing.measure("body", () => Promise.reject(error)),
+          }),
         }) as unknown as PhotoService,
     });
     const body = await response.json();
@@ -1188,6 +1190,15 @@ Deno.test("photo failure logs only bounded status/code/request ID and preserves 
       "public error unchanged",
     );
     assert(body.requestId === requestId, "support request ID preserved");
+    assert(
+      /^photo_body;dur=\d+\.\d, photo_total;dur=\d+\.\d$/.test(
+        response.headers.get("server-timing") ?? "",
+      ) &&
+        response.headers.get("access-control-expose-headers") ===
+          "Server-Timing" &&
+        !response.headers.has("retry-after"),
+      "safe body timing on failure",
+    );
     assert(
       logs.length === 1 && logs[0].length === 1,
       "single bounded diagnostic",

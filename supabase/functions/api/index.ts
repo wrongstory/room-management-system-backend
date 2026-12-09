@@ -160,8 +160,10 @@ import { createSupabasePostApprovalModuleEdgeHandler } from "../_shared/post-app
 import { PhotoError, photoFailureDiagnostic } from "../_shared/photo-binary.ts";
 import {
   photoError,
+  photoErrorHeaders,
   photoRoute,
   type PhotoService,
+  PhotoTiming,
 } from "../_shared/photo-service.ts";
 import { PhotoUploadContractError } from "../_shared/photo-upload-contract.ts";
 import {
@@ -430,6 +432,7 @@ async function handleApiRequestCore(
   let corsHeaders: Record<string, string> = {};
   let clients: EdgeClients | undefined;
   let actor: EdgeActor | undefined;
+  let photoTiming: PhotoTiming | undefined;
   let path = "/";
   try {
     path = routePath(request.url);
@@ -685,7 +688,8 @@ async function handleApiRequestCore(
       if (photo.kind === "content" || photo.kind === "thumbnail") {
         actor = await dependencies.authenticateRequest(request, clients);
         requirePasswordChanged(actor);
-        service = service.withTiming();
+        photoTiming = new PhotoTiming();
+        service = service.withTiming(photoTiming);
         const result = await service.content(
           request,
           {
@@ -710,7 +714,8 @@ async function handleApiRequestCore(
       const identity = await authenticateLimitedAttempt(request, clients);
       actor = identity.actor;
       await prepareAdmission();
-      service = service.withTiming();
+      photoTiming = new PhotoTiming();
+      service = service.withTiming(photoTiming);
       const context = {
         profileId: actor.profileId,
         sessionId: identity.sessionId,
@@ -878,8 +883,18 @@ async function handleApiRequestCore(
       request.method === "POST" &&
       path === "/v1/room-pin-sheet-sync/full-resync"
     ) {
+      const runtime = (globalThis as typeof globalThis & {
+        EdgeRuntime?: { waitUntil(task: Promise<unknown>): void };
+      }).EdgeRuntime;
       return jsonResponse(
-        { sync: await requestRoomPinSheetFullResync(request, clients, actor) },
+        {
+          sync: await requestRoomPinSheetFullResync(
+            request,
+            clients,
+            actor,
+            runtime?.waitUntil.bind(runtime),
+          ),
+        },
         202,
         corsHeaders,
       );
@@ -2602,6 +2617,7 @@ async function handleApiRequestCore(
         safeError.statusCode,
         safeError.code,
         "사진 작업 조건을 확인해 주세요.",
+        photoErrorHeaders(safeError.code, photoTiming?.header()),
       )
       : error;
     const source = authorizationSourceForPath(path);

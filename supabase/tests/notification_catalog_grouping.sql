@@ -1,8 +1,8 @@
 begin;
 
-select plan(67);
+select plan(69);
 
-select is((select count(*) from private.notification_event_catalog),64::bigint,
+select is((select count(*) from private.notification_event_catalog),66::bigint,
   'source-controlled catalog contains every approved event family');
 select is((select to_jsonb(c) from private.notification_event_catalog c
   where event_family='post_approval_room_issue.reported_admin'),
@@ -17,6 +17,18 @@ select is((select to_jsonb(c) from private.notification_event_catalog c where ev
   "push_eligible":true,"resolver_kind":"none","deep_link_kind":"payrollProfile","group_family":"payroll_adjustment_recorded",
   "group_scope_kind":"payrollProfile","contract_version":1}'::jsonb,
   'performer correction notification preserves its exact recipient and deep link contract');
+select ok(exists(select 1 from private.notification_event_catalog where
+  event_family='inspection.reclean_recovery_required' and category='assignment_reassignment_required'
+  and source_entity_kind='inspection_decision' and recipient_capability='admin.assignment_decider'
+  and requires_action and push_eligible and resolver_kind='inspection_reclean_recovered'
+  and deep_link_kind='cleaningTarget' and group_family='assignment_reassignment_required'
+  and group_scope_kind='room' and contract_version=1), 'reclean recovery checks use the exact typed admin action');
+select ok(exists(select 1 from private.notification_event_catalog where
+  event_family='inspection.rejected_reclean_pending' and category='cleaning_inspection_rejected'
+  and source_entity_kind='inspection_decision' and recipient_capability='maid.inspection_subject'
+  and not requires_action and push_eligible and resolver_kind='none'
+  and deep_link_kind='submission' and group_family='cleaning_inspection_rejected'
+  and group_scope_kind='room' and contract_version=1), 'blocked reclean notifies the original maid about the rejection');
 select is((select count(distinct category) from private.notification_event_catalog),45::bigint,
   'event families map to exactly 45 public categories');
 select ok(bool_and(deep_link_kind in ('cleaningTarget','assignmentRequest','submission','complaintCase','payrollCycle','payrollProfile','availabilityRequest')),

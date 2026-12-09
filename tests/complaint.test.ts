@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { Actor } from "../src/domain/actor.js";
 import { AppError } from "../src/lib/app-error.js";
 import { requestHash } from "../src/lib/command.js";
+import { openApiDocument } from "../supabase/functions/_shared/openapi.js";
+import { COMPLAINT_ADMINISTRATIVE_CLOSE_REASONS } from "../src/modules/complaints/complaint-administrative-close.js";
 import { complaintSourcePage, parseComplaintSourceQuery } from "../src/modules/complaints/complaint-inspection-sources.js";
 import {
   ComplaintCursorCodec,
@@ -72,6 +74,63 @@ const projection = {
 };
 
 describe("complaint service and cursor", () => {
+  it("binds an administrative close to the live session, exact CAS, reason and receipt", async () => {
+    const administrativeClosure = {
+      reasonCode: "MAID_DEPARTED",
+      occurredAt: projection.updatedAt,
+      actorProfileId: admin.profileId,
+    };
+    const closed = { ...projection, status: "closed", version: 4, administrativeClosure };
+    const rpc = vi.fn().mockResolvedValue({
+      data: { ...closed, administrativeClosure: { ...administrativeClosure, privateNote: "excluded" } },
+      error: null,
+    });
+    const service = new SupabaseComplaintService({ admin: { rpc } } as never, secret);
+    const input = {
+      complaintId: projection.id,
+      expectedVersion: 3,
+      reasonCode: "MAID_DEPARTED" as const,
+      idempotencyKey: "administrative-close-01",
+    };
+    await expect(service.administrativeClose(sessionAdmin, input)).resolves.toEqual(closed);
+    await expect(service.administrativeClose(maid, input)).rejects.toMatchObject({ statusCode: 403 });
+    expect(rpc).toHaveBeenCalledExactlyOnceWith("administratively_close_complaint_case", {
+      p_actor_profile_id: admin.profileId,
+      p_session_id: session,
+      p_complaint_id: input.complaintId,
+      p_expected_version: input.expectedVersion,
+      p_reason_code: input.reasonCode,
+      p_idempotency_key: input.idempotencyKey,
+      p_request_hash: requestHash({
+        command: "complaint.administrative_close",
+        actorProfileId: admin.profileId,
+        complaintId: input.complaintId,
+        expectedVersion: input.expectedVersion,
+        reasonCode: input.reasonCode,
+      }),
+    });
+    rpc.mockResolvedValueOnce({ data: null, error: { message: "COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE" } });
+    await expect(service.administrativeClose(sessionAdmin, input)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE",
+    });
+  });
+
+  it("allows a frontend to discover administrative closure through the documented detail and history", () => {
+    const operation = openApiDocument.paths["/v1/complaints/{complaintId}/administrative-close"].post;
+    const schemas = openApiDocument.components.schemas;
+    expect(operation["x-required-roles"]).toEqual(["admin"]);
+    expect(operation.parameters).toEqual(expect.arrayContaining([expect.objectContaining({
+      in: "header", name: "Idempotency-Key", required: true,
+    })]));
+    expect(schemas.ComplaintAdministrativeCloseRequest.required).toEqual(["expectedVersion", "reasonCode"]);
+    expect(schemas.ComplaintAdministrativeCloseReason.enum).toEqual(COMPLAINT_ADMINISTRATIVE_CLOSE_REASONS);
+    expect(schemas.Complaint.properties).toHaveProperty("administrativeCloseEligibleReasonCode");
+    expect(schemas.Complaint.properties).toHaveProperty("administrativeClosure");
+    expect(schemas.ComplaintHistoryEvent.properties).toHaveProperty("administrativeCloseReasonCode");
+    expect(schemas.ComplaintHistoryEvent.properties).toHaveProperty("actorProfileId");
+  });
+
   it("creates a roomless manual penalty through the verified session and keeps the reason scoped", async () => {
     const row = {
       ...projection,
@@ -357,6 +416,13 @@ async function appFor(role: Actor["role"] = "admin") {
       calls.push("close");
       return projection;
     },
+    async administrativeClose(_actor, input) {
+      calls.push("administrative-close");
+      return {
+        ...projection, status: "closed", version: input.expectedVersion + 1,
+        administrativeClosure: { reasonCode: input.reasonCode, occurredAt: projection.updatedAt },
+      };
+    },
     async rework() {
       calls.push("rework");
       return {
@@ -393,6 +459,40 @@ async function appFor(role: Actor["role"] = "admin") {
 }
 
 describe("complaint Fastify contract", () => {
+  it("requires an admin and exact body for the dedicated administrative close route", async () => {
+    const { app, calls } = await appFor();
+    const maidApp = await appFor("maid");
+    const url = `/v1/complaints/${id(10)}/administrative-close`;
+    const input = {
+      method: "POST" as const, url, headers: { "idempotency-key": "close-inactive-01" },
+      payload: { expectedVersion: 3, reasonCode: "MAID_INACTIVE" },
+    };
+    try {
+      const closed = await app.inject(input);
+      expect(closed.statusCode).toBe(200);
+      expect(closed.headers["cache-control"]).toBe("no-store");
+      expect(closed.json()).toMatchObject({ complaint: {
+        status: "closed", version: 4, maidResponse: null,
+        administrativeClosure: { reasonCode: "MAID_INACTIVE" },
+      } });
+      for (const payload of [
+        { expectedVersion: 3 },
+        { ...input.payload, reasonCode: "ACTIVE_MAID" },
+        { ...input.payload, expectedVersion: 0 },
+        { ...input.payload, maidResponse: "acknowledged" },
+      ]) {
+        expect((await app.inject({ ...input, payload })).statusCode).toBe(400);
+      }
+      expect((await app.inject({ ...input, headers: {} })).statusCode).toBe(400);
+      expect((await maidApp.app.inject(input)).statusCode).toBe(403);
+      expect(calls).toEqual(["administrative-close"]);
+      expect(maidApp.calls).toEqual([]);
+    } finally {
+      await app.close();
+      await maidApp.app.close();
+    }
+  });
+
   it("offers source selection to the admin without a time cutoff and requires exactly one source on create", async () => {
     const { app, calls } = await appFor();
     const path = "/v1/complaints/sources";

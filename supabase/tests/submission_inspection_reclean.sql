@@ -594,8 +594,27 @@ select throws_ok($$update public.checkout_cleaning_obligations set completion_su
   where reservation_id=(select value from checkout_chain where label='reservation')$$,
   '23514','CHECKOUT_COMPLETION_PROOF_REQUIRED',
   'completed checkout cannot be newly persisted from target status without immutable approved submission proof');
-select is((select count(*) from public.earnings where submission_id in (select value from checkout_chain where label in ('final-submission'))),0::bigint,
- 'inspection reclean approval never creates earning');
+select is(public.approve_cleaning_submission(pg_temp.pid(1),(select value from checkout_chain where label='final-submission'),
+  'QUALITY_OK','checkout-chain-approve',repeat('9',64))->>'earningId',
+ (select id::text from public.earnings where submission_id=(select value from checkout_chain where label='final-submission')),
+ 'same approval replays the original-fee earning');
+select is((select count(*) from public.earnings e
+  join public.cleaning_submissions root on root.id=e.earning_entitlement_id
+  join public.cleaning_attempts a on a.id=root.cleaning_attempt_id
+  join public.cleaning_targets t on t.id=a.cleaning_target_id
+  where t.id=(select value from checkout_chain where label='root') and root.status='rejected'
+    and e.maid_profile_id=pg_temp.pid(2) and e.base_amount=t.fee_snapshot and e.bomb_room_bonus=0
+    and e.submission_id=(select value from checkout_chain where label='final-submission')),
+  1::bigint,'two rejections yield one base fee from the immutable original and no bonus');
+select ok((select bool_and((item->>'cleaning_target_id')::uuid not in
+    (select value from checkout_chain where label in ('root','reclean-one')))
+  from jsonb_array_elements(public.list_assignment_rows_for_planning_date(pg_temp.pid(2),pg_temp.pid(202),'maid',
+    (now() at time zone 'Asia/Seoul')::date,null,false)) item),
+  'earlier rejections are absent from the maid current list');
+select ok(exists(select 1 from jsonb_array_elements(public.list_assignment_rows_for_planning_date(
+  pg_temp.pid(2),pg_temp.pid(202),'maid',(now() at time zone 'Asia/Seoul')::date,null,false)) item
+  where (item->>'cleaning_target_id')::uuid=(select value from checkout_chain where label='reclean-two')),
+  'the final approved reclean is in the maid current list');
 
 -- An optional standard-room publication may be added while a submission is pending.
 update public.cleaning_template_versions set status='retired' where id=pg_temp.pid(201);
@@ -886,7 +905,7 @@ select ok((select targets=(select count(*) from public.cleaning_targets) and ear
   from source_counts),'intake creates no duplicate reclean, earning, payroll item or compensation');
 select is((select count(*) from public.earnings where submission_id in
   (select (value->>'id')::uuid from submission_results where label in ('scheduled-pending','scheduled-reclean-submitted'))),
-  0::bigint,'the rejected original and approved reclean create no earnings');
+  1::bigint,'only the final approved reclean credits the original base fee');
 select is((select count(*) from public.cleaning_template_versions v join public.room_types rt on rt.id=v.room_type_id
   where rt.code='premium' and v.cleaning_kind='reclean'),0::bigint,
   'completing the entire reclean lifecycle creates no catalog criteria');
@@ -1044,15 +1063,15 @@ create temp table moved_inspection_cases (
 );
 insert into public.rooms(id,room_number,room_type_id,elevator_zone,data_status)
 select pg_temp.pid(6800+n),(9600+n)::text,t.id,'A','verified'
-from generate_series(0,5) n cross join public.room_types t where t.code='premium';
-select pg_temp.install_room_pin_fixture(pg_temp.pid(6800+n),pg_temp.pid(1)) from generate_series(0,5) n;
+from generate_series(0,7) n cross join public.room_types t where t.code='premium';
+select pg_temp.install_room_pin_fixture(pg_temp.pid(6800+n),pg_temp.pid(1)) from generate_series(0,7) n;
 insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at)
-select pg_temp.pid(6800+n),'verified',1,'TEST',pg_temp.pid(1),clock_timestamp() from generate_series(0,5) n;
+select pg_temp.pid(6800+n),'verified',1,'TEST',pg_temp.pid(1),clock_timestamp() from generate_series(0,7) n;
 do $move_cases$
 declare scenario text; idx integer:=0; source_id uuid; dest_id uuid; booking uuid;
   preview jsonb; move_at timestamptz;
 begin
-  foreach scenario in array array['chain','direct','cancelled'] loop
+  foreach scenario in array array['chain','direct','cancelled','assigned-replacement'] loop
     source_id:=pg_temp.pid(6800+idx*2);
     dest_id:=pg_temp.pid(6801+idx*2);
     booking:=pg_temp.pid(6900+idx);
@@ -1083,7 +1102,8 @@ begin
   perform pg_sleep(greatest(0,extract(epoch from ((select max(c.move_at) from moved_inspection_cases c)-clock_timestamp()))));
 end $move_cases$;
 
-create function pg_temp.submit_moved_work(target_id uuid,command_key text) returns uuid language plpgsql as $$
+create function pg_temp.submit_moved_work(target_id uuid,command_key text,p_maid integer default 2)
+returns uuid language plpgsql as $$
 declare t public.cleaning_targets; a public.cleaning_assignments; attempt_id uuid:=gen_random_uuid();
   slot private.target_photo_slot_snapshots; worked_at timestamptz:=clock_timestamp(); submitted jsonb;
 begin
@@ -1092,9 +1112,9 @@ begin
   if not found then
     insert into public.cleaning_assignments(cleaning_target_id,maid_profile_id,service_date,sequence_number,
       revision,is_current,notified_at,changed_by)
-    select t.id,pg_temp.pid(2),t.effective_service_date,coalesce(max(sequence_number),0)+1,
+    select t.id,pg_temp.pid(p_maid),t.effective_service_date,coalesce(max(sequence_number),0)+1,
       t.assignment_version,true,worked_at,pg_temp.pid(1)
-      from public.cleaning_assignments where maid_profile_id=pg_temp.pid(2) and service_date=t.effective_service_date
+      from public.cleaning_assignments where maid_profile_id=pg_temp.pid(p_maid) and service_date=t.effective_service_date
       returning * into a;
     update public.cleaning_targets set status='notified' where id=t.id;
   end if;
@@ -1172,7 +1192,7 @@ select is((select o.version from private.stay_segment_checkout_obligations o joi
 select ok((select count(*)=2 and bool_and(to_jsonb(o)=to_jsonb(snapshot))
     and count(*) filter (where snapshot.status='cancelled')=1 and count(*) filter (where snapshot.status='completed')=1
   from unaffected_move_obligations snapshot join private.stay_segment_checkout_obligations o using(id))
-  and (select count(*)=3 and bool_and(to_jsonb(o)=to_jsonb(snapshot)) from unaffected_final_checkout snapshot
+  and (select count(*)=4 and bool_and(to_jsonb(o)=to_jsonb(snapshot)) from unaffected_final_checkout snapshot
     join public.checkout_cleaning_obligations o using(id)),
   'previously completed and cancelled segments and all final reservation checkouts keep their original facts and versions');
 -- Reproduce the prior release's stored shape inside this disposable transaction.
@@ -1224,6 +1244,239 @@ select ok(exists(select 1 from next_source_booking b join public.reservations r 
   'a new reservation and its room segment are recorded after the historical source checkout was inspected');
 select is((select to_jsonb(h) from stranded_checkout_history h),(select to_jsonb(h) from history_before_booking h),
   'new booking preserves the original obligation, target, submission, inspection audit, earnings and payment results');
+
+-- #264 is the already-assigned counterpart to pending reclean recovery.
+-- Starting the second reclean must still leave one payable ordinary replacement if its maid becomes unavailable.
+create temp table assigned_reclean_rejections as
+select public.reject_cleaning_submission(pg_temp.pid(1),pg_temp.submit_moved_work(root_target_id,'assigned-reclean-root-submit'),
+  'QUALITY_REWORK','assigned-reclean-root-reject',repeat('a',64)) as first_rejection
+from moved_inspection_cases where scenario='assigned-replacement';
+alter table assigned_reclean_rejections add column second_rejection jsonb;
+update assigned_reclean_rejections set second_rejection=public.reject_cleaning_submission(pg_temp.pid(1),
+  pg_temp.submit_moved_work((first_rejection->>'recleanTargetId')::uuid,'assigned-reclean-first-submit'),
+  'QUALITY_REWORK','assigned-reclean-first-reject',repeat('a',64));
+
+insert into public.cleaning_attempts(id,cleaning_target_id,assignment_id,maid_profile_id,attempt_number,status,
+  assignment_revision,template_snapshot,room_snapshot)
+select pg_temp.pid(6953),target.id,assignment.id,assignment.maid_profile_id,1,'scheduled',
+  assignment.revision,target.template_snapshot,target.room_type_snapshot||jsonb_build_object('roomId',target.room_id)
+from assigned_reclean_rejections reclean
+join public.cleaning_assignments assignment on assignment.id=(reclean.second_rejection->>'recleanAssignmentId')::uuid
+join public.cleaning_targets target on target.id=assignment.cleaning_target_id;
+select public.start_cleaning_attempt(pg_temp.pid(2),attempt.id,1,attempt.assignment_id,attempt.assignment_revision,
+  'assigned-second-reclean-start',repeat('b',64))
+from public.cleaning_attempts attempt where attempt.id=pg_temp.pid(6953);
+
+create function pg_temp.cancel_assigned_reclean(p_key text,p_hash text default repeat('c',64),p_assignment_version bigint default 1)
+returns jsonb language sql as $$
+  select public.cancel_unavailable_cleaning_assignment(pg_temp.pid(1),pg_temp.pid(201),
+    attempt.cleaning_target_id,attempt.assignment_id,p_assignment_version,attempt.id,2,
+    'MAID_INJURED',p_key,p_hash)
+  from public.cleaning_attempts attempt where attempt.id=pg_temp.pid(6953)
+$$;
+select throws_ok($$select pg_temp.cancel_assigned_reclean('assigned-reclean-stale',p_assignment_version=>2)$$,
+  '40001','ASSIGNMENT_VERSION_CONFLICT','an active reclean replacement still requires the exact assignment version');
+create temp table assigned_reclean_notice_before as
+select notice.* from public.notifications notice join assigned_reclean_rejections reclean
+  on notice.source_entity_id=reclean.second_rejection->>'decisionId'
+  and notice.cleaning_target_id=(reclean.second_rejection->>'recleanTargetId')::uuid
+where notice.event_family='inspection.original_rejected_reclean_created'
+  and notice.source_entity_kind='inspection_decision' and notice.recipient_profile_id=pg_temp.pid(2)
+  and notice.requires_action and notice.resolved_at is null;
+select is((select count(*) from assigned_reclean_notice_before),1::bigint,
+  'the active reclean retains its original maid action until an exact cancellation succeeds');
+create temp table assigned_reclean_cancellation as
+select pg_temp.cancel_assigned_reclean('assigned-second-reclean-cancel') as receipt;
+select is(pg_temp.cancel_assigned_reclean('assigned-second-reclean-cancel'),receipt,
+  'an active reclean cancellation replays the original replacement receipt')
+from assigned_reclean_cancellation;
+select throws_ok($$select pg_temp.cancel_assigned_reclean('assigned-second-reclean-cancel',repeat('d',64))$$,
+  '23505','IDEMPOTENCY_KEY_REUSED','the established cancellation receipt rejects a new fingerprint');
+
+select ok((select predecessor.status='cancelled' and predecessor.fee_snapshot=0
+    and attempt.status='interrupted' and attempt.end_reason='MAID_INJURED'
+    and not assignment.is_current and assignment.ended_at=attempt.ended_at
+    and replacement.status='unassigned' and replacement.cleaning_kind='additional'
+    and replacement.fee_snapshot=origin.fee_snapshot and origin.fee_snapshot>0
+    and replacement.template_snapshot=origin.template_snapshot and replacement.room_type_snapshot=origin.room_type_snapshot
+    and replacement.available_from=predecessor.available_from and replacement.due_at is not distinct from predecessor.due_at
+    and photo.ready and photo.frozen_snapshot->'slots'=original_photo.frozen_snapshot->'slots'
+    and private.inspection_reclean_parent(replacement)=predecessor.id
+    and exists(select 1 from private.inspection_reclean_ancestors(replacement.id) where target_id=origin.id)
+  from assigned_reclean_cancellation cancellation
+  join public.cleaning_targets replacement on replacement.id=(cancellation.receipt->>'replacementTargetId')::uuid
+  join public.cleaning_targets predecessor on predecessor.id=(cancellation.receipt->>'cleaningTargetId')::uuid
+  join public.cleaning_attempts attempt on attempt.cleaning_target_id=predecessor.id
+  join public.cleaning_assignments assignment on assignment.id=attempt.assignment_id
+  join moved_inspection_cases moved on moved.scenario='assigned-replacement'
+  join public.cleaning_targets origin on origin.id=moved.root_target_id
+  join private.target_photo_snapshot_contracts photo on photo.cleaning_target_id=replacement.id
+  join private.target_photo_snapshot_contracts original_photo on original_photo.cleaning_target_id=origin.id),
+  'the active original reclean is kept as history, and the paid successor keeps the root fee, evidence and checkout lineage');
+select is((select count(*) from private.assignment_unavailability_cancellations
+  where attempt_id=pg_temp.pid(6953)),1::bigint,'active reclean cancellation creates one immutable event');
+select ok((select notice.resolved_at=greatest(cancellation.occurred_at,notice.occurred_at)
+    and (to_jsonb(notice)-'resolved_at')=(to_jsonb(prior)-'resolved_at')
+  from assigned_reclean_notice_before prior
+  join public.notifications notice on notice.id=prior.id
+  join private.assignment_unavailability_cancellations cancellation
+    on cancellation.cleaning_target_id=notice.cleaning_target_id and cancellation.attempt_id=pg_temp.pid(6953)),
+  'the cancellation and its replay resolve the prior action without rewriting or replacing the original notice');
+select ok((select private.notification_resolution_is_valid(
+    'inspection.original_rejected_reclean_created','inspection_decision',
+    rejections.second_rejection->>'decisionId','audit_event',audit.id::text)
+  and not private.notification_resolution_is_valid(
+    'inspection.original_rejected_reclean_created','inspection_decision',
+    rejections.first_rejection->>'decisionId','audit_event',audit.id::text)
+  and not private.notification_resolution_is_valid(
+    'inspection.original_rejected_reclean_created','cleaning_assignment',
+    rejections.second_rejection->>'decisionId','audit_event',audit.id::text)
+  from assigned_reclean_rejections rejections
+  join private.assignment_unavailability_cancellations cancellation on cancellation.attempt_id=pg_temp.pid(6953)
+  join public.audit_events audit on audit.entity_id=cancellation.id and audit.event_type='assignment.unavailability_cancelled'),
+  'only the cancellation for the same rejected inspection and typed source is a valid terminal event');
+
+update moved_inspection_cases set approved_submission_id=pg_temp.submit_moved_work(
+  (select (receipt->>'replacementTargetId')::uuid from assigned_reclean_cancellation),'assigned-reclean-replacement-submit',3)
+where scenario='assigned-replacement';
+select public.approve_cleaning_submission(pg_temp.pid(1),approved_submission_id,'QUALITY_OK',
+  'assigned-reclean-replacement-approve',repeat('e',64))
+from moved_inspection_cases where scenario='assigned-replacement';
+select ok((select obligation.status='completed' and obligation.completion_submission_id=moved.approved_submission_id
+    and prior.status='rejected' and earning.maid_profile_id=pg_temp.pid(3)
+    and earning.base_amount=prior.fee_snapshot and earning.bomb_room_bonus=0
+  from moved_inspection_cases moved join private.stay_segment_checkout_obligations obligation on obligation.id=moved.obligation_id
+  join public.cleaning_targets prior on prior.id=moved.root_target_id
+  join public.earnings earning on earning.submission_id=moved.approved_submission_id
+  where moved.scenario='assigned-replacement'),
+  'approval after two rejections settles the moved checkout and credits the original base fee to the replacement maid only');
+select is((select count(*) from moved_inspection_cases moved
+  join public.cleaning_attempts attempt on attempt.cleaning_target_id=moved.root_target_id
+  join public.cleaning_submissions submission on submission.cleaning_attempt_id=attempt.id
+  join public.earnings earning on earning.earning_entitlement_id=submission.id
+  where moved.scenario='assigned-replacement'),0::bigint,'the rejected original never receives a second earning');
+
+-- A final rejection persists when the original performer has left or there is
+-- no immediate assignment window. Use distinct standard-room fixtures.
+select pg_temp.fixture(0,3);
+select pg_temp.fixture(20);
+select pg_temp.fixture(21);
+select pg_temp.photo(0,3);
+select pg_temp.photo(20);
+select pg_temp.photo(21);
+insert into submission_results values
+  ('recovery-departed',pg_temp.submit(0,3)),('recovery-window',pg_temp.submit(20)),('recovery-occupied',pg_temp.submit(21));
+update public.profiles set status='departed',deactivated_at=clock_timestamp() where id=pg_temp.pid(3);
+
+select public.create_reservation(pg_temp.pid(1),pg_temp.pid(6970),t.room_id,
+  date_trunc('minute',statement_timestamp())+interval '20 minutes',
+  date_trunc('minute',statement_timestamp())+interval '2 days',
+  2,null,r.state_version,'recovery-window-booking',repeat('e',64))
+from public.cleaning_targets t join public.rooms r on r.id=t.room_id where t.id=pg_temp.pid(320);
+select public.create_reservation(pg_temp.pid(1),pg_temp.pid(6971),t.room_id,
+  date_trunc('minute',statement_timestamp())-interval '30 minutes',
+  date_trunc('minute',statement_timestamp())+interval '2 days',
+  2,null,r.state_version,'recovery-occupied-booking',repeat('e',64))
+from public.cleaning_targets t join public.rooms r on r.id=t.room_id where t.id=pg_temp.pid(321);
+update public.reservations set actual_check_in_at=check_in_at where id=pg_temp.pid(6971);
+create temp table recovery_cases as
+select label,(value->>'id')::uuid as submission_id,
+  case label when 'recovery-departed' then 'RECLEAN_ORIGINAL_MAID_UNAVAILABLE'
+    else 'RECLEAN_WINDOW_NOT_AVAILABLE' end as block_reason,
+  public.reject_cleaning_submission(pg_temp.pid(1),(value->>'id')::uuid,'QUALITY_REWORK',
+    label||'-reject',repeat('b',64)) as receipt
+from submission_results where label in ('recovery-departed','recovery-window','recovery-occupied');
+select ok((select count(*)=3 and bool_and(submission.status='rejected' and original.status='rejected'
+  and decision.decision='rejected' and task.status='unassigned' and task.fee_snapshot=0
+  and task.reclean_of_submission_id=submission.id and task.reclean_of_inspection_decision_id=decision.id
+  and task.reclean_maid_profile_id=attempt.maid_profile_id and c.receipt->>'recleanAssignmentId' is null
+  and c.receipt->>'recleanAssignmentBlockReason'=c.block_reason
+  and private.assignment_target_read_metadata(task.id)->>'recleanAssignmentBlockReason'=c.block_reason
+  and not exists(select 1 from public.cleaning_assignments a where a.cleaning_target_id=task.id)
+  and not exists(select 1 from public.earnings e where e.submission_id=submission.id))
+  from recovery_cases c join public.cleaning_submissions submission on submission.id=c.submission_id
+  join public.cleaning_attempts attempt on attempt.id=submission.cleaning_attempt_id
+  join public.cleaning_targets original on original.id=attempt.cleaning_target_id
+  join public.inspection_decisions decision on decision.submission_id=submission.id
+  join public.cleaning_targets task on task.id=(c.receipt->>'recleanTargetId')::uuid),
+  'the original refusal, photos, worker provenance and unassigned reclean survive departure, imminent arrival and actual occupancy');
+select is((select count(*) from public.notifications n join recovery_cases c
+  on n.source_entity_id=c.receipt->>'decisionId' and n.source_entity_kind='inspection_decision'
+  where n.recipient_profile_id=pg_temp.pid(1) and n.event_family='inspection.reclean_recovery_required'
+    and n.requires_action and n.resolved_at is null),3::bigint,'blocked tasks are actionable for active admins');
+select is((select count(*) from public.notifications n join recovery_cases c
+  on n.source_entity_id=c.receipt->>'decisionId' and n.source_entity_kind='inspection_decision'
+  where n.event_family='inspection.rejected_reclean_pending' and not n.requires_action),
+  3::bigint,'rejection informs the original submitter without assigning the blocked task');
+select ok((select bool_and(public.reject_cleaning_submission(pg_temp.pid(1),submission_id,'QUALITY_REWORK',
+  label||'-reject',repeat('b',64))=receipt) from recovery_cases),'rejection retries retain the same decision and pending target');
+select throws_ok($$
+  insert into public.cleaning_assignments(cleaning_target_id,maid_profile_id,sequence_number,revision,changed_by)
+  select (receipt->>'recleanTargetId')::uuid,pg_temp.pid(2),1000,1,pg_temp.pid(1)
+  from recovery_cases where label='recovery-window'
+$$,'55000','INSPECTION_RECLEAN_RECOVERY_REQUIRED','regular draft insertion cannot bypass pending recovery');
+
+create function pg_temp.restore_reclean(p_label text,p_action text,p_reason text,p_key text,p_hash text,p_version bigint default 1,
+  p_actor uuid default pg_temp.pid(1),p_session uuid default pg_temp.pid(201)) returns jsonb language sql as $$
+  select public.resolve_inspection_reclean_recovery(p_actor,p_session,(receipt->>'recleanTargetId')::uuid,p_version,
+    p_action,p_reason,p_key,repeat(p_hash,64)) from recovery_cases where label=p_label
+$$;
+select throws_ok($$select pg_temp.restore_reclean('recovery-window','resume_original',null,'recover-window','c')$$,
+  '55000','RECLEAN_WINDOW_NOT_AVAILABLE','the restricted window is enforced at action time');
+select throws_ok($$select pg_temp.restore_reclean('recovery-occupied','resume_original',null,'recover-occupied','c')$$,
+  '55000','RECLEAN_WINDOW_NOT_AVAILABLE','occupied rooms remain blocked when no future arrival exists');
+select throws_ok($$select pg_temp.restore_reclean('recovery-departed','resume_original',null,'recover-original','c')$$,
+  '55000','RECLEAN_ORIGINAL_MAID_UNAVAILABLE','departed performer cannot be assigned or reactivated');
+select throws_ok($$select pg_temp.restore_reclean('recovery-departed','replace_unavailable','MAID_DEPARTED','recover-stale','c',2)$$,
+  '40001','ASSIGNMENT_VERSION_CONFLICT','recovery checks the pending target version');
+select throws_ok($$select pg_temp.restore_reclean('recovery-departed','replace_unavailable','MAID_DEPARTED','recover-maid','c',1,pg_temp.pid(2),pg_temp.pid(202))$$,
+  '42501','ADMIN_REQUIRED','a maid with an active session cannot recover a blocked task');
+select throws_ok($$select pg_temp.restore_reclean('recovery-departed','replace_unavailable','MAID_DEPARTED','recover-revoked','c',1,pg_temp.pid(1),pg_temp.pid(206))$$,
+  '42501','SESSION_REVOKED','recovery requires a live admin session');
+select ok(not has_function_privilege('authenticated',
+  'public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)','execute'),
+  'authenticated clients cannot bypass the server recovery adapter');
+select public.cancel_reservation(pg_temp.pid(1),r.id,r.version,'REVIEW_TEST','recovery-cancel-booking',repeat('e',64))
+from public.reservations r where r.id=pg_temp.pid(6970);
+create temp table recovery_results(label text,value jsonb);
+insert into recovery_results values
+  ('resume',pg_temp.restore_reclean('recovery-window','resume_original',null,'recover-window','c')),
+  ('replace',pg_temp.restore_reclean('recovery-departed','replace_unavailable','MAID_DEPARTED','recover-replacement','c'));
+select is(pg_temp.restore_reclean('recovery-departed','replace_unavailable','MAID_DEPARTED','recover-replacement','c'),
+  (select value from recovery_results where label='replace'),'lost recovery response replays the same replacement ID');
+select throws_ok($$select pg_temp.restore_reclean('recovery-departed','replace_unavailable','MAID_UNAVAILABLE','recover-replacement','d')$$,
+  '23505','IDEMPOTENCY_KEY_REUSED','changed recovery payload cannot reuse its receipt key');
+select ok((select t.status='unassigned' and t.assignment_version=2 and t.reclean_maid_profile_id=pg_temp.pid(2)
+  and private.inspection_reclean_block_reason(t) is null
+  from recovery_results r join public.cleaning_targets t on t.id=(r.value->>'cleaningTargetId')::uuid
+  where r.label='resume'),'safe reopening keeps the 0 won reclean identity and original performer');
+select ok((select t.status='cancelled' and next.status='unassigned' and next.fee_snapshot=original.fee_snapshot
+  and next.template_snapshot=original.template_snapshot and proof.ready
+  and exists(select 1 from private.inspection_reclean_ancestors(next.id) where target_id=original.id)
+  from recovery_results r join public.cleaning_targets t on t.id=(r.value->>'cleaningTargetId')::uuid
+  join public.cleaning_targets next on next.id=(r.value->>'replacementTargetId')::uuid
+  join public.cleaning_targets original on original.id=pg_temp.pid(300)
+  join private.target_photo_snapshot_contracts proof on proof.cleaning_target_id=next.id
+  where r.label='replace'),'paid replacement preserves fee, immutable photos contract and lineage');
+select is((select count(*) from public.notifications n join recovery_cases c
+  on n.source_entity_id=c.receipt->>'decisionId' and n.source_entity_kind='inspection_decision'
+  where n.event_family='inspection.reclean_recovery_required' and n.resolved_at is not null
+    and c.label in ('recovery-departed','recovery-window')),
+  (select count(*) from public.notifications n join recovery_cases c
+    on n.source_entity_id=c.receipt->>'decisionId' and n.source_entity_kind='inspection_decision'
+    where n.event_family='inspection.reclean_recovery_required'
+      and c.label in ('recovery-departed','recovery-window')),'recovery resolves the corresponding admin actions atomically');
+select public.approve_cleaning_submission(pg_temp.pid(1),
+  pg_temp.submit_moved_work((value->>'replacementTargetId')::uuid,'submit-recovery-replacement'),
+  'QUALITY_OK','approve-recovery-replacement',repeat('e',64))
+from recovery_results where label='replace';
+select ok(exists(select 1 from recovery_results r join public.cleaning_attempts a
+  on a.cleaning_target_id=(r.value->>'replacementTargetId')::uuid
+  join public.cleaning_submissions s on s.cleaning_attempt_id=a.id
+  join public.earnings e on e.submission_id=s.id and e.maid_profile_id=pg_temp.pid(2)
+  where r.label='replace' and e.base_amount=12000 and e.bomb_room_bonus=0),
+  'only the replacement performer earns the approved snapshot fee');
+
 set constraints private.stay_segment_checkout_obligation_validate, public.stay_segment_checkout_target_validate immediate;
 select * from finish();
 rollback;

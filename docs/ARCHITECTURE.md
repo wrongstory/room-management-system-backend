@@ -395,6 +395,11 @@ decoder packaging은 pinned glue+단일 gzip WASM과 양쪽 SHA/license 재생�
 
 `private.assignment_unavailability_cancellations`는 actor, 기존 담당, target/assignment/attempt version과 선택적 replacement target을 불변 evidence로 남긴다. `inspection_reclean` 예외에서는 기존 0원 target을 soft cancel하고 원 유상 청소 snapshot을 가진 `manual_room_request + additional` replacement를 한 건 생성한다. replacement는 새 담당 없이 시작하고 기존 draft/commit/attempt/inspection/earning 흐름을 재사용한다. 취소 command 자체는 earning, compensation ledger, 외부 호출을 만들지 않는다. PR #265로 source/dev에 통합된 정본은 79 migrations / 129 paths / 139 operations이며 production 78/128/138과 구분한다.
 
+검수 반려가 이어진 뒤 수행 불가가 확정되면 새 교체 업무는 최초 일반 청소의
+고정 단가·객실 타입·증빙 계약을 이어받는다. 미배정 재청소의 관리자 복구와
+같은 원본 연결을 사용하여, 교체 업무가 최종 승인되면 해당 원 청소의 퇴실 의무를 완료할 수 있다.
+이전 진행 회차·검수·증빙·명령 결과와 이미 확정된 정산은 보존한다.
+
 ### #93 주급 주차 조회·PAYING 시작 — source/dev 완료, 현재 production source 반영
 
 Fastify와 Edge는 동일한 app-owned `list_payroll_cycles` / `start_payroll_cycle` RPC만 호출한다.
@@ -508,6 +513,24 @@ private immutable evidence/enrollment와 typed inbox/outbox를 같은 짧은 tra
 기존 lifecycle RPC의 bounded/fair 100건 cursor를 별도로 추가하며 완료 receipt replay에는
 새 side effect를 붙이지 않는다. 공개 endpoint나 응답 권한, earning/payroll 정책은 변경하지 않는다.
 [컴플레인 미응답 주의 알림](./COMPLAINT_RESPONSE_ATTENTION.md)은 운영 미반영 source다.
+
+#### 미응답 컴플레인 관리자 종결
+
+`POST /v1/complaints/{complaintId}/administrative-close`는 현재 활성 업무 관리자의 세션과
+`Idempotency-Key`, 사건 `expectedVersion`, `reasonCode`를 요구한다. 판정이 있고 실제
+응답이 없는 사건에 한해 원 담당자의 현재 계정 상태와 `MAID_INACTIVE` 또는 `MAID_DEPARTED`를
+대조한다. 잠금 대기 후 관리자 세션, 사건 버전과 상태, 원 담당 계정 상태를 재검증한다.
+`responseDeadline`은 주의 알림의 기준이다.
+
+목록·상세의 `administrativeCloseEligibleReasonCode`는 종결 가능한 사건을 업무 관리자에게
+알려 준다. 종결 결과와 상세의 `administrativeClosure`는 처리 사유와 시각을 제공한다.
+이력의 `closed` 이벤트는 `fromStatus=decided`와 `administrativeCloseReasonCode`를 기록한다.
+업무 관리자는 실제 처리자의 `actorProfileId`도 본다. 같은 키와 요청의 재시도는 최초 결과를 반환한다.
+
+원 담당·증빙·최초 응답 기준·현 판정·수익·보상은 보존하며 `maidResponse`는 비어 있다.
+종결과 불변 이벤트·감사·응답 요청 알림 해소·멱등성 결과를 같은 거래에 기록한다.
+사진 보존기간은 기록된 실제 종결 시각에서 계산한다. 퇴사 처리와 일반 확인·이의·정정·종결은
+각 경로를 사용한다. 개발 소스에서 검증하며 운영 적용은 릴리스 절차를 따른다.
 
 ### #101 컴플레인 재작업·typed compensation earning — source/dev 완료, 현재 production source 반영
 

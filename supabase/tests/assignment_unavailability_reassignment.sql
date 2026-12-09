@@ -177,7 +177,17 @@ select throws_ok($$select private.cancel_unavailable_cleaning_assignment_at(
 -- A rejected zero-fee reclean cannot be transferred in place.  End that
 -- immutable responsibility and create one ordinary paid replacement target.
 create temp table reclean_room as
-select id room_id from public.rooms order by room_number offset 50 limit 1;
+select room.id as room_id,room_type.id as room_type_id,room_type.code as room_type_code
+from public.rooms room join public.room_types room_type on room_type.id=room.room_type_id
+where room_type.code='standard' and not exists (
+  select 1 from public.cleaning_targets target where target.room_id=room.id)
+order by room.room_number limit 1;
+insert into public.cleaning_template_versions(id,room_type_id,cleaning_kind,version,status,duration_minutes,photo_slots,created_by)
+select pg_temp.uid(1000),room_type_id,'additional',6,'published',30,
+  jsonb_build_array(jsonb_build_object('slotKey','proof','required',true,'displayOrder',0,
+    'sectionKey','submission','label','완료 증빙','description','합성 테스트 증빙','instanceNumber',1,'instanceCount',1)),
+  pg_temp.uid(1)
+from reclean_room;
 insert into public.cleaning_targets(
   id,room_id,cleaning_kind,source,source_key,original_service_date,effective_service_date,
   available_from,due_at,status,assignment_version,room_type_snapshot,fee_snapshot,
@@ -185,8 +195,10 @@ insert into public.cleaning_targets(
 )
 select pg_temp.uid(305),room_id,'additional','manual_room_request','unavailability-reclean-origin',
   '2027-10-05','2027-10-05','2027-10-05 08:00+09','2027-10-05 14:00+09',
-  'notified',2,'{}',15000,jsonb_build_object('contract','origin-paid'),pg_temp.uid(1)
-from reclean_room;
+  'notified',2,jsonb_build_object('id',reclean_room.room_type_id,'code',reclean_room.room_type_code),15000,
+  jsonb_build_object('id',template.id,'version',template.version,'durationMinutes',template.duration_minutes,
+    'photoSlots',template.photo_slots),pg_temp.uid(1)
+from reclean_room join public.cleaning_template_versions template on template.id=pg_temp.uid(1000);
 insert into public.cleaning_assignments(
   id,cleaning_target_id,maid_profile_id,sequence_number,revision,notified_at,changed_by
 ) values (
@@ -202,7 +214,7 @@ from reclean_room;
 update public.cleaning_assignments set is_current=false,
   ended_at=pg_temp.test_time()-interval '1 hour',change_reason_code='INSPECTION_REJECTED'
 where id=pg_temp.uid(405);
-update public.cleaning_targets set status='approved' where id=pg_temp.uid(305);
+update public.cleaning_targets set status='rejected' where id=pg_temp.uid(305);
 insert into public.cleaning_submissions(
   id,cleaning_attempt_id,client_submission_id,version,status,photo_manifest,submitted_by
 ) values (pg_temp.uid(605),pg_temp.uid(505),pg_temp.uid(705),1,'rejected','{}',pg_temp.uid(2));
@@ -214,11 +226,11 @@ insert into public.cleaning_targets(
   template_snapshot,created_by,reclean_of_attempt_id,reclean_maid_profile_id,
   reclean_of_submission_id,reclean_of_inspection_decision_id
 )
-select pg_temp.uid(306),room_id,'reclean','inspection_reclean','unavailability-reclean-current',
+select pg_temp.uid(306),reclean_room.room_id,'reclean','inspection_reclean','unavailability-reclean-current',
   '2027-10-05','2027-10-05','2027-10-05 14:00+09','2027-10-05 18:00+09',
-  'notified',2,'{}',0,jsonb_build_object('contract','zero-fee-reclean'),pg_temp.uid(1),
+  'notified',2,origin.room_type_snapshot,0,jsonb_build_object('contract','zero-fee-reclean'),pg_temp.uid(1),
   pg_temp.uid(505),pg_temp.uid(2),pg_temp.uid(605),pg_temp.uid(805)
-from reclean_room;
+from reclean_room join public.cleaning_targets origin on origin.id=pg_temp.uid(305) and origin.room_id=reclean_room.room_id;
 insert into public.cleaning_assignments(
   id,cleaning_target_id,maid_profile_id,sequence_number,revision,notified_at,changed_by
 ) values (pg_temp.uid(406),pg_temp.uid(306),pg_temp.uid(2),51,2,pg_temp.test_time(),pg_temp.uid(1));
