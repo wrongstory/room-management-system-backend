@@ -997,7 +997,7 @@ target, assignment, attempt, submission의 `room_id`, `maid_id`, revision이 서
 - 업무 관리자가 현재 검수 대기 제출을 보고 재청소가 필요하다고 판단하면 반려한다. 객실 타입별 지시문 또는 소요 시간을 미리 작성·게시할 필요가 없다. 이미 접수된 제출에도 같은 정책을 적용한다.
 - 최초 수행 메이드에게 자동 귀속한다.
 - 기존 0원 재청소 target 자체는 다른 메이드에게 이관하지 않는다.
-- 0원이며 새 earning을 만들지 않는다.
+- [확정 — 2026-12-09 #686] 재청소 추가 작업비는 0원이다. 동일 메이드의 재청소가 최종 승인되면 최초 유상 원청소의 고정 기본료를 한 번 적립한다. 지급 출처는 원 제출이고 승인 근거와 `earned_on`은 최종 재청소의 승인 제출과 현장 완료 KST 날짜다. 반려 회차는 이력에 보존한다.
 - 원 attempt/submission/decision을 불변 FK로 연결한다.
 - 원 반려 제출의 bomb report/decision은 감사 이력으로만 남기고 재청소 회차에 승계하지 않는다. 재청소에서는 새 bomb report나 bonus를 만들지 않는다.
 - **[확정 — 2026-09-23 #264]** 원 메이드의 퇴사·부상·기타 수행 불가를 active admin이 확정하면 기존 0원 재청소 책임은 취소 이력으로 보존하고, 원 유상 청소의 fee/template snapshot을 가진 별도 `manual_room_request + additional` replacement target을 정확히 한 건 만든다. replacement는 미배정으로 노출하고 관리자가 일반 배정 흐름으로 다른 메이드에게 배정한다. 별도 보상 원장이나 소급 earning은 만들지 않으며 replacement가 정상 현장 완료·승인을 통과할 때 기존 earning 규칙을 따른다.

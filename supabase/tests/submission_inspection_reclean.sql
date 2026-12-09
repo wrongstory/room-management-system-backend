@@ -594,8 +594,27 @@ select throws_ok($$update public.checkout_cleaning_obligations set completion_su
   where reservation_id=(select value from checkout_chain where label='reservation')$$,
   '23514','CHECKOUT_COMPLETION_PROOF_REQUIRED',
   'completed checkout cannot be newly persisted from target status without immutable approved submission proof');
-select is((select count(*) from public.earnings where submission_id in (select value from checkout_chain where label in ('final-submission'))),0::bigint,
- 'inspection reclean approval never creates earning');
+select is(public.approve_cleaning_submission(pg_temp.pid(1),(select value from checkout_chain where label='final-submission'),
+  'QUALITY_OK','checkout-chain-approve',repeat('9',64))->>'earningId',
+ (select id::text from public.earnings where submission_id=(select value from checkout_chain where label='final-submission')),
+ 'same approval replays the original-fee earning');
+select is((select count(*) from public.earnings e
+  join public.cleaning_submissions root on root.id=e.earning_entitlement_id
+  join public.cleaning_attempts a on a.id=root.cleaning_attempt_id
+  join public.cleaning_targets t on t.id=a.cleaning_target_id
+  where t.id=(select value from checkout_chain where label='root') and root.status='rejected'
+    and e.maid_profile_id=pg_temp.pid(2) and e.base_amount=t.fee_snapshot and e.bomb_room_bonus=0
+    and e.submission_id=(select value from checkout_chain where label='final-submission')),
+  1::bigint,'two rejections yield one base fee from the immutable original and no bonus');
+select ok((select bool_and((item->>'cleaning_target_id')::uuid not in
+    (select value from checkout_chain where label in ('root','reclean-one')))
+  from jsonb_array_elements(public.list_assignment_rows_for_planning_date(pg_temp.pid(2),pg_temp.pid(202),'maid',
+    (now() at time zone 'Asia/Seoul')::date,null,false)) item),
+  'earlier rejections are absent from the maid current list');
+select ok(exists(select 1 from jsonb_array_elements(public.list_assignment_rows_for_planning_date(
+  pg_temp.pid(2),pg_temp.pid(202),'maid',(now() at time zone 'Asia/Seoul')::date,null,false)) item
+  where (item->>'cleaning_target_id')::uuid=(select value from checkout_chain where label='reclean-two')),
+  'the final approved reclean is in the maid current list');
 
 -- An optional standard-room publication may be added while a submission is pending.
 update public.cleaning_template_versions set status='retired' where id=pg_temp.pid(201);
@@ -886,7 +905,7 @@ select ok((select targets=(select count(*) from public.cleaning_targets) and ear
   from source_counts),'intake creates no duplicate reclean, earning, payroll item or compensation');
 select is((select count(*) from public.earnings where submission_id in
   (select (value->>'id')::uuid from submission_results where label in ('scheduled-pending','scheduled-reclean-submitted'))),
-  0::bigint,'the rejected original and approved reclean create no earnings');
+  1::bigint,'only the final approved reclean credits the original base fee');
 select is((select count(*) from public.cleaning_template_versions v join public.room_types rt on rt.id=v.room_type_id
   where rt.code='premium' and v.cleaning_kind='reclean'),0::bigint,
   'completing the entire reclean lifecycle creates no catalog criteria');

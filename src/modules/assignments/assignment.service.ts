@@ -119,7 +119,7 @@ export class SupabaseAssignmentService implements AssignmentService {
     const tomorrowPlanning = actor.role === 'admin' && input.serviceDate === tomorrow;
     const includeOverdue = !input.includeHistory && (input.serviceDate === today || input.serviceDate === tomorrow);
     timing.mode = input.includeHistory ? 'history' : input.serviceDate === today ? 'today' : input.serviceDate === tomorrow ? 'tomorrow' : 'exact';
-    if (!includeOverdue) {
+    if (!includeOverdue || actor.role === 'maid') {
       const {data,error} = await timing.read('planned', this.clients.admin.rpc('list_assignment_rows_for_planning_date', {
         p_actor_profile_id: actor.profileId, p_session_id: this.sessionId(actor), p_expected_actor_role: actor.role,
         p_date: input.serviceDate, p_maid_profile_id: input.maidProfileId ?? null, p_include_history: !!input.includeHistory,
@@ -127,6 +127,7 @@ export class SupabaseAssignmentService implements AssignmentService {
       const rows = this.visibleRows(completeRows({data,error,count:Array.isArray(data) ? data.length : null}),actor);
       timing.candidates = rows.length;
       const cards = await this.hydrate(actor,rows,!input.includeHistory,timing);
+      if (actor.role === 'maid' && !input.includeHistory) return cards;
       return cards.filter(row => {
         const card = object(row);
         return (card.planningDate ?? card.serviceDate) === input.serviceDate;
@@ -136,17 +137,13 @@ export class SupabaseAssignmentService implements AssignmentService {
     let query = reader.from('cleaning_assignments')
       .select(this.assignmentColumns(), { count: 'exact' }).eq('service_date', input.serviceDate).eq('is_current', true)
       .order('sequence_number').order('revision');
-    if (actor.role === 'maid') {
-      query = query.eq('maid_profile_id', actor.profileId).not('notified_at', 'is', null);
-    } else if (input.maidProfileId) query = query.eq('maid_profile_id', input.maidProfileId);
+    if (input.maidProfileId) query = query.eq('maid_profile_id', input.maidProfileId);
     let overdue = reader.from('cleaning_assignments')
       .select(`${this.assignmentColumns()},cleaning_targets!inner(status)`, { count: 'exact' })
       .lt('service_date', input.serviceDate).eq('is_current', true)
       .not('cleaning_targets.status', 'in', tomorrowPlanning ? '(approved,cancelled,inspection_pending,upload_pending,rejected)' : '(approved,cancelled)')
       .order('service_date').order('sequence_number').order('revision').order('id');
-    if (actor.role === 'maid') {
-      overdue = overdue.eq('maid_profile_id', actor.profileId).not('notified_at', 'is', null);
-    } else if (input.maidProfileId) overdue = overdue.eq('maid_profile_id', input.maidProfileId);
+    if (input.maidProfileId) overdue = overdue.eq('maid_profile_id', input.maidProfileId);
     const dayRead = timing.read('day', query.limit(readLimit));
     // Observe any backlog rejection immediately, even if the day fails before we need it.
     const backlogRead = timing.read('backlog', overdue.limit(readLimit)).then(
@@ -165,8 +162,7 @@ export class SupabaseAssignmentService implements AssignmentService {
       const card = object(row);
       const planningDate = card.planningDate ?? card.serviceDate;
       if (typeof planningDate !== 'string') throw databaseError(null);
-      return input.serviceDate === today ? planningDate <= today
-        : actor.role === 'admin' ? planningDate <= input.serviceDate : planningDate === input.serviceDate;
+      return planningDate <= input.serviceDate;
     });
   }
 

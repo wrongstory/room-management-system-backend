@@ -146,11 +146,23 @@ function service(overrides: Partial<Record<string, Row[]>> = {}, clock: () => Da
       onRpc?.(name);
       if (name === 'list_assignment_rows_for_planning_date') {
         expect(args.p_session_id).toBe(sessionId);
-        const rows = (tables.cleaning_assignments ?? []).filter(row =>
-          (row.planning_date ?? row.service_date) === args.p_date &&
-          (args.p_include_history || row.is_current) &&
-          (!args.p_maid_profile_id || row.maid_profile_id === args.p_maid_profile_id) &&
-          (args.p_expected_actor_role === 'admin' || (row.maid_profile_id === args.p_actor_profile_id && row.notified_at !== null)));
+        const today = args.p_expected_actor_role === 'maid' && !args.p_include_history
+          ? new Date(clock().getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10) : null;
+        const rows = (tables.cleaning_assignments ?? []).filter(row => {
+          const day = row.planning_date ?? row.service_date;
+          if (args.p_maid_profile_id && row.maid_profile_id !== args.p_maid_profile_id) return false;
+          if (args.p_expected_actor_role === 'admin') return day === args.p_date && (args.p_include_history || row.is_current);
+          if (row.maid_profile_id !== args.p_actor_profile_id || row.notified_at === null) return false;
+          if (args.p_include_history) return day === args.p_date;
+          if (!row.is_current) return false;
+          const target = tables.cleaning_targets?.find(target => target.id === row.cleaning_target_id);
+          if (target?.status === 'rejected') return false;
+          if (day === args.p_date) return true;
+          if (typeof day !== 'string' || day >= String(args.p_date)) return false;
+          if (target?.source === 'inspection_reclean' && target.status === 'approved' && row.approved_on === args.p_date) return true;
+          return args.p_date === today && target?.status !== 'approved' && target?.status !== 'cancelled';
+        }).sort((a,b) => String(a.service_date).localeCompare(String(b.service_date)) ||
+          Number(a.sequence_number) - Number(b.sequence_number) || Number(a.revision) - Number(b.revision));
         await beforeRead?.(name);
         return {data: rows, error: counts.cleaning_assignments !== undefined && counts.cleaning_assignments !== rows.length
           ? {message:'ASSIGNMENT_QUERY_LIMIT'} : null};
@@ -277,6 +289,22 @@ describe('today current assignment backlog', () => {
     expect(result[0]).toMatchObject({ assignmentId: oldRow.id, sequenceNumber: 1, roomNumber: '통보-1' });
   });
 
+  it('shows the approved reclean on the completion date and keeps rejected work in history', async () => {
+    const approved = { ...assignments[1], service_date: '2026-09-20', approved_on: '2026-09-21' };
+    const subject = service({
+      cleaning_assignments: [oldRow, approved],
+      cleaning_targets: [
+        { ...currentTargets[0], status: 'rejected' },
+        { ...currentTargets[1], status: 'approved', source: 'inspection_reclean', cleaning_kind: 'reclean' },
+      ],
+      cleaning_attempts: [{ id: 'terminal-reclean', assignment_id: approved.id, attempt_number: 1, status: 'approved' }],
+    }, midnight);
+    const rows = await subject.list(maid, { serviceDate: '2026-09-21' });
+    expect(rows).toMatchObject([{ assignmentId: approved.id, attemptStatus: 'approved', serviceDate: '2026-09-20' }]);
+    const history = await subject.list(maid, { serviceDate: '2026-09-20', includeHistory: true });
+    expect(history).toEqual(expect.arrayContaining([expect.objectContaining({ assignmentId: oldRow.id, targetStatus: 'rejected' })]));
+  });
+
   it('starts both scoped reads before hydration and records successful phases without identifiers', async () => {
     let release!: () => void;
     const blockedDay = new Promise<void>(resolve => { release = resolve; });
@@ -287,7 +315,7 @@ describe('today current assignment backlog', () => {
         if (name === 'cleaning_assignments' && ++started === 1) await blockedDay;
       }, name => rpcs.push(name));
     const timing = new AssignmentListTiming();
-    const pending = subject.list(maid, { serviceDate: '2026-09-21' }, timing);
+    const pending = subject.list(admin, { serviceDate: '2026-09-21' }, timing);
     await new Promise(resolve => setTimeout(resolve, 0));
     const whileBlocked = { started, rpcs: [...rpcs] };
     release();
@@ -317,7 +345,7 @@ describe('today current assignment backlog', () => {
         }
       }, rpc);
     let failure: unknown;
-    const pending = subject.list(maid, { serviceDate: '2026-09-21' }).catch(error => { failure = error; });
+    const pending = subject.list(admin, { serviceDate: '2026-09-21' }).catch(error => { failure = error; });
     await new Promise(resolve => setTimeout(resolve, 0));
     const earlyFailure = failure;
     release();
@@ -350,7 +378,7 @@ describe('today current assignment backlog', () => {
   });
 
   it('shows a past assignment on the maid notified planning day, not prematurely on today', async () => {
-    const subject = service({ cleaning_assignments: [oldRow], cleaning_targets: currentTargets }, midnight, {}, undefined,
+    const subject = service({ cleaning_assignments: [{ ...oldRow, planning_date: '2026-09-22' }], cleaning_targets: currentTargets }, midnight, {}, undefined,
       args => ({ data: (args.p_assignment_ids as string[]).map(assignmentId => ({ assignmentId,
         scheduleSnapshot: null, currentDeparture: null, planningDate: '2026-09-22' })), error: null }));
     expect(await subject.list(maid, { serviceDate: '2026-09-21' })).toEqual([]);
@@ -584,7 +612,7 @@ describe('assignment card projection', () => {
 describe('assignment schedule reads', () => {
   it.each([admin, maid])('moves the same notified planning day from tomorrow to today at KST midnight ($role)', async (actor) => {
     let instant = '2026-09-20T14:59:59.999Z';
-    const row = { ...assignments[0], service_date: '2026-09-20' } as Row;
+    const row = { ...assignments[0], service_date: '2026-09-20', planning_date: '2026-09-21' } as Row;
     const subject = service({ cleaning_assignments: [row] }, () => new Date(instant), {}, undefined,
       args => ({ data: (args.p_assignment_ids as string[]).map(assignmentId => ({ assignmentId,
         scheduleSnapshot: null, currentDeparture: null, planningDate: '2026-09-21' })), error: null }));
