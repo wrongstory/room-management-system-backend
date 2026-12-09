@@ -1,0 +1,169 @@
+name: Deploy production Edge
+
+on:
+  workflow_dispatch:
+    inputs:
+      main_sha:
+        description: Exact main commit that passed quality
+        required: true
+        type: string
+      applied_migration_head:
+        description: Production migration head confirmed by readback
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: production-edge
+  cancel-in-progress: false
+
+env:
+  EXPECTED_MAIN_SHA: ${{ inputs.main_sha }}
+  APPLIED_MIGRATION_HEAD: ${{ inputs.applied_migration_head }}
+  SUPABASE_PROJECT_REF: aodikrxcczbogjpsjwjt
+  EXPECTED_RELEASE: '1.0.21'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Verify the exact main quality run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REPOSITORY" == wrongstory/room-management-system-backend ]]
+          [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED_MAIN_SHA" ]]
+          [[ "$APPLIED_MIGRATION_HEAD" == inspection_reclean_assigned_replacement ]]
+
+          quality_run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/quality.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$EXPECTED_MAIN_SHA" -F per_page=1)
+          run_id=$(jq -er --arg sha "$EXPECTED_MAIN_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .workflow_runs[0]
+            | select(.head_sha == $sha and .head_branch == "main" and .head_repository.full_name == $repo
+              and .event == "push" and .status == "completed" and .conclusion == "success")
+            | .id' <<< "$quality_run")
+          gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" -f filter=latest -F per_page=100 \
+            | jq -e '
+                any(.jobs[]; .name == "application" and .conclusion == "success")
+                and any(.jobs[]; .name == "migration" and .conclusion == "success"
+                  and any(.steps[]; .name == "Select final DB validation or verify prior proof" and .conclusion == "success"))'
+          echo "Main quality run $run_id passed for $EXPECTED_MAIN_SHA"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.main_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+
+      - name: Verify and assemble the Edge source
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_MAIN_SHA" ]]
+          docker info >/dev/null
+          npm ci
+          [[ "$(node_modules/.bin/supabase --version)" == 2.115.0 ]]
+          npm run db:manifest:verify
+          node --import tsx --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { backendReleaseVersion } from './supabase/functions/_shared/developer-api.ts';
+
+          const manifest = JSON.parse(readFileSync('supabase/migration-manifest.dev.json', 'utf8'));
+          assert.equal(manifest.totalCount, 180);
+          assert.equal(manifest.head, process.env.APPLIED_MIGRATION_HEAD);
+          assert.equal(backendReleaseVersion, process.env.EXPECTED_RELEASE);
+          JS
+          npm run edge:check
+          git diff --exit-code
+
+      - name: Recheck current main before deploying
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current_main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          [[ "$current_main" == "$EXPECTED_MAIN_SHA" ]]
+
+      - name: Deploy API and room PIN sheet sync
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          : "${SUPABASE_ACCESS_TOKEN:?Set the SUPABASE_ACCESS_TOKEN Actions secret}"
+          docker info >/dev/null
+          npm run supabase -- functions deploy api --project-ref "$SUPABASE_PROJECT_REF" --use-docker
+          docker info >/dev/null
+          npm run supabase -- functions deploy room-pin-sheet-sync --project-ref "$SUPABASE_PROJECT_REF" --use-docker
+
+      - name: Verify public health and the deployed OpenAPI contract
+        run: |
+          node --import tsx --input-type=module <<'JS'
+          import { setTimeout } from 'node:timers/promises';
+          import { isDeepStrictEqual } from 'node:util';
+          import { openApiDocument } from './supabase/functions/_shared/openapi.ts';
+
+          const api = `https://${process.env.SUPABASE_PROJECT_REF}.supabase.co/functions/v1/api`;
+          const expected = JSON.parse(JSON.stringify(openApiDocument));
+          for (let attempt = 1; ; attempt++) {
+            try {
+              const options = { cache: 'no-store', signal: AbortSignal.timeout(15_000) };
+              const [health, openapi] = await Promise.all([
+                fetch(`${api}/health`, options),
+                fetch(`${api}/openapi.json?deploy=${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}-${attempt}`, options),
+              ]);
+              if (!health.ok || !openapi.ok) throw new Error(`HTTP health=${health.status}, OpenAPI=${openapi.status}`);
+              const status = await health.json();
+              if (status.status !== 'ok' || status.service !== 'room-management-system-edge-api') {
+                throw new Error('Unexpected API health response');
+              }
+              if (!isDeepStrictEqual(await openapi.json(), expected)) throw new Error('OpenAPI differs from the deployed source');
+              console.log(`Production health OK and OpenAPI ${expected.info.version} matches ${process.env.EXPECTED_MAIN_SHA}`);
+              break;
+            } catch (error) {
+              if (attempt === 6) throw error;
+              console.log(`Readback attempt ${attempt} failed; retrying`);
+              await setTimeout(10_000);
+            }
+          }
+          JS
+
+  tag:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the verified production release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repository="repos/$GITHUB_REPOSITORY"
+          tag="v$EXPECTED_RELEASE"
+          current_main=$(gh api "$repository/git/ref/heads/main" --jq '.object.sha')
+          [[ "$current_main" == "$EXPECTED_MAIN_SHA" ]]
+
+          if lookup=$(gh api "$repository/git/ref/tags/$tag" 2>&1); then
+            target=$(jq -er '.object | select(.type == "commit" or .type == "tag") | .sha' <<< "$lookup")
+            if [[ "$(jq -er '.object.type' <<< "$lookup")" == tag ]]; then
+              target=$(gh api "$repository/git/tags/$target" --jq '.object | select(.type == "commit") | .sha')
+            fi
+            if [[ "$target" != "$EXPECTED_MAIN_SHA" ]]; then
+              echo "Release tag $tag points to a different commit" >&2
+              exit 1
+            fi
+            echo "Release tag $tag already points to $EXPECTED_MAIN_SHA"
+          elif grep -Eq '^gh: .*\(HTTP 404\)$' <<< "$lookup"; then
+            gh api --method POST "$repository/git/refs" -f ref="refs/tags/$tag" -f sha="$EXPECTED_MAIN_SHA" --jq '.ref'
+          else
+            printf '%s\n' "$lookup" >&2
+            exit 1
+          fi
