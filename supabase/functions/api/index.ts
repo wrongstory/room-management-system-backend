@@ -186,10 +186,12 @@ import {
 import {
   applyRoomReadyCorrection,
   changeRoomMasterData,
+  confirmRoomFieldReadiness,
   confirmRoomInitialReadiness,
   correctRoomOccupancy,
   createRoomOperationBlock,
   getRoom,
+  getRoomReadinessResolution,
   listRecoveryCandidates,
   listRoomCandles,
   listRoomEvents,
@@ -447,6 +449,15 @@ async function handleApiRequestCore(
       ? /^\/v1\/rooms\/([^/]+)\/initial-readiness\/confirm$/.exec(path)
       : null;
     if (initialReadiness) corsHeaders["cache-control"] = "no-store";
+    const readinessResolution = request.method === "GET"
+      ? /^\/v1\/rooms\/([^/]+)\/readiness-resolution$/.exec(path)
+      : null;
+    const fieldReadiness = request.method === "POST"
+      ? /^\/v1\/rooms\/([^/]+)\/readiness\/confirm$/.exec(path)
+      : null;
+    if (readinessResolution || fieldReadiness) {
+      corsHeaders["cache-control"] = "no-store";
+    }
     const recoveryRoute = request.method === "GET"
       ? /^\/v1\/rooms\/([^/]+)\/pin-recovery$/.exec(path)
       : request.method === "POST"
@@ -2222,6 +2233,7 @@ async function handleApiRequestCore(
       return jsonResponse(
         {
           reservation: await getReservation(
+            request,
             clients,
             actor,
             reservationIdFromPath(path),
@@ -2420,6 +2432,24 @@ async function handleApiRequestCore(
         201,
         corsHeaders,
       );
+    }
+    if (readinessResolution) {
+      const resolution = await getRoomReadinessResolution(
+        request,
+        clients,
+        actor,
+        readinessResolution[1],
+      );
+      return jsonResponse({ resolution }, 200, corsHeaders);
+    }
+    if (fieldReadiness) {
+      const confirmation = await confirmRoomFieldReadiness(
+        request,
+        clients,
+        actor,
+        fieldReadiness[1],
+      );
+      return jsonResponse({ confirmation }, 200, corsHeaders);
     }
     if (initialReadiness) {
       const confirmation = await confirmRoomInitialReadiness(

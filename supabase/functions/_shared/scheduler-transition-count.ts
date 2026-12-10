@@ -14,6 +14,9 @@ export function schedulerTransitionCount(
     reservation.checked_in_count,
     reservation.checked_out_count,
     reservation.blocked_check_in_count,
+    reservation.blocked_checkout_count === undefined
+      ? 0
+      : reservation.blocked_checkout_count,
     reservation.purged_guest_name_count,
     assignment.activatedCount,
     assignment.rolledOverCount,

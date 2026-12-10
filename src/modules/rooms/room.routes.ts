@@ -296,6 +296,26 @@ export function createRoomRoutes(roomService: RoomService): FastifyPluginAsync {
       return reply.code(201).send({ correction });
     });
 
+    app.get('/:roomId/readiness-resolution', {
+      preHandler: admin,
+      onRequest: async (_request, reply) => { reply.header('Cache-Control', 'no-store'); }
+    }, async (request) => {
+      z.object({}).strict().parse(request.query);
+      const { roomId } = roomIdSchema.parse(request.params);
+      return { resolution: await roomService.getReadinessResolution(request.actor, roomId) };
+    });
+
+    app.post('/:roomId/readiness/confirm', {
+      preHandler: admin,
+      onRequest: async (_request, reply) => { reply.header('Cache-Control', 'no-store'); }
+    }, async (request) => {
+      z.object({}).strict().parse(request.query);
+      const { roomId } = roomIdSchema.parse(request.params);
+      return { confirmation: await roomService.confirmFieldReadiness(request.actor, {
+        roomId, body: request.body, idempotencyKey: idempotencyKey(request)
+      }) };
+    });
+
     app.post('/:roomId/initial-readiness/confirm', { preHandler: admin }, async (request, reply) => {
       reply.header('Cache-Control', 'no-store');
       z.object({}).strict().parse(request.query);

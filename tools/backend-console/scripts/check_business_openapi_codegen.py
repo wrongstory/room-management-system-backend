@@ -331,8 +331,8 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 395
-        or len(set(codes)) != 395
+        len(codes) != 401
+        or len(set(codes)) != 401
         or not {
             "PERFORMER_CORRECTION_FAILED",
             "PERFORMER_CORRECTION_INVALID",
@@ -343,6 +343,12 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
             "ROOM_INITIAL_READINESS_INVALID_INPUT",
             "ROOM_INITIAL_READINESS_NOT_ELIGIBLE",
             "ROOM_INITIAL_READINESS_RESPONSE_INVALID",
+            "ROOM_FIELD_READINESS_INVALID_INPUT",
+            "ROOM_FIELD_READINESS_NOT_ELIGIBLE",
+            "ROOM_FIELD_READINESS_BLOCKED",
+            "ROOM_FIELD_READINESS_RESPONSE_INVALID",
+            "DAY_USE_RESERVATION_REQUIRES_END",
+            "DAY_USE_DATE_MISMATCH",
             "PAYROLL_AMOUNT_LIMIT_EXCEEDED",
         }.issubset(codes)
         or "ATTEMPT_SUMMARY_QUERY_FAILED" not in codes
@@ -359,7 +365,7 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
             "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록·"
-            "신규 업무 오류를 포함해 387개여야 합니다."
+            "현장 준비와 대실 오류를 포함해 401개여야 합니다."
         )
 
 
@@ -855,8 +861,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 180:
-        raise RuntimeError("전체 source OpenAPI path 수가 180개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 182:
+        raise RuntimeError("전체 source OpenAPI path 수가 182개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -865,8 +871,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 196:
-        raise RuntimeError("전체 source OpenAPI operation 수가 196개와 다릅니다.")
+    if operation_count != 198:
+        raise RuntimeError("전체 source OpenAPI operation 수가 198개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),

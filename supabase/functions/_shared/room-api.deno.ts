@@ -2,9 +2,11 @@ import { setRoomTypeCleaningFee } from "./room-api.ts";
 import {
   applyRoomReadyCorrection,
   changeRoomMasterData,
+  confirmRoomFieldReadiness,
   correctRoomOccupancy,
   createRoomOperationBlock,
   getRoom,
+  getRoomReadinessResolution,
   listRecoveryCandidates,
   listRoomCandles,
   listRoomEvents,
@@ -1626,6 +1628,380 @@ Deno.test("#548 arrival facts survive Edge mapping without private payload", () 
   if (JSON.stringify(mapped[0]?.arrival) !== JSON.stringify(arrival)) {
     throw new Error("ARRIVAL_MAPPING_MISMATCH");
   }
+});
+
+Deno.test("field readiness retains independent PIN warnings and binds current session, CAS and replay hash", async () => {
+  const resolution = {
+    roomId,
+    roomStateVersion: 5,
+    evaluatedAt: "2026-12-10T03:00:00Z",
+    initialReadinessStatus: "NOT_APPLICABLE",
+    fieldReadinessStatus: "NEEDS_CONFIRMATION",
+    readinessReasonCodes: ["CLEANING_REQUIRED", "PIN_UNCONFIGURED"],
+    allowedActions: [
+      "RESOLVE_ROOM_BLOCKS",
+      "CONFIRM_FIELD_READINESS",
+      "CREATE_ADDITIONAL_CLEANING_REQUEST",
+    ],
+    activeCleaningTargetIds: [],
+  };
+  const receipt = {
+    roomId,
+    roomStateVersion: 6,
+    confirmedAt: "2026-12-10T03:01:00Z",
+  };
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const clients = {
+    admin: {
+      rpc(name: string, args: Record<string, unknown>) {
+        calls.push([name, args]);
+        return Promise.resolve({
+          error: null,
+          data: {
+            ...(name === "get_room_readiness_resolution"
+              ? resolution
+              : receipt),
+            privateCorrectionSnapshot: "must-not-leak",
+          },
+        });
+      },
+    },
+  } as unknown as EdgeClients;
+  const path = `/v1/rooms/${roomId}/readiness/confirm`;
+  const body = { expectedRoomVersion: 5, confirmed: true };
+  assert(
+    JSON.stringify(
+      await getRoomReadinessResolution(
+        readRequest(`/v1/rooms/${roomId}/readiness-resolution`),
+        clients,
+        admin,
+        roomId,
+      ),
+    ) === JSON.stringify(resolution),
+    "independent readiness axes and safe resolution",
+  );
+  assert(
+    JSON.stringify(
+      await confirmRoomFieldReadiness(
+        commandRequest(path, body),
+        clients,
+        admin,
+        roomId,
+      ),
+    ) === JSON.stringify(receipt),
+    "safe confirmation receipt",
+  );
+  await confirmRoomFieldReadiness(
+    commandRequest(path, body, "POST", "another-field-command"),
+    clients,
+    admin,
+    roomId,
+  );
+  assert(
+    calls[0][0] === "get_room_readiness_resolution" &&
+      calls[0][1].p_actor_profile_id === admin.profileId &&
+      calls[0][1].p_session_id === sessionId &&
+      calls[0][1].p_room_id === roomId,
+    "read authority and room binding",
+  );
+  assert(
+    calls[1][0] === "confirm_room_field_readiness" &&
+      calls[1][1].p_actor_profile_id === admin.profileId &&
+      calls[1][1].p_session_id === sessionId &&
+      calls[1][1].p_room_id === roomId &&
+      calls[1][1].p_expected_room_version === 5 &&
+      calls[1][1].p_confirmed === true &&
+      calls[1][1].p_idempotency_key === "room-command-0001",
+    "explicit current observation only",
+  );
+  assert(
+    /^[0-9a-f]{64}$/.test(String(calls[1][1].p_request_hash)) &&
+      calls[1][1].p_request_hash === calls[2][1].p_request_hash,
+    "key excluded from the semantic replay hash",
+  );
+  const before = calls.length;
+  for (
+    const denied of [{ ...admin, role: "maid" as const }, {
+      ...admin,
+      role: "developer" as const,
+    }, { ...admin, mustChangePassword: true }]
+  ) {
+    for (
+      const call of [
+        () =>
+          getRoomReadinessResolution(readRequest(), clients, denied, roomId),
+        () =>
+          confirmRoomFieldReadiness(
+            commandRequest(path, body),
+            clients,
+            denied,
+            roomId,
+          ),
+      ]
+    ) {
+      assert(
+        (await captureEdgeError(call)).status === 403,
+        "only changed-password business administrator",
+      );
+    }
+  }
+  for (
+    const invalid of [
+      { ...body, confirmed: false },
+      { ...body, expectedRoomVersion: 0 },
+      { ...body, inspected: true },
+      { ...body, confirmedAt: receipt.confirmedAt },
+    ]
+  ) {
+    assert(
+      (await captureEdgeError(() =>
+        confirmRoomFieldReadiness(
+          commandRequest(path, invalid),
+          clients,
+          admin,
+          roomId,
+        )
+      )).code === "ROOM_FIELD_READINESS_INVALID_INPUT",
+      "client cannot invent historical inspection or observation time",
+    );
+  }
+  assert(
+    (await captureEdgeError(() =>
+      getRoomReadinessResolution(
+        readRequest("/v1/rooms/unused/readiness-resolution?at=2020-01-01"),
+        clients,
+        admin,
+        roomId,
+      )
+    )).code === "ROOM_FIELD_READINESS_INVALID_INPUT",
+    "current read cannot be caller-backdated",
+  );
+  assert(
+    calls.length === before,
+    "invalid and unauthorized calls stop before RPC",
+  );
+});
+
+Deno.test("field readiness maps current conflicts and rejects contradictory provider facts", async () => {
+  const body = { expectedRoomVersion: 5, confirmed: true };
+  const path = `/v1/rooms/${roomId}/readiness/confirm`;
+  for (
+    const code of [
+      "STALE_VERSION",
+      "ROOM_FIELD_READINESS_NOT_ELIGIBLE",
+      "ROOM_FIELD_READINESS_BLOCKED",
+    ]
+  ) {
+    const clients = {
+      admin: {
+        rpc: () =>
+          Promise.resolve({
+            data: null,
+            error: { message: code + " must-not-leak" },
+          }),
+      },
+    } as unknown as EdgeClients;
+    const failure = await captureEdgeError(() =>
+      confirmRoomFieldReadiness(
+        commandRequest(path, body),
+        clients,
+        admin,
+        roomId,
+      )
+    );
+    assert(
+      failure.status === 409 && failure.code === code &&
+        !failure.message.includes("must-not-leak"),
+      "stable redacted conflict",
+    );
+  }
+  const malformed = [
+    { roomId, roomStateVersion: 7, confirmedAt: "2026-12-10T03:00:00Z" },
+    { roomId, roomStateVersion: 6, confirmedAt: "unknown" },
+  ];
+  for (const data of malformed) {
+    const clients = {
+      admin: { rpc: () => Promise.resolve({ data, error: null }) },
+    } as unknown as EdgeClients;
+    assert(
+      (await captureEdgeError(() =>
+        confirmRoomFieldReadiness(
+          commandRequest(path, body),
+          clients,
+          admin,
+          roomId,
+        )
+      )).code === "ROOM_FIELD_READINESS_RESPONSE_INVALID",
+      "receipt version and timestamp must agree",
+    );
+  }
+  const clients = {
+    admin: {
+      rpc: () =>
+        Promise.resolve({
+          data: {
+            roomId,
+            roomStateVersion: 5,
+            evaluatedAt: "2026-12-10T03:00:00Z",
+            initialReadinessStatus: "NOT_APPLICABLE",
+            fieldReadinessStatus: "NEEDS_CONFIRMATION",
+            readinessReasonCodes: ["OCCUPIED"],
+            allowedActions: ["CONFIRM_FIELD_READINESS"],
+            activeCleaningTargetIds: [],
+          },
+          error: null,
+        }),
+    },
+  } as unknown as EdgeClients;
+  assert(
+    (await captureEdgeError(() =>
+      getRoomReadinessResolution(readRequest(), clients, admin, roomId)
+    )).code === "ROOM_FIELD_READINESS_RESPONSE_INVALID",
+    "occupancy cannot be contradicted by a confirmation action",
+  );
+});
+
+Deno.test("arrival provenance distinguishes operator observation from scheduler recording and rejects incomplete evidence", () => {
+  const legacy = {
+    status: "CHECKED_IN",
+    checkInReady: null,
+    reasonCodes: null,
+    actualCheckInAt: "2026-12-09T19:00:00+09:00",
+    recordedAt: "2026-12-09T08:00:00+09:00",
+  };
+  for (
+    const source of [
+      "OPERATOR_CONFIRMED",
+      "SCHEDULER_PROCESSING_TIME",
+      "LEGACY_UNVERIFIED",
+    ]
+  ) {
+    const arrival = {
+      ...legacy,
+      actualCheckInSource: source,
+      actualCheckInRecordedAt: source === "LEGACY_UNVERIFIED"
+        ? null
+        : "2026-12-10T10:00:00+09:00",
+    };
+    const result = toRoomProjections([{
+      ...roomRow,
+      arrival: { ...arrival, privateAuditKey: "hidden" },
+    }])[0].arrival;
+    assert(
+      JSON.stringify(result) === JSON.stringify(arrival),
+      "provenance fields survive with no private evidence leakage",
+    );
+  }
+  assert(
+    JSON.stringify(
+      toRoomProjections([{ ...roomRow, arrival: legacy }])[0].arrival,
+    ) === JSON.stringify(legacy),
+    "pre-migration legacy shape remains compatible",
+  );
+  const pending = {
+    status: "CHECKIN_PENDING",
+    checkInReady: false,
+    reasonCodes: [
+      "OCCUPANCY_CORRECTION_REQUIRES_REVIEW",
+      "STAY_SEGMENT_REQUIRES_REVIEW",
+    ],
+    actualCheckInAt: null,
+    recordedAt: "2026-12-09T08:00:00+09:00",
+    actualCheckInSource: null,
+    actualCheckInRecordedAt: null,
+  };
+  assert(
+    JSON.stringify(
+      toRoomProjections([{ ...roomRow, arrival: pending }])[0].arrival,
+    ) === JSON.stringify(pending),
+    "review holds preserve absent actual evidence",
+  );
+  for (
+    const invalid of [
+      {
+        ...legacy,
+        actualCheckInSource: "ASSUMED_ARRIVAL",
+        actualCheckInRecordedAt: null,
+      },
+      {
+        ...legacy,
+        actualCheckInSource: "OPERATOR_CONFIRMED",
+        actualCheckInRecordedAt: null,
+      },
+      { ...legacy, actualCheckInSource: "SCHEDULER_PROCESSING_TIME" },
+      {
+        ...pending,
+        actualCheckInSource: "OPERATOR_CONFIRMED",
+        actualCheckInRecordedAt: "2026-12-10T10:00:00+09:00",
+      },
+    ]
+  ) {
+    let rejected = false;
+    try {
+      toRoomProjections([{ ...roomRow, arrival: invalid }]);
+    } catch {
+      rejected = true;
+    }
+    assert(
+      rejected,
+      "incomplete or invented arrival evidence must fail closed",
+    );
+  }
+});
+
+Deno.test("field-readiness timeline exposes a new observation without leaking cancelled-work audit details", async () => {
+  const clients = {
+    admin: {
+      rpc: () =>
+        Promise.resolve({
+          error: null,
+          data: {
+            roomId,
+            roomStateVersion: 6,
+            evaluatedAt: "2026-12-10T03:02:00Z",
+            items: [{
+              id: issueId,
+              eventKey: "room_command:" + issueId,
+              source: "room_command",
+              category: "room_configuration",
+              eventType: "room.field_readiness_confirmed",
+              actorProfileId: null,
+              actorDisplayName: null,
+              entityId: roomId,
+              reasonCode: "ADMIN_FIELD_READINESS_CONFIRMED",
+              effectiveAt: "2026-12-10T03:01:00Z",
+              recordedAt: "2026-12-10T03:01:00Z",
+              reservationId: null,
+              summary: {
+                roomStateVersion: 6,
+                confirmedAt: "2026-12-10T03:01:00Z",
+                basisAuditEventId: "must-not-leak",
+              },
+            }],
+          },
+        }),
+    },
+  } as unknown as EdgeClients;
+  const timeline = await listRoomEvents(
+    readRequest(),
+    clients,
+    admin,
+    roomId,
+    30,
+  );
+  assert(
+    timeline.items[0].eventType === "room.field_readiness_confirmed" &&
+      timeline.items[0].category === "room_configuration",
+    "independent observation is in the timeline",
+  );
+  assert(
+    JSON.stringify(timeline.items[0].summary) ===
+      JSON.stringify({
+        roomStateVersion: 6,
+        confirmedAt: "2026-12-10T03:01:00Z",
+      }),
+    "only confirmation time and room version are public",
+  );
 });
 
 Deno.test("room fixed memo binds session, sanitizes output and enforces write role", async () => {

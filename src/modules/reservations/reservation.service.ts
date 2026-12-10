@@ -9,9 +9,13 @@ import {
   ReservationCursorCodec,
   reservationCursorScope
 } from './reservation-cursor.js';
+import {
+  parseReservationTransitionReview,
+  type ReservationTransitionReview
+} from './reservation-transition-review.js';
 
 export type ReservationStatus = 'active' | 'cancelled' | 'checked_out';
-export type ReservationType = 'standard' | 'long_stay';
+export type ReservationType = 'standard' | 'long_stay' | 'day_use';
 
 export interface Reservation {
   id: string;
@@ -33,6 +37,7 @@ export interface Reservation {
 
 export interface ReservationDetail extends Reservation {
   guestName: string | null;
+  transitionReview?: ReservationTransitionReview;
 }
 
 export type ReservationBookabilityReason =
@@ -285,6 +290,7 @@ export interface TransitionResult {
   checkedInCount: number;
   checkedOutCount: number;
   blockedCheckInCount: number;
+  blockedCheckoutCount?: number;
   purgedGuestNameCount: number;
 }
 
@@ -394,7 +400,7 @@ function ensureAdmin(actor: Actor): void {
 }
 
 // Called only with the Auth-verified Actor; the DB rechecks the exact live session.
-function cancellationSessionId(actor: Actor): string {
+function reservationSessionId(actor: Actor): string {
   try {
     const payload = actor.accessToken.split('.')[1];
     const claims = payload
@@ -608,7 +614,13 @@ function reservationError(
     return new AppError(409, 'CLEANING_TEMPLATE_NOT_CONFIGURED', '해당 객실 유형의 청소 템플릿이 아직 없습니다.');
   }
   if (message.includes('INVALID_RESERVATION_SCHEDULE')) {
-    return new AppError(400, 'INVALID_RESERVATION_SCHEDULE', '예약은 분 단위이며 최소 1박이어야 합니다.');
+    return new AppError(400, 'INVALID_RESERVATION_SCHEDULE', '예약 시각은 분 단위이며 퇴실은 입실보다 뒤여야 합니다. 숙박은 최소 1박, 대실은 같은 한국 날짜를 사용합니다.');
+  }
+  if (message.includes('DAY_USE_RESERVATION_REQUIRES_END')) {
+    return new AppError(400, 'DAY_USE_RESERVATION_REQUIRES_END', '대실 예약에는 퇴실 시각이 필요합니다.');
+  }
+  if (message.includes('DAY_USE_DATE_MISMATCH')) {
+    return new AppError(400, 'DAY_USE_DATE_MISMATCH', '대실의 입실·퇴실은 같은 한국 날짜여야 합니다.');
   }
   if (message.includes('STANDARD_RESERVATION_REQUIRES_END')) {
     return new AppError(400, 'STANDARD_RESERVATION_REQUIRES_END', '일반 예약에는 퇴실 시각이 필요합니다.');
@@ -763,7 +775,7 @@ function reservationPageRow(value: unknown): Reservation {
   return toCommandResult({
     id: projectionString(row.id, projectionUuidPattern),
     room_id: projectionString(row.room_id, projectionUuidPattern),
-    reservation_type: projectionEnum(row.reservation_type, new Set<ReservationType>(['standard', 'long_stay'])),
+    reservation_type: projectionEnum(row.reservation_type, new Set<ReservationType>(['standard', 'long_stay', 'day_use'])),
     check_in_at: projectionTimestamp(row.check_in_at),
     check_out_at: row.check_out_at === null ? null : projectionTimestamp(row.check_out_at),
     guest_count: projectionPositiveInteger(row.guest_count),
@@ -826,7 +838,7 @@ function roomMovePreviewProjection(value: unknown): ReservationRoomMovePreview {
     targetRoomVersion: projectionPositiveInteger(row.targetRoomVersion),
     reservationType: projectionEnum(
       row.reservationType,
-      new Set<ReservationType>(['standard', 'long_stay'])
+      new Set<ReservationType>(['standard', 'long_stay', 'day_use'])
     ),
     checkInAt: projectionTimestamp(row.checkInAt),
     checkOutAt: row.checkOutAt === null ? null : projectionTimestamp(row.checkOutAt),
@@ -892,7 +904,7 @@ function roomMoveCommitProjection(value: unknown): ReservationRoomMoveCommitResu
       room_id: projectionString(reservation.room_id, projectionUuidPattern),
       reservation_type: projectionEnum(
         reservation.reservation_type,
-        new Set<ReservationType>(['standard', 'long_stay'])
+        new Set<ReservationType>(['standard', 'long_stay', 'day_use'])
       ),
       check_in_at: projectionTimestamp(reservation.check_in_at),
       check_out_at: reservation.check_out_at === null
@@ -1056,19 +1068,22 @@ export class SupabaseReservationService implements ReservationService {
 
   async get(actor: Actor, reservationId: string): Promise<ReservationDetail> {
     ensureAdmin(actor);
-    const { data, error } = await this.clients.admin.rpc('get_reservation_detail', {
+    const { data, error } = await this.clients.admin.rpc('get_reservation_detail_with_review', {
       p_actor_profile_id: actor.profileId,
+      p_session_id: reservationSessionId(actor),
       p_reservation_id: reservationId
     });
     if (error) {
       throw reservationError(error);
     }
-    const row = (data as ReservationRow[] | null)?.[0];
-    if (!row) {
+    const detail = (data as { reservation: ReservationRow; transition_review: unknown }[] | null)?.[0];
+    if (!detail) {
       throw new AppError(404, 'RESERVATION_NOT_FOUND', '예약을 찾을 수 없습니다.');
     }
+    const row = detail.reservation;
     return {
       id: row.id,
+      transitionReview: parseReservationTransitionReview(detail.transition_review),
       roomId: row.room_id,
       reservationType: row.reservation_type,
       checkInAt: row.check_in_at,
@@ -1278,6 +1293,7 @@ export class SupabaseReservationService implements ReservationService {
       checked_in_count: number;
       checked_out_count: number;
       blocked_check_in_count: number;
+      blocked_checkout_count?: number;
       purged_guest_name_count: number;
     };
     return {
@@ -1285,6 +1301,7 @@ export class SupabaseReservationService implements ReservationService {
       checkedInCount: row.checked_in_count,
       checkedOutCount: row.checked_out_count,
       blockedCheckInCount: row.blocked_check_in_count,
+      ...(row.blocked_checkout_count === undefined ? {} : { blockedCheckoutCount: row.blocked_checkout_count }),
       purgedGuestNameCount: row.purged_guest_name_count
     };
   }
@@ -1336,7 +1353,7 @@ export class SupabaseReservationService implements ReservationService {
     };
     const { data, error } = await this.clients.admin.rpc('cancel_manual_cleaning_request_with_session', {
       p_actor_profile_id: actor.profileId,
-      p_session_id: cancellationSessionId(actor),
+      p_session_id: reservationSessionId(actor),
       p_target_id: input.targetId,
       p_expected_version: input.expectedVersion,
       p_reason_code: input.reasonCode,

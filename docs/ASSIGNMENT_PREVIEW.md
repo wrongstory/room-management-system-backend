@@ -1,5 +1,21 @@
 # 배정 Preview API — #29/#231/#320 계약
 
+## 같은 객실의 여러 퇴실 청소 회차 — 2026-12-10 개발 후보
+
+같은 날 `숙박 퇴실 → 청소 → 대실 → 청소 → 다음 숙박`을 계획할 수 있도록 사용자가 복수 회차를 요청했다. 같은 `roomId`라는 이유만으로 모든 신규 대상을 `ASSIGNMENT_ROOM_CONFLICT`로 막던 계산 규칙을 다음의 제한된 순차 판정으로 바꾼다. 이 절은 복수 회차에 대한 최신 요청이며 과거의 객실 단위 일괄 충돌 규칙보다 우선한다.
+
+- 두 대상은 같은 객실·유효 서비스일의 `checkout`이며 각각 서로 다른 `reservationId`와 `checkoutObligationId`를 가져야 한다. 소스는 `scheduled_checkout` 또는 `manual_checkout`이다.
+- 각 예약의 계획 대상 포인터, 현재 대상 포인터와 obligation 상태가 유효해야 한다. 활성 예약의 계획 청소는 예정 퇴실과 `availableFrom`이 같아야 하며, 실제 퇴실된 예약은 `checked_out`·실제 퇴실 시각·`materialized`·현재 대상 연결이 일치해야 한다.
+- 선행 회차의 청소 창은 명시된 유효한 `availableFrom < dueAt`이어야 하고, 그 `dueAt`과 예약 퇴실 시각 모두 후속 예약의 입실 시각 이하여야 한다. 선행 회차의 `dueAt=null`, 날짜만 다른 밀린 업무, 출처 불명 대상은 순차 증명이 되지 않는다. 마지막 회차는 `dueAt=null`을 유지할 수 있다.
+- 같은 예약/의무의 중복 대상, 추가·재실·재청소와 섞인 불명확한 회차, 겹치는 창은 계속 `ASSIGNMENT_ROOM_CONFLICT`다. 재청소의 원담당자 제한과 기존 source 차단 사유도 보존한다.
+- 같은 메이드에게 여러 회차를 제안하면 시간순을 지키며 기존 고정 배정 뒤에 번호를 붙인다. 먼저 통보된 후속 회차보다 앞선 회차를 그 메이드의 뒤에 강제로 삽입하거나 기존 번호·담당자를 바꾸지 않는다. 다른 유효 메이드가 없으면 기존 미배정 진단으로 남긴다.
+
+`POST /v1/assignments/preview` 요청·응답의 공개 필드는 추가하지 않는다. 프런트의 표시·선택·배정 저장 키는 `cleaningTargetId`다. 같은 `roomId`의 여러 행을 합치거나 덮어쓰지 않고 `sourceKind`, `availableFrom`, `dueAt`, `serviceDate`, `proposedSequenceNumber`로 각 회차를 표시한다. 같은 방의 청소 요금도 각각의 보존된 `feeSnapshot`으로 집계한다. 내부 예약·의무 식별자는 기존 fingerprint에만 쓰고 새 응답 필드로 노출하지 않는다.
+
+미리보기에서는 순차가 증명된 선행 회차의 활성 workflow가 후속 **계획**을 막지 않는다. 실제 활성화·현장 시작·PIN 접근은 계속 해당 예약의 실제 퇴실 및 materialization, 접근 가능 시각, 현재 점유 해소, 선행 청소 workflow와 검수 등 기존 조건을 충족해야 한다. 후속 예약의 입실 준비 검증도 별도로 유지된다. `dueAt`은 완료 사실이나 예상 소요시간이 아니므로 이를 지났다고 승인·완료로 간주하지 않는다.
+
+이 변경은 read-only preview 판정만 수정한다. 기존 청소 대상, 배정 revision, 통보, 수행, 제출, 검수, 급여 이력을 취소·합산·이관하지 않는다. DB의 CAS·고유 제약·멱등 명령은 기존 경로를 사용한다. 관련 migration은 `20261210001536_assignment_checkout_rounds.sql`이며 합성 optimizer 회귀와 SQL 회귀 소스를 추가했다. DB migration/SQL 실행에는 별도 승인이 필요하며 현재 검증 상태는 **Full DB NOT RUN**이다.
+
 ## 새 객실 유형의 퇴실 청소 배정 (#632 개발 후보)
 
 업무 관리자는 `GET /v1/cleaning-templates?cleaningKind=checkout`에서 엑셀로 등록한 활성 유형도 확인할 수 있다. 첫 게시 전에는 `configured=false`, `expectedVersion=0`이다. `POST /v1/cleaning-templates`에서 그 유형의 퇴실 청소 지침을 일반 청소 사진 모음(`cleaning-proof`)의 `description`에 1~200자로 작성한다. 폭탄방·특이사항 모음의 설명은 선택이다. 기존 네 유형의 게시 방식과 과거 작업의 사진 기준은 유지된다.
