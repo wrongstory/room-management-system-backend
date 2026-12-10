@@ -143,12 +143,13 @@ select ok((select count(*)=4 from public.notifications where contract_version=1
   and (select count(*)=4 from private.notification_delivery_outbox o join public.notifications n on n.id=o.notification_id
     where n.source_entity_id in (pg_temp.eid(401)::text,pg_temp.eid(402)::text,pg_temp.eid(412)::text)),
   'start resolver fixtures contain four inbox rows and actionable plus informational deliveries');
-insert into execution_result values('start',pg_temp.run_execution(1,'start'));
-select is(pg_temp.batch_attempt(2,702,array[401])->0->'attempt',pg_temp.single_summary(2,401),
-  'batch and single share the running status, CAS version and timestamps');
+-- Fixture notification emission updates the transaction-local counter. Set it up before the start under test.
 select private.emit_notification_v1('assignment.commit_notified',pg_temp.eid(1),pg_temp.eid(2),
   'cleaning_assignment',pg_temp.eid(403)::text,'병행 배정','객실별 PIN 확인',
   (select room_id from public.cleaning_targets where id=pg_temp.eid(303)),pg_temp.eid(303),pg_temp.eid(303),clock_timestamp());
+insert into execution_result values('start',pg_temp.run_execution(1,'start'));
+select is(pg_temp.batch_attempt(2,702,array[401])->0->'attempt',pg_temp.single_summary(2,401),
+  'batch and single share the running status, CAS version and timestamps');
 select is((select value->>'status' from execution_result where label='start'),'in_progress','scheduled starts online');
 select is((select execution_version::int from public.cleaning_attempts where id=pg_temp.eid(501)),2,'start increments version once');
 select ok((select resolved_at is not null from public.notifications
