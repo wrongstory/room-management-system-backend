@@ -16,8 +16,14 @@ insert into public.rooms(id,room_number,room_type_id,elevator_zone,data_status)
 select pg_temp.fid(n),(9800+n)::text,t.id,'A','verified'
 from public.room_types t cross join generate_series(10,12) n where t.code='premium';
 select pg_temp.install_room_pin_fixture(pg_temp.fid(n),pg_temp.fid(1)) from generate_series(10,12) n;
-insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at)
-select pg_temp.fid(n),'verified',1,'SYNTHETIC_FIXTURE',pg_temp.fid(1),clock_timestamp() from generate_series(10,12) n;
+-- Make both recorded-time and effective-time reads deterministic inside the transaction.
+create function pg_temp.record_pin(n integer,p_status text,p_reason text,p_order integer)
+returns void language sql as $$
+  insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at,recorded_at)
+  select pg_temp.fid(n),p_status,1,p_reason,pg_temp.fid(1),at_time,at_time
+  from (select transaction_timestamp()-make_interval(secs=>4-p_order) as at_time) event_time
+$$;
+select pg_temp.record_pin(n,'verified','SYNTHETIC_FIXTURE',1) from generate_series(10,12) n;
 insert into public.cleaning_template_versions(room_type_id,cleaning_kind,version,status,duration_minutes,photo_slots,published_at,created_by)
 select id,'additional',814,'published',30,private.flat_cleaning_photo_slots(),clock_timestamp(),pg_temp.fid(1)
 from public.room_types where code='premium';
@@ -102,8 +108,7 @@ select throws_ok($$select pg_temp.confirm(10,pg_temp.version(10),'field-blocked'
   'command rechecks current blockers independently of a prior resolution read');
 update public.room_operation_blocks set released_at=clock_timestamp(),released_by=pg_temp.fid(1),release_reason_code='SYNTHETIC_RELEASE',version=version+1
 where id=pg_temp.fid(501);
-insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at)
-values(pg_temp.fid(10),'mismatch',1,'SYNTHETIC_PIN_MISMATCH',pg_temp.fid(1),clock_timestamp());
+select pg_temp.record_pin(10,'mismatch','SYNTHETIC_PIN_MISMATCH',2);
 select ok((pg_temp.resolution(10)->'allowedActions') ? 'CONFIRM_FIELD_READINESS',
   'PIN readiness is independent of recording the current cleanliness observation');
 create temp table field_receipt as select pg_temp.version(10) version;
@@ -116,9 +121,13 @@ select is((select count(*) from public.audit_events where entity_id=pg_temp.fid(
   'one attributable observation is recorded');
 select is(pg_temp.resolution(10)->>'initialReadinessStatus','NOT_APPLICABLE','initial state is not relabelled by field confirmation');
 select is(pg_temp.resolution(10)->>'fieldReadinessStatus','CONFIRMED','new observation is exposed independently');
-select is(pg_temp.board(10)->>'allocation_ready','false','cleanliness observation cannot bypass a PIN block');
-insert into public.room_pin_sync_events(room_id,sync_status,pin_version,reason_code,actor_profile_id,effective_at)
-values(pg_temp.fid(10),'verified',1,'SYNTHETIC_PIN_VERIFIED',pg_temp.fid(1),clock_timestamp());
+-- A vacant room without an arriving reservation shows the independent PIN warning.
+select is(pg_temp.board(10)->>'pin_sync_status','mismatch','field confirmation preserves the vacant-room PIN status');
+select ok((pg_temp.board(10)->'detail_condition_codes') ? 'PIN_SYNC_WARNING',
+  'the vacant room continues to show its PIN warning without an arriving reservation');
+select ok((pg_temp.resolution(10)->'readinessReasonCodes') ? 'PIN_MISMATCH',
+  'field resolution continues to report the PIN mismatch after cleanliness confirmation');
+select pg_temp.record_pin(10,'verified','SYNTHETIC_PIN_VERIFIED',3);
 select is(pg_temp.board(10)->>'allocation_ready','true','current observation resolves only cleanliness readiness');
 select is((select inspection_ready from private.room_cleanliness_state(pg_temp.fid(10),clock_timestamp())),false,
   'the observation is never an inspection approval');
@@ -148,6 +157,14 @@ select throws_ok($$select pg_temp.confirm(10,pg_temp.version(10),'field-bypass-n
 select public.create_reservation_v2(pg_temp.fid(1),pg_temp.fid(711),pg_temp.fid(11),'long_stay',
   date_trunc('minute',clock_timestamp()),null,1,null,pg_temp.version(11),'field-next-use',repeat('3',64));
 select is(pg_temp.resolution(11)->>'fieldReadinessStatus','CONFIRMED','unentered reservation does not consume the observation');
+select pg_temp.record_pin(11,'mismatch','SYNTHETIC_ARRIVAL_PIN_MISMATCH',2);
+select is(pg_temp.board(11) #>> '{arrival,checkInReady}','false',
+  'confirmed cleanliness cannot make the arriving reservation eligible with a PIN mismatch');
+select is(pg_temp.board(11) #> '{arrival,reasonCodes}','["PIN_MISMATCH"]'::jsonb,
+  'the arrival projection reports the exact independent PIN blocker');
+select pg_temp.record_pin(11,'verified','SYNTHETIC_ARRIVAL_PIN_VERIFIED',3);
+select is(pg_temp.board(11) #>> '{arrival,checkInReady}','true',
+  'the arriving reservation becomes ready after the PIN is verified');
 update public.reservations set actual_check_in_at=clock_timestamp() where id=pg_temp.fid(711);
 select is(private.room_field_readiness_confirmed(pg_temp.fid(11),clock_timestamp()),false,'next actual use invalidates the prior observation');
 select throws_ok($$select pg_temp.confirm(11,pg_temp.version(11),'field-reuse-proof')$$,null,'ROOM_FIELD_READINESS_NOT_ELIGIBLE',
