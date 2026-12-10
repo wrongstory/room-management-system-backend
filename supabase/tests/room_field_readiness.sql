@@ -48,11 +48,23 @@ insert into public.cleaning_attempts(id,cleaning_target_id,assignment_id,maid_pr
 select pg_temp.fid(400+n),t.id,pg_temp.fid(300+n),pg_temp.fid(2),1,'scheduled',2,t.template_snapshot,
   t.room_type_snapshot||jsonb_build_object('roomId',t.room_id)
 from generate_series(10,11) n join public.cleaning_targets t on t.id=pg_temp.fid(100+n);
-update public.cleaning_attempts set status='in_progress',execution_version=execution_version+1,started_at=clock_timestamp()
-where id in(pg_temp.fid(410),pg_temp.fid(411));
-update public.cleaning_targets set status='in_progress' where id in(pg_temp.fid(110),pg_temp.fid(111));
-update public.cleaning_attempts set status='field_completed',execution_version=execution_version+1,
-  field_completed_at=statement_timestamp(),ended_at=statement_timestamp() where id in(pg_temp.fid(410),pg_temp.fid(411));
+-- One maid can complete work in both rooms, one attempt at a time.
+do $physical_work$
+declare n integer; completed_at timestamptz;
+begin
+  for n in 10..11 loop
+    update public.cleaning_attempts
+    set status='in_progress',execution_version=execution_version+1,started_at=clock_timestamp()
+    where id=pg_temp.fid(400+n);
+    update public.cleaning_targets set status='in_progress' where id=pg_temp.fid(100+n);
+    completed_at:=clock_timestamp();
+    update public.cleaning_attempts
+    set status='field_completed',execution_version=execution_version+1,
+      field_completed_at=completed_at,ended_at=completed_at
+    where id=pg_temp.fid(400+n);
+  end loop;
+end
+$physical_work$;
 do $$ declare n integer; p jsonb; begin
   for n in 10..11 loop
     p:=public.preview_room_ready_correction(pg_temp.fid(1),pg_temp.fid(201),pg_temp.fid(n));
