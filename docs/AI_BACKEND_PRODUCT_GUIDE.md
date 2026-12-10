@@ -839,7 +839,7 @@ DB에는 카드 색이나 최종 표시 문자열을 원본 상태로 저장하�
 - 통보 뒤라도 **시작 전**에는 관리자가 담당·순서·접근 시각을 바꾸거나 정해진 사유로 soft cancel할 수 있다. 이전 assignment/schedule snapshot과 notification revision을 보존하고 영향받은 당사자에게 변경 통보한다.
 - 메이드는 직접 취소·이관하지 못하지만 현장 완료 전 `담당 취소 요청`과 사유를 보낼 수 있다. 관리자 결정 전에는 기존 담당이 유지된다.
 - 시작 뒤에는 일반 배정 화면에서 담당·순서를 바꾸거나 취소하지 않는다. 즉시 중단·인계가 필요하면 기존 attempt를 `interrupted`로 종결하고 새 책임 구간을 만드는 별도 관리자 command를 사용한다. 현장 완료·업로드·검수 대기는 배정 취소 대상이 아니다.
-- 한 메이드는 하루에 여러 업무를 가질 수 있지만 동시에 `청소 중`인 attempt는 최대 한 건이다.
+- **[확정 — 2026-12-10, #706]** 메이드는 현재 통보된 본인 배정 중 실행 조건이 충족된 서로 다른 객실의 청소를 각각 시작하고 독립적으로 완료할 수 있다. 진행 중인 다른 객실은 본인 배정의 PIN 조회나 청소 시작 조건에 포함하지 않는다. 같은 객실의 기존 작업, 점유·퇴실·미퇴실 신고, 배정·수행 버전과 재시도 규칙은 유지한다. 구현 후보는 #706에서 검증한다.
 - 전날 미배정 업무는 같은 target ID와 최초 계획일을 유지해 다음 날 재배정한다. 통보된 미착수 업무는 #657에 따라 같은 담당과 순번을 유지한다.
 - 이미 시작한 미완료 업무는 새 attempt나 새 담당을 만들지 않고 같은 attempt·담당·사진 진행을 유지한다. 현장 완료 뒤 업로드/제출 대기와 검수 대기는 배정 이월에서 제외한다.
 - 실행 가능한 오늘 작업의 attempt exactly-once 활성화는 #28 소유다. #25/#26 저장·통보 자체는 attempt를 만들지 않는다. 내일 작업이나 아직 실제 checkout 전인 오늘 퇴실 계획은 대기하며, #28이 대상일·실제 checkout·current materialization·접근 가능 시각을 모두 확인한 뒤 같은 target·담당·순서·snapshot으로 활성화한다.
@@ -851,7 +851,7 @@ DB에는 카드 색이나 최종 표시 문자열을 원본 상태로 저장하�
 
 - Preview는 active business admin의 오늘/내일 계획 조회·계산이며, 기존 target/assignment/attempt/알림/outbox/audit/command receipt를 쓰지 않는다. 자동 저장·통보·attempt 활성화 API가 아니다. 확인·편집한 제안은 #25 draft 저장 → #26 commit/notify에서 최신 CAS/가능일/source를 다시 검증한다.
 - Preview는 confirmed duration policy가 없어도 `decisionReady=true`로 계산한다. 과거 `assignment_duration_policy_versions`와 template duration snapshot은 삭제하지 않지만 신규 판단 입력이나 fingerprint에 포함하지 않는다. 기존 GET은 deprecated read-only 이력 조회로 유지하고 confirmation mutation은 `ASSIGNMENT_DURATION_POLICY_RETIRED`로 거부한다.
-- 유효한 미배정 target만 새로 제안한다. 기존 draft/notified 업무는 담당·순서를 변경하지 않고 fee/route의 고정 부하로 반영한다. 실제 `in_progress` attempt가 있는 메이드도 같은 날 후속 순서의 계획 후보로 포함하되 남은 수행시간이나 종료시각을 추측하지 않는다. Preview·draft·통보는 두 청소의 동시 시작을 허용하지 않으며, 실제 시작은 기존 메이드별 `in_progress` 최대 1건 제약을 다시 검사한다. 일반 `inspection_reclean`은 원 메이드만 가능하지만 #264 수행 불가 확정으로 원 책임이 종료되면 기존 0원 target을 이관하지 않고 별도의 정상 유상 replacement target을 미배정으로 제안한다. planned checkout은 배정 계획에만 포함하며 materialization/현장 실행 경계는 #28이 계속 소유한다.
+- 유효한 미배정 target만 새로 제안한다. 기존 draft/notified 업무는 담당·순서를 변경하지 않고 fee/route의 고정 부하로 반영한다. 실제 `in_progress` attempt가 있는 메이드도 같은 날 후속 순서의 계획 후보로 포함하되 남은 수행시간이나 종료시각을 추측하지 않는다. Preview·draft·통보는 수행 권한을 발급하지 않으며, 실제 시작은 #706의 객실별 실행 조건을 확인한다. 일반 `inspection_reclean`은 원 메이드만 가능하지만 #264 수행 불가 확정으로 원 책임이 종료되면 기존 0원 target을 이관하지 않고 별도의 정상 유상 replacement target을 미배정으로 제안한다. planned checkout은 배정 계획에만 포함하며 materialization/현장 실행 경계는 #28이 계속 소유한다.
 - `availableFrom`과 `dueAt`은 원문 그대로 보존한다. 두 시각이 명시된 target만 그 실제 구간을 예약 점유와 비교하며 열린 `dueAt`에 가상 종료시각을 만들지 않는다. 실제 청소 수행시간은 `cleaning_attempts.started_at → field_completed_at`, 객실 turnaround는 실제 checkout 시각 → `field_completed_at`으로 사후 계산한다.
 - 비교는 배정 가능한 수 → 기본 청소요금 spread → 전체 편차와 기존/reclean 제약 → 동선 → 안정적인 target/maid 키 순서다. `previewSeed`는 응답 상관관계 호환 필드일 뿐 결정 결과나 fingerprint를 바꾸지 않는다. 제한된 탐색은 전역 최적해 증명이 아닌 휴리스틱이다.
 - 임의 근무시간·휴게시간·하루 최대 객실 수를 만들지 않는다. target/maid 자원 상한 초과는 부분 자동결정이 아니라 `ASSIGNMENT_PREVIEW_LIMIT_EXCEEDED`로 거부한다.
@@ -1125,7 +1125,7 @@ target, assignment, attempt, submission의 `room_id`, `maid_id`, revision이 서
 
 - 새 업무 배정은 즉시 막는다.
 - 정상 현장 완료 후 미제출인 업무에는 capability 발급 시각부터 최대 24시간, 동결된 assignment revision 범위에서 사진 업로드·검증·유효한 전체 제출을 허용할 수 있다.
-- 청소 진행 중 비활성화는 관리자가 `현재 한 건 마무리` 또는 `즉시 중단·인계`를 선택한다. 전자는 현재 in_progress 한 건만 허용하며 새 시작·다른 assignment는 금지한다. execution capability는 발급 후 2시간 hard expiry이고 field_completed 시 즉시 종료한다. 만료 후 수행 권한은 종료하며 관리자 handover가 필요하다.
+- 청소 진행 중 비활성화는 관리자가 `현재 한 건 마무리` 또는 `즉시 중단·인계`를 선택한다. 전자는 현재 in_progress 한 건만 허용하며 새 시작·다른 assignment는 금지한다. 실행 중인 객실이 여럿이면 관리자가 다른 건을 일반 인계하거나 메이드가 완료해 한 건만 남은 뒤 이 절차를 사용할 수 있다. execution capability는 발급 후 2시간 hard expiry이고 field_completed 시 즉시 종료한다. 만료 후 수행 권한은 종료하며 관리자 handover가 필요하다.
 - 즉시 중단·인계는 기존 attempt를 interrupted로 종결하고 execution capability를 회수하며 새 maid의 새 scheduled attempt를 만든다. 이전 maid의 complete·current attempt 재활성화는 금지한다.
 - 즉시 중단·인계된 이전 메이드에게는 증빙 업로드만 허용한다. current submission 생성, 검수, earning 연결은 금지한다.
 - 어떤 제한 capability도 일반 maid 권한이나 관리자 권한을 주지 않는다.

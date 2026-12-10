@@ -829,6 +829,7 @@ calendar 화면은 `from`과 `to`를 함께 strict RFC 3339 offset으로 보내�
 - [ ] duration 생략과 명시적 `null` 게시, 조회의 `null` 보존, 양수 기존 입력을 모두 검증한다.
 - [ ] duration 없는 게시 template으로 예약 생성이 성공하고 planned checkout target이 생성되는 흐름을 검증한다.
 - [ ] 같은 객실 동시 시작은 정확히 한 요청만 성공하고, 미해결 고객 미퇴실 사건 중에는 시작·완료·제출이 성공으로 표시되지 않는지 검증한다.
+- [ ] #706 운영 반영 후 A가 청소 중인 상태에서 현재 통보된 본인 배정 B·C의 PIN을 각각 조회하고 청소를 시작한다. 먼저 A를 완료해도 B·C는 진행 중이어야 한다. PIN은 기존 `POST /v1/rooms/{roomId}/pin/reveal`에 해당 `assignmentId`를, 시작은 기존 `POST /v1/attempts/{attemptId}/start-with-lease`에 해당 작업의 배정 ID와 최신 버전을 보낸다. 화면별 검증과 오류 처리도 객실·업무 단위로 적용한다.
 - [x] #165 독립 QA P0/P1=0 → `main` 병합 → production 56번째 migration → 승인 `main` exact source의 `api` 배포 → production OpenAPI nullable 의미 확인 → 네 template 게시 완료.
 - [x] 당시 v0.3.0 OpenAPI 109 paths / 117 operations에서 요청의 duration 생략·`null` 허용과 게시·조회 응답의 `null` 보존을 실제 운영 HTTP로 확인. 현재 정본은 v0.5.1 128 paths / 138 operations다.
 - [ ] 안전한 운영 fixture에서 예약 생성·동일 요청 replay·planned checkout target/snapshot을 확인. 현재는 `SKIPPED_WITH_REASON=NO_SAFE_PRODUCTION_MUTATION_FIXTURE`다.
