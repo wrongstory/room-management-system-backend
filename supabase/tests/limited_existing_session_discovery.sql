@@ -67,6 +67,7 @@ insert into limited_session_caller_extensions values
 -- Exact approved later callers (130/137/141/143), never a name/count wildcard.
 insert into limited_session_caller_extensions values
   ('public.get_room_board_arrival_projection(uuid,uuid,date,uuid)','public.get_room_board_arrival_projection','snapshot','s','service-only'),
+  ('public.get_reservation_detail_with_review(uuid,uuid,uuid)','public.get_reservation_detail_with_review','snapshot','s','service-only'),
   ('private.assert_operation_http_identity(jsonb,uuid,uuid,text)','private.assert_operation_http_identity','fresh','v','owner-only'),
   ('public.acquire_operation_lifecycle_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)','public.acquire_operation_lifecycle_admission','fresh','v','service-only'),
   ('public.acquire_operation_offline_resolution_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)','public.acquire_operation_offline_resolution_admission','fresh','v','service-only'),
@@ -74,6 +75,10 @@ insert into limited_session_caller_extensions values
 -- #678 adds one service-only write with a fresh administrator session check.
 insert into limited_session_caller_extensions values
   ('public.confirm_room_initial_readiness(uuid,uuid,uuid,bigint,boolean,text,text)','public.confirm_room_initial_readiness','fresh','v','service-only');
+-- Audited physical-readiness recovery adds only these two fresh service-only calls.
+insert into limited_session_caller_extensions values
+  ('public.get_room_readiness_resolution(uuid,uuid,uuid)','public.get_room_readiness_resolution','fresh','v','service-only'),
+  ('public.confirm_room_field_readiness(uuid,uuid,uuid,bigint,boolean,text,text)','public.confirm_room_field_readiness','fresh','v','service-only');
 -- 177/178 add these exact service-only administrator writes.
 insert into limited_session_caller_extensions values
   ('public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)','public.resolve_inspection_reclean_recovery','fresh','v','service-only'),
@@ -123,6 +128,7 @@ select ok(coalesce((select p.prokind='f' and l.lanname='plpgsql' and p.provolati
         'public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)',
         'public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)') then 3
       when e.signature in (
+        'public.confirm_room_field_readiness(uuid,uuid,uuid,bigint,boolean,text,text)',
         'public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)',
         'public.preview_room_ready_correction(uuid,uuid,uuid,text)',
         'public.acquire_operation_lifecycle_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)',

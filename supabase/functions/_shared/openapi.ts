@@ -1104,7 +1104,8 @@ const reservationProperties = {
   checkOutAt: {
     type: ["string", "null"],
     format: "date-time",
-    description: "standard에서는 필수 시각, 종료 미정 long_stay에서는 null",
+    description:
+      "standard/day_use에서는 필수 시각, 종료 미정 long_stay에서는 null",
   },
   guestCount: { type: "integer", minimum: 1 },
   status: { $ref: "#/components/schemas/ReservationStatus" },
@@ -6316,7 +6317,7 @@ export const openApiDocument = {
         operationId: "createReservation",
         summary: "예약 생성",
         description:
-          "active business admin이 객실 일정을 생성합니다. standard는 checkOutAt이 필수이고 long_stay는 null인 종료 미정 예약을 허용합니다. 종료 미정 예약은 checkInAt 이후 객실을 무기한 점유하지만 checkout 의무·청소 target은 종료 확정 또는 수동 퇴실 전까지 만들지 않습니다. expectedRoomVersion은 객실 CAS 값이며 guestName은 Edge에서 AES-256-GCM으로 암호화되고 명령 응답에 돌려주지 않습니다.",
+          "active business admin이 객실 일정을 생성합니다. standard는 최소 1박이며 day_use는 같은 한국 날짜에서 checkOutAt > checkInAt인 대실입니다. 두 유형 모두 checkOutAt은 필수이고 고정 이용시간·최소 시간 조건을 두지 않습니다. long_stay는 null인 종료 미정 예약을 허용합니다. 종료 미정 예약은 checkInAt 이후 객실을 무기한 점유하지만 checkout 의무·청소 target은 종료 확정 또는 수동 퇴실 전까지 만들지 않습니다. expectedRoomVersion은 객실 CAS 값이며 guestName은 Edge에서 AES-256-GCM으로 암호화되고 명령 응답에 돌려주지 않습니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         parameters: [idempotencyHeader],
@@ -6330,7 +6331,7 @@ export const openApiDocument = {
         operationId: "previewReservationBookability",
         summary: "임의 기간 객실 예약 가능성 미리보기",
         description:
-          "비밀번호 변경을 완료한 active business admin 전용 read-only preview입니다. standard는 미래 [checkInAt,checkOutAt) 구간을, checkOutAt=null인 long_stay는 checkInAt 이후 무기한 점유 구간을 canonical stay-segment overlap과 create/change 운영 차단 축으로 계산합니다. guestCount 생략/null은 임의 기본값 없이 인원 상한 필터를 적용하지 않고, 양의 정수일 때만 최신 객실 유형 최대 인원을 검사합니다. PIN mismatch/unconfigured는 evaluatedAt에 실제 current check-in pending인 경우에만 checkInReady와 reasonCodes에 나타나며 intervalBookable을 바꾸지 않습니다. excludeReservationId 생략/null은 무제외이고, UUID는 존재하고 아직 체크인하지 않은 active 예약 하나만 정확히 제외합니다. 이 결과는 commit 성공 보장이 아니며 create/change transaction이 최종 overlap·인원 상한 권위입니다.",
+          "비밀번호 변경을 완료한 active business admin 전용 read-only preview입니다. standard와 day_use는 실제 [checkInAt,checkOutAt) 구간을, checkOutAt=null인 long_stay는 checkInAt 이후 무기한 점유 구간을 canonical stay-segment overlap과 create/change 운영 차단 축으로 계산합니다. guestCount 생략/null은 임의 기본값 없이 인원 상한 필터를 적용하지 않고, 양의 정수일 때만 최신 객실 유형 최대 인원을 검사합니다. PIN mismatch/unconfigured는 evaluatedAt에 실제 current check-in pending인 경우에만 checkInReady와 reasonCodes에 나타나며 intervalBookable을 바꾸지 않습니다. excludeReservationId 생략/null은 무제외이고, UUID는 존재하고 아직 체크인하지 않은 active 예약 하나만 정확히 제외합니다. 이 결과는 commit 성공 보장이 아니며 create/change transaction이 최종 overlap·인원 상한 권위입니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         requestBody: {
@@ -6862,6 +6863,57 @@ export const openApiDocument = {
           "404": errorResponse,
           "500": errorResponse,
         },
+      },
+    },
+    "/v1/rooms/{roomId}/readiness-resolution": {
+      get: {
+        tags: ["Rooms"],
+        operationId: "getRoomReadinessResolution",
+        summary: "현재 객실 입실 준비 해결 경로 조회",
+        description:
+          "active admin 전용 현재 시점 조회입니다. 청소 작업 여부와 준비 증명을 구분합니다. 과거 취소된 field_completed는 검수 승인이 아니므로 initialReadinessStatus가 NOT_APPLICABLE로 유지됩니다. 정확한 정상화 감사 근거가 있고 이후 사용·작업이 없으면 fieldReadinessStatus=NEEDS_CONFIRMATION 및 CONFIRM_FIELD_READINESS를 반환합니다. 추가 청소가 필요하면 CREATE_ADDITIONAL_CLEANING_REQUEST에 따라 기존 POST /v1/reservations/cleaning-requests에 cleaningKind=additional을 사용합니다. allowedActions는 조회 시점 안내이며 각 명령이 현재 버전·점유·작업·시간 겹침을 다시 검증합니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        "x-release-status": "candidate",
+        parameters: [roomIdParameter()],
+        responses: {
+          "200": {
+            description: "현재 객실 준비 판정 및 허용 업무",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["resolution"],
+                  properties: {
+                    resolution: {
+                      $ref: "#/components/schemas/RoomReadinessResolution",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": errorResponse,
+          "401": errorResponse,
+          "403": errorResponse,
+          "404": errorResponse,
+          "500": errorResponse,
+        },
+      },
+    },
+    "/v1/rooms/{roomId}/readiness/confirm": {
+      post: {
+        ...roomMutationOperation(
+          "confirmRoomFieldReadiness",
+          "감사된 정상화 이후 현재 현장 입실 준비 확인",
+          "RoomFieldReadinessRequest",
+          "confirmation",
+          200,
+          "CONFIRM_FIELD_READINESS가 허용된 공실에 대해 관리자가 지금 현장 준비를 확인한 사실을 기록합니다. 과거 취소 이력과 수행·제출·검수·급여는 보존하며 승인이나 수당을 만들지 않습니다. PIN 미등록·불일치는 현장 청결 확인과 독립이며 확인 후에도 PIN 입실 차단은 유지합니다. 현장 차단 사유가 있으면 ROOM_FIELD_READINESS_BLOCKED, 적용 조건이 바뀌면 ROOM_FIELD_READINESS_NOT_ELIGIBLE, 버전이 바뀌면 STALE_VERSION입니다. 새 실제 이용·청소 작업은 이 근거를 무효화합니다. 성공 후 readiness-resolution과 객실/예약을 다시 조회하세요.",
+        ),
+        "x-release-status": "candidate",
       },
     },
     "/v1/rooms/{roomId}/initial-readiness/confirm": {
@@ -9736,6 +9788,8 @@ export const openApiDocument = {
             "INVALID_GUEST_COUNT",
             "INVALID_RESERVATION_SCHEDULE",
             "STANDARD_RESERVATION_REQUIRES_END",
+            "DAY_USE_RESERVATION_REQUIRES_END",
+            "DAY_USE_DATE_MISMATCH",
             "RESERVATION_TYPE_IMMUTABLE",
             "RESERVATION_END_IMMUTABLE",
             "BOOKABILITY_RANGE_TOO_LARGE",
@@ -9951,6 +10005,10 @@ export const openApiDocument = {
             "ROOM_INITIAL_READINESS_INVALID_INPUT",
             "ROOM_INITIAL_READINESS_NOT_ELIGIBLE",
             "ROOM_INITIAL_READINESS_RESPONSE_INVALID",
+            "ROOM_FIELD_READINESS_INVALID_INPUT",
+            "ROOM_FIELD_READINESS_NOT_ELIGIBLE",
+            "ROOM_FIELD_READINESS_BLOCKED",
+            "ROOM_FIELD_READINESS_RESPONSE_INVALID",
           ]),
         ],
       },
@@ -12446,12 +12504,12 @@ export const openApiDocument = {
           isEarlyCheckIn: {
             type: ["boolean", "null"],
             description:
-              "nextArrivalKind=check_in의 예정 nextCheckInAt이 KST 16:00보다 빠른지 표시합니다. room_move 또는 근거 없음은 null입니다.",
+              "nextArrivalKind=check_in의 예정 nextCheckInAt이 KST 16:00보다 빠른지 표시합니다. 신규 캡처에서 다음 예약이 day_use이면 false이며 room_move 또는 근거 없음은 null입니다. 기존 불변 snapshot은 재계산하지 않습니다.",
           },
           isLateCheckout: {
             type: ["boolean", "null"],
             description:
-              "연결 source 예약의 예정 plannedCheckoutAt이 KST 11:00보다 늦은지 표시합니다. 청소 종류로 제한하지 않으며 room_move/해당 근거 없음은 null입니다.",
+              "연결 source 예약의 예정 plannedCheckoutAt이 KST 11:00보다 늦은지 표시합니다. 신규 캡처에서 source 예약이 day_use이면 false입니다. 청소 종류로 제한하지 않으며 room_move/해당 근거 없음은 null입니다. 기존 불변 snapshot은 재계산하지 않습니다.",
           },
           isScheduleUpdated: {
             type: "boolean",
@@ -13156,9 +13214,9 @@ export const openApiDocument = {
       },
       ReservationType: {
         type: "string",
-        enum: ["standard", "long_stay"],
+        enum: ["standard", "long_stay", "day_use"],
         description:
-          "standard는 checkOutAt 필수, long_stay는 확정 종료 또는 null을 허용합니다. 생성 후 변경할 수 없습니다.",
+          "standard는 최소 1박, day_use는 같은 한국 날짜의 입실보다 뒤인 퇴실 시각을 요구합니다. 고정 이용시간·최소 시간은 없으며 기존 분 단위 정밀도를 유지합니다. long_stay는 확정 종료 또는 null을 허용합니다. 생성 후 유형을 변경할 수 없습니다.",
       },
       Reservation: {
         type: "object",
@@ -13180,6 +13238,33 @@ export const openApiDocument = {
             maxLength: 80,
             description:
               "암호화 보존 기간 내의 고객명. active business admin 단건 조회에서만 복호화됩니다.",
+          },
+          transitionReview: {
+            type: "object",
+            additionalProperties: false,
+            required: ["checkInReasonCodes", "checkoutReasonCode"],
+            properties: {
+              checkInReasonCodes: {
+                type: "array",
+                items: {
+                  type: "string",
+                  enum: [
+                    "OCCUPANCY_CORRECTION_REQUIRES_REVIEW",
+                    "STAY_SEGMENT_REQUIRES_REVIEW",
+                  ],
+                },
+              },
+              checkoutReasonCode: {
+                type: ["string", "null"],
+                enum: [
+                  "DAY_USE_ACTUAL_ARRIVAL_REQUIRED",
+                  "CHECKOUT_REQUIRES_REVIEW",
+                  null,
+                ],
+              },
+            },
+            description:
+              "현재 실제 입퇴실 사실을 검토해야 자동 처리를 재개할 수 있는 예약입니다. 관리자 읽기 전용 안내입니다.",
           },
         },
       },
@@ -13277,6 +13362,47 @@ export const openApiDocument = {
           },
         },
       },
+      ReservationBookabilityDayUsePreviewRequest: {
+        type: "object",
+        additionalProperties: false,
+        description:
+          "같은 한국 날짜에서 checkOutAt > checkInAt인 대실. 분 단위이며 고정 이용시간·최소 시간 조건은 없습니다.",
+        required: ["reservationType", "checkInAt", "checkOutAt"],
+        properties: {
+          reservationType: { type: "string", const: "day_use" },
+          checkInAt: {
+            type: "string",
+            format: "date-time",
+            description: "예약 구간 시작(포함), 분 단위 RFC 3339",
+          },
+          checkOutAt: {
+            type: "string",
+            format: "date-time",
+            description:
+              "예약 구간 종료(미포함). day_use는 같은 한국 날짜의 입실보다 뒤인 퇴실 시각이 필요함",
+          },
+          guestCount: {
+            type: ["integer", "null"],
+            minimum: 1,
+            description:
+              "선택값. 생략/null이면 인원 상한을 적용하지 않고 기간 가용성만 판정하며, 양의 정수이면 객실 유형 최대 인원을 함께 검사함",
+          },
+          excludeReservationId: {
+            type: ["string", "null"],
+            format: "uuid",
+            description:
+              "자기 예약 변경 preview에서만 사용하는 active·체크인 전 예약 ID",
+          },
+          roomTypeIds: {
+            type: "array",
+            minItems: 0,
+            maxItems: 20,
+            uniqueItems: true,
+            items: { type: "string", format: "uuid" },
+            description: "생략하거나 빈 배열이면 모든 객실 유형",
+          },
+        },
+      },
       ReservationBookabilityLongStayPreviewRequest: {
         type: "object",
         additionalProperties: false,
@@ -13323,6 +13449,10 @@ export const openApiDocument = {
           },
           {
             $ref:
+              "#/components/schemas/ReservationBookabilityDayUsePreviewRequest",
+          },
+          {
+            $ref:
               "#/components/schemas/ReservationBookabilityLongStayPreviewRequest",
           },
         ],
@@ -13331,6 +13461,8 @@ export const openApiDocument = {
           mapping: {
             standard:
               "#/components/schemas/ReservationBookabilityStandardPreviewRequest",
+            day_use:
+              "#/components/schemas/ReservationBookabilityDayUsePreviewRequest",
             long_stay:
               "#/components/schemas/ReservationBookabilityLongStayPreviewRequest",
           },
@@ -13444,6 +13576,29 @@ export const openApiDocument = {
           expectedRoomVersion: { type: "integer", minimum: 1 },
         },
       },
+      ReservationDayUseCreateRequest: {
+        type: "object",
+        additionalProperties: false,
+        description:
+          "같은 한국 날짜에서 checkOutAt > checkInAt인 대실. 분 단위이며 고정 이용시간·최소 시간 조건은 없습니다.",
+        required: [
+          "roomId",
+          "reservationType",
+          "checkInAt",
+          "checkOutAt",
+          "guestCount",
+          "expectedRoomVersion",
+        ],
+        properties: {
+          roomId: { type: "string", format: "uuid" },
+          reservationType: { type: "string", const: "day_use" },
+          checkInAt: { type: "string", format: "date-time" },
+          checkOutAt: { type: "string", format: "date-time" },
+          guestCount: { type: "integer", minimum: 1 },
+          guestName: { type: ["string", "null"], minLength: 1, maxLength: 80 },
+          expectedRoomVersion: { type: "integer", minimum: 1 },
+        },
+      },
       ReservationLongStayCreateRequest: {
         type: "object",
         additionalProperties: false,
@@ -13468,12 +13623,14 @@ export const openApiDocument = {
       ReservationCreateRequest: {
         oneOf: [
           { $ref: "#/components/schemas/ReservationStandardCreateRequest" },
+          { $ref: "#/components/schemas/ReservationDayUseCreateRequest" },
           { $ref: "#/components/schemas/ReservationLongStayCreateRequest" },
         ],
         discriminator: {
           propertyName: "reservationType",
           mapping: {
             standard: "#/components/schemas/ReservationStandardCreateRequest",
+            day_use: "#/components/schemas/ReservationDayUseCreateRequest",
             long_stay: "#/components/schemas/ReservationLongStayCreateRequest",
           },
         },
@@ -13493,6 +13650,36 @@ export const openApiDocument = {
         properties: {
           roomId: { type: "string", format: "uuid" },
           reservationType: { type: "string", const: "standard" },
+          checkInAt: { type: "string", format: "date-time" },
+          checkOutAt: { type: "string", format: "date-time" },
+          guestCount: { type: "integer", minimum: 1 },
+          guestName: {
+            type: ["string", "null"],
+            minLength: 1,
+            maxLength: 80,
+            description: "생략하면 유지, null이면 삭제, 문자열이면 재암호화",
+          },
+          expectedVersion: { type: "integer", minimum: 1 },
+          reasonCode: { $ref: "#/components/schemas/ReasonCode" },
+        },
+      },
+      ReservationDayUseChangeRequest: {
+        type: "object",
+        additionalProperties: false,
+        description:
+          "같은 한국 날짜에서 checkOutAt > checkInAt인 대실. 분 단위이며 고정 이용시간·최소 시간 조건은 없습니다.",
+        required: [
+          "roomId",
+          "reservationType",
+          "checkInAt",
+          "checkOutAt",
+          "guestCount",
+          "expectedVersion",
+          "reasonCode",
+        ],
+        properties: {
+          roomId: { type: "string", format: "uuid" },
+          reservationType: { type: "string", const: "day_use" },
           checkInAt: { type: "string", format: "date-time" },
           checkOutAt: { type: "string", format: "date-time" },
           guestCount: { type: "integer", minimum: 1 },
@@ -13537,12 +13724,14 @@ export const openApiDocument = {
       ReservationChangeRequest: {
         oneOf: [
           { $ref: "#/components/schemas/ReservationStandardChangeRequest" },
+          { $ref: "#/components/schemas/ReservationDayUseChangeRequest" },
           { $ref: "#/components/schemas/ReservationLongStayChangeRequest" },
         ],
         discriminator: {
           propertyName: "reservationType",
           mapping: {
             standard: "#/components/schemas/ReservationStandardChangeRequest",
+            day_use: "#/components/schemas/ReservationDayUseChangeRequest",
             long_stay: "#/components/schemas/ReservationLongStayChangeRequest",
           },
         },
@@ -13925,6 +14114,12 @@ export const openApiDocument = {
           checkedInCount: { type: "integer", minimum: 0 },
           checkedOutCount: { type: "integer", minimum: 0 },
           blockedCheckInCount: { type: "integer", minimum: 0 },
+          blockedCheckoutCount: {
+            type: "integer",
+            minimum: 0,
+            description:
+              "점유 정정 또는 종료된 체류 구간으로 자동 퇴실을 보류한 예약 수. 명시적 실제 입퇴실 확인이 필요합니다.",
+          },
           purgedGuestNameCount: { type: "integer", minimum: 0 },
         },
       },
@@ -14013,6 +14208,8 @@ export const openApiDocument = {
       RoomReadinessReasonCode: {
         type: "string",
         enum: [
+          "OCCUPANCY_CORRECTION_REQUIRES_REVIEW",
+          "STAY_SEGMENT_REQUIRES_REVIEW",
           "CANDLE_PRESENT",
           "OPERATION_BLOCKED",
           "ROOM_ISSUE_BLOCKED",
@@ -14614,6 +14811,97 @@ export const openApiDocument = {
           effectiveAt: { type: "string", format: "date-time" },
         },
       },
+      RoomReadinessResolution: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "roomId",
+          "roomStateVersion",
+          "evaluatedAt",
+          "initialReadinessStatus",
+          "fieldReadinessStatus",
+          "readinessReasonCodes",
+          "allowedActions",
+          "activeCleaningTargetIds",
+        ],
+        properties: {
+          roomId: { type: "string", format: "uuid" },
+          roomStateVersion: {
+            type: "integer",
+            minimum: 1,
+            maximum: 9007199254740990,
+          },
+          evaluatedAt: { type: "string", format: "date-time" },
+          initialReadinessStatus: {
+            type: "string",
+            enum: [
+              "FIRST_USE_READY",
+              "NEEDS_CONFIRMATION",
+              "CONFIRMED",
+              "NOT_APPLICABLE",
+            ],
+          },
+          fieldReadinessStatus: {
+            type: "string",
+            enum: ["NOT_APPLICABLE", "NEEDS_CONFIRMATION", "CONFIRMED"],
+          },
+          readinessReasonCodes: {
+            type: "array",
+            maxItems: 100,
+            uniqueItems: true,
+            items: { type: "string", pattern: "^[A-Z][A-Z0-9_]{1,79}$" },
+          },
+          allowedActions: {
+            type: "array",
+            maxItems: 100,
+            uniqueItems: true,
+            items: {
+              type: "string",
+              enum: [
+                "CONFIRM_INITIAL_READINESS",
+                "CONFIRM_FIELD_READINESS",
+                "CREATE_ADDITIONAL_CLEANING_REQUEST",
+                "PROCESS_ACTIVE_CLEANING",
+                "RESOLVE_ROOM_BLOCKS",
+                "REVIEW_CLEANING_HISTORY",
+              ],
+            },
+          },
+          activeCleaningTargetIds: {
+            type: "array",
+            maxItems: 100,
+            uniqueItems: true,
+            items: { type: "string", format: "uuid" },
+          },
+        },
+      },
+      RoomFieldReadinessRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expectedRoomVersion", "confirmed"],
+        properties: {
+          expectedRoomVersion: {
+            type: "integer",
+            minimum: 1,
+            maximum: 9007199254740990,
+          },
+          confirmed: { type: "boolean", const: true },
+        },
+      },
+      RoomFieldReadinessReceipt: {
+        type: "object",
+        additionalProperties: false,
+        required: ["roomId", "roomStateVersion", "confirmedAt"],
+        properties: {
+          roomId: { type: "string", format: "uuid" },
+          roomStateVersion: {
+            type: "integer",
+            minimum: 1,
+            maximum: 9007199254740991,
+          },
+          confirmedAt: { type: "string", format: "date-time" },
+        },
+      },
       RoomInitialReadinessRequest: {
         type: "object",
         additionalProperties: false,
@@ -14695,10 +14983,29 @@ export const openApiDocument = {
                 "PIN_MISMATCH",
                 "CHECKOUT_NOT_COMPLETED",
                 "ROOM_INACTIVE",
+                "OCCUPANCY_CORRECTION_REQUIRES_REVIEW",
+                "STAY_SEGMENT_REQUIRES_REVIEW",
               ],
             },
           },
           actualCheckInAt: { type: ["string", "null"], format: "date-time" },
+          actualCheckInSource: {
+            type: ["string", "null"],
+            enum: [
+              "OPERATOR_CONFIRMED",
+              "SCHEDULER_PROCESSING_TIME",
+              "LEGACY_UNVERIFIED",
+              null,
+            ],
+            description:
+              "입실 시각의 근거. 자동 처리 시각은 손님의 실제 도착을 확인한 시각이 아닙니다. 구버전 DB 응답에는 생략될 수 있습니다.",
+          },
+          actualCheckInRecordedAt: {
+            type: ["string", "null"],
+            format: "date-time",
+            description:
+              "해당 입실 시각의 확인 또는 자동 처리 기록이 저장된 시각. 예약 등록 시각 recordedAt과 구분합니다.",
+          },
           recordedAt: {
             type: ["string", "null"],
             format: "date-time",
@@ -15397,6 +15704,7 @@ export const openApiDocument = {
       RoomEventType: {
         type: "string",
         enum: [
+          "room.field_readiness_confirmed",
           "room.ready_corrected",
           "room.master_data_changed",
           "room.create_block",
@@ -15420,6 +15728,7 @@ export const openApiDocument = {
         additionalProperties: false,
         properties: {
           roomStateVersion: { type: "integer", minimum: 1 },
+          confirmedAt: { type: "string", format: "date-time" },
           cancelledCleaningCount: { type: "integer", minimum: 0, maximum: 100 },
           releasedOperationBlockCount: {
             type: "integer",
@@ -17593,7 +17902,9 @@ function roomMutationOperation(
   const responseSchema = responseKey === "room"
     ? "#/components/schemas/RoomProjection"
     : responseKey === "confirmation"
-    ? "#/components/schemas/RoomInitialReadinessReceipt"
+    ? operationId === "confirmRoomFieldReadiness"
+      ? "#/components/schemas/RoomFieldReadinessReceipt"
+      : "#/components/schemas/RoomInitialReadinessReceipt"
     : responseKey === "correction"
     ? "#/components/schemas/RoomOccupancyCorrection"
     : responseKey === "statusOverride"

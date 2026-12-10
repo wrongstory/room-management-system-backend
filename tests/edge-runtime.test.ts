@@ -269,7 +269,7 @@ describe('Supabase Edge runtime PoC contract', () => {
     expect(api).toContain('path === "/v1/developer/diagnostics"');
     expect(api).toContain('requireDeveloper(actor)');
     expect(developerApi).toMatch(
-      /expectedMigrationName\s*=\s*["']inspection_reclean_assigned_replacement["']/
+      /expectedMigrationName\s*=\s*["']operator_confirmed_assignment_schedule_evidence["']/
     );
     expect(developerApi).toContain('secretConfigurationAllowlist');
     expect(developerApi).not.toMatch(/Object\.(?:keys|entries)\(Deno\.env/);
@@ -464,7 +464,7 @@ describe('Supabase Edge runtime PoC contract', () => {
       'list_reservations',
       'list_reservations_page',
       'preview_reservation_bookability',
-      'get_reservation_detail',
+      'get_reservation_detail_with_review',
       'create_reservation_v2',
       'change_reservation_v2',
       'cancel_reservation',

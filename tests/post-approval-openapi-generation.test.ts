@@ -62,8 +62,10 @@ describe('#336 data-only registered source OpenAPI generation', () => {
     expect(postApprovalOpenApiErrorCodes).toContain('PHOTO_UPLOAD_FENCE_CONFLICT');
     expect(new Set(postApprovalOpenApiErrorCodes).size).toBe(postApprovalOpenApiErrorCodes.length);
     const globalCodes = openApiDocument.components.schemas.ErrorCode.enum;
-    expect(globalCodes).toHaveLength(395);
-    expect(new Set(globalCodes).size).toBe(395);
+    // Day-use contributes two codes; field-readiness publishes its four
+    // input/eligibility/block/response codes in the shared error contract.
+    expect(globalCodes).toHaveLength(401);
+    expect(new Set(globalCodes).size).toBe(401);
     expect(globalCodes).toContain('ATTEMPT_SUMMARY_QUERY_FAILED');
     expect(globalCodes).toContain('INVALID_COMPLAINT_SOURCE_QUERY');
     expect(globalCodes).toContain('COMPLAINT_SOURCE_NOT_INSPECTED');
@@ -71,12 +73,14 @@ describe('#336 data-only registered source OpenAPI generation', () => {
     expect(globalCodes).toContain('DEVELOPER_ROOM_CATALOG_FAILED');
     expect(globalCodes).toContain('ASSIGNMENT_INSTRUCTION_INVALID');
     expect(globalCodes).toContain('AUTH_CONTEXT_UNAVAILABLE');
+    expect(globalCodes).toContain('DAY_USE_RESERVATION_REQUIRES_END');
+    expect(globalCodes).toContain('DAY_USE_DATE_MISMATCH');
     for (const code of postApprovalOpenApiErrorCodes) expect(globalCodes).toContain(code);
-    expect(Object.keys(openApiDocument.paths)).toHaveLength(180);
+    expect(Object.keys(openApiDocument.paths)).toHaveLength(182);
     const globalOperations = Object.values(openApiDocument.paths).flatMap(item => Object.values(item))
       .filter((value): value is { operationId: string } => Boolean(value && typeof value === 'object' && 'operationId' in value));
-    expect(globalOperations).toHaveLength(196);
-    expect(new Set(globalOperations.map(value => value.operationId)).size).toBe(196);
+    expect(globalOperations).toHaveLength(198);
+    expect(new Set(globalOperations.map(value => value.operationId)).size).toBe(198);
   });
   it('retains binary MIME/size, CAS headers and independent administrator-only handover', () => {
     const values = Object.values(postApprovalOpenApiFragment.paths).flatMap(item => Object.values(item));

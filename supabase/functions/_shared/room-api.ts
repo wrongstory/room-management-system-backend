@@ -7,6 +7,13 @@ import {
   type RoomInitialReadinessStatus,
 } from "../../../src/modules/rooms/room-initial-readiness-contract.ts";
 import {
+  parseRoomFieldReadinessEventSummary,
+  parseRoomFieldReadinessInput,
+  parseRoomFieldReadinessReceipt,
+  parseRoomReadinessResolution,
+  roomFieldReadinessErrors,
+} from "../../../src/modules/rooms/room-field-readiness-contract.ts";
+import {
   feeRoomTypeId,
   parseRoomTypeFeeInput,
   parseRoomTypeFeeResult,
@@ -86,6 +93,8 @@ export type RoomBlockingReasonCode =
   | "DATA_UNCONFIRMED";
 export type RoomReadinessReasonCode =
   | RoomBlockingReasonCode
+  | "OCCUPANCY_CORRECTION_REQUIRES_REVIEW"
+  | "STAY_SEGMENT_REQUIRES_REVIEW"
   | "CLEANING_REQUIRED"
   | "PIN_MISMATCH"
   | "PIN_UNCONFIGURED";
@@ -511,7 +520,11 @@ async function requestHash(value: unknown): Promise<string> {
 export function roomDatabaseError(
   error: { message?: string } | null,
 ): EdgeError {
-  const correctionError = [...roomReadyErrors, ...roomInitialReadinessErrors]
+  const correctionError = [
+    ...roomReadyErrors,
+    ...roomInitialReadinessErrors,
+    ...roomFieldReadinessErrors,
+  ]
     .find(([code]) => error?.message?.includes(code));
   if (correctionError) {
     return new EdgeError(
@@ -1361,6 +1374,7 @@ const roomCommandSummaryFields = new Set([
 ]);
 const occupancySummaryFields = new Set(["occupiedBefore", "occupiedAfter"]);
 const roomEventCategoryByType = new Map<string, string>([
+  ["room.field_readiness_confirmed", "room_configuration"],
   ["room.ready_corrected", "room_configuration"],
   ["room.master_data_changed", "room_configuration"],
   ["room.create_block", "room_block"],
@@ -1384,6 +1398,20 @@ function safeRoomEventSummary(
   source: "room_command" | "occupancy",
   eventType: string,
 ): Record<string, unknown> {
+  if (eventType === "room.field_readiness_confirmed") {
+    if (source !== "room_command") {
+      throw new EdgeError(
+        500,
+        "ROOM_PROJECTION_INVALID",
+        "객실 이벤트 source가 올바르지 않습니다.",
+      );
+    }
+    try {
+      return parseRoomFieldReadinessEventSummary(value);
+    } catch (error) {
+      throw roomDatabaseError(error as Error);
+    }
+  }
   if (eventType === "room.ready_corrected") {
     if (source !== "room_command") {
       throw new EdgeError(
@@ -1739,6 +1767,77 @@ function roomReadyContractEdgeError(error: unknown): unknown {
     );
   }
   return error;
+}
+
+export async function getRoomReadinessResolution(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+  rawRoomId: string,
+) {
+  requireRoomAdmin(actor);
+  const roomId = uuidValue(rawRoomId, "roomId").toLowerCase();
+  try {
+    if (new URL(request.url).search) {
+      throw new Error("ROOM_FIELD_READINESS_INVALID_INPUT");
+    }
+    const { data, error } = await clients.admin.rpc(
+      "get_room_readiness_resolution",
+      {
+        p_actor_profile_id: actor.profileId,
+        p_session_id: verifiedRequestSessionId(request),
+        p_room_id: roomId,
+      },
+    );
+    if (error) throw roomDatabaseError(error);
+    return parseRoomReadinessResolution(data, roomId);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      roomFieldReadinessErrors.some(([code]) => code === error.message)
+    ) throw roomDatabaseError(error);
+    throw error;
+  }
+}
+
+export async function confirmRoomFieldReadiness(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+  rawRoomId: string,
+) {
+  requireRoomAdmin(actor);
+  const roomId = uuidValue(rawRoomId, "roomId").toLowerCase();
+  try {
+    if (new URL(request.url).search) {
+      throw new Error("ROOM_FIELD_READINESS_INVALID_INPUT");
+    }
+    const body = parseRoomFieldReadinessInput(await readJsonBody(request));
+    const { data, error } = await clients.admin.rpc(
+      "confirm_room_field_readiness",
+      {
+        p_actor_profile_id: actor.profileId,
+        p_session_id: verifiedRequestSessionId(request),
+        p_room_id: roomId,
+        p_expected_room_version: body.expectedRoomVersion,
+        p_confirmed: body.confirmed,
+        p_idempotency_key: idempotencyKey(request),
+        p_request_hash: await requestHash({ roomId, ...body }),
+      },
+    );
+    if (error) throw roomDatabaseError(error);
+    return parseRoomFieldReadinessReceipt(
+      data,
+      roomId,
+      body.expectedRoomVersion,
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      roomFieldReadinessErrors.some(([code]) => code === error.message)
+    ) throw roomDatabaseError(error);
+    throw error;
+  }
 }
 
 export async function confirmRoomInitialReadiness(

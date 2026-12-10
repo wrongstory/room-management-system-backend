@@ -10,6 +10,13 @@ export interface RoomArrival {
   reasonCodes: string[] | null;
   actualCheckInAt: string | null;
   recordedAt: string | null;
+  /** Present after the arrival-evidence migration; processing time is not physical proof. */
+  actualCheckInSource?:
+    | "OPERATOR_CONFIRMED"
+    | "SCHEDULER_PROCESSING_TIME"
+    | "LEGACY_UNVERIFIED"
+    | null;
+  actualCheckInRecordedAt?: string | null;
 }
 
 const statuses = new Set([
@@ -30,6 +37,8 @@ const reasons = new Set([
   "PIN_MISMATCH",
   "CHECKOUT_NOT_COMPLETED",
   "ROOM_INACTIVE",
+  "OCCUPANCY_CORRECTION_REQUIRES_REVIEW",
+  "STAY_SEGMENT_REQUIRES_REVIEW",
 ]);
 const timestamp = (value: unknown): value is string | null =>
   value === null ||
@@ -53,6 +62,26 @@ export function parseRoomArrival(value: unknown): RoomArrival | null {
     !timestamp(row.actualCheckInAt) || !timestamp(row.recordedAt)
   ) throw new Error("ROOM_ARRIVAL_INVALID");
   const codes = row.reasonCodes as string[] | null;
+  const hasEvidence = Object.hasOwn(row, "actualCheckInSource") ||
+    Object.hasOwn(row, "actualCheckInRecordedAt");
+  if (
+    hasEvidence && (
+      ![
+        null,
+        "OPERATOR_CONFIRMED",
+        "SCHEDULER_PROCESSING_TIME",
+        "LEGACY_UNVERIFIED",
+      ].includes(row.actualCheckInSource as string | null) ||
+      !timestamp(row.actualCheckInRecordedAt) ||
+      (row.actualCheckInAt === null) !== (row.actualCheckInSource === null) ||
+      (row.actualCheckInSource === null &&
+        row.actualCheckInRecordedAt !== null) ||
+      (["OPERATOR_CONFIRMED", "SCHEDULER_PROCESSING_TIME"].includes(
+        String(row.actualCheckInSource),
+      ) &&
+        row.actualCheckInRecordedAt === null)
+    )
+  ) throw new Error("ROOM_ARRIVAL_INVALID");
   if (
     (row.checkInReady === null) !== (codes === null) ||
     (row.checkInReady !== null && row.checkInReady !== (codes?.length === 0)) ||
@@ -69,5 +98,14 @@ export function parseRoomArrival(value: unknown): RoomArrival | null {
     reasonCodes: codes === null ? null : [...codes],
     actualCheckInAt: row.actualCheckInAt,
     recordedAt: row.recordedAt,
+    ...(hasEvidence
+      ? {
+        actualCheckInSource: row.actualCheckInSource as Exclude<
+          RoomArrival["actualCheckInSource"],
+          undefined
+        >,
+        actualCheckInRecordedAt: row.actualCheckInRecordedAt as string | null,
+      }
+      : {}),
   };
 }

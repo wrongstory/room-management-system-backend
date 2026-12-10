@@ -103,6 +103,20 @@ describe('exact safe assignment schedule read boundary', () => {
     });
     expect(() => parse([{ ...row, currentDeparture }])).toThrow('ASSIGNMENT_SCHEDULE_READ_INVALID');
   });
+  it('preserves false day-use badges despite 16:00 checkout and 12:00 next arrival', () => {
+    const dayUseSchedule = { ...frozenSchedule,
+      plannedCheckoutAt: '2026-12-11T07:00:00Z',
+      nextCheckInAt: '2026-12-12T03:00:00Z',
+      nextRoomArrivalAt: '2026-12-12T03:00:00Z',
+      isEarlyCheckIn: false, isLateCheckout: false };
+    for (const current of [false, true]) {
+      expect(parse([{ ...row, scheduleSnapshot: dayUseSchedule }], current).get(id))
+        .toEqual({ scheduleSnapshot: dayUseSchedule, currentDeparture: null });
+    }
+    // Frozen history is authoritative too: the adapter must not reclassify it
+    // from current reservation types or apply an overnight clock heuristic.
+    expect(parse([row]).get(id)?.scheduleSnapshot).toEqual(frozenSchedule);
+  });
   it.each([null, {}, [], [row, row], [{ ...row, assignmentId: 'other' }],
     [{ ...row, guestName: 'never-forward' }], [{ assignmentId: id }],
     [{ ...row, scheduleSnapshot: undefined }]].map((value) => [value]))

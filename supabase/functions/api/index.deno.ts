@@ -3,6 +3,224 @@ import type { EdgeActor, EdgeClients } from "../_shared/runtime.ts";
 import { EdgeError } from "../_shared/runtime.ts";
 import { PhotoError } from "../_shared/photo-binary.ts";
 import { PhotoService, type PhotoTiming } from "../_shared/photo-service.ts";
+
+Deno.test("field readiness routes retain independent PIN warnings and bind current session, CAS and idempotency", async () => {
+  const room = "10000000-0000-4000-8000-000000000142";
+  const readPath = `/v1/rooms/${room}/readiness-resolution`;
+  const commandPath = `/v1/rooms/${room}/readiness/confirm`;
+  const body = { expectedRoomVersion: 5, confirmed: true };
+  const resolution = {
+    roomId: room,
+    roomStateVersion: 5,
+    evaluatedAt: "2026-12-10T03:00:00Z",
+    initialReadinessStatus: "NOT_APPLICABLE",
+    fieldReadinessStatus: "NEEDS_CONFIRMATION",
+    readinessReasonCodes: ["CLEANING_REQUIRED", "PIN_UNCONFIGURED"],
+    allowedActions: [
+      "RESOLVE_ROOM_BLOCKS",
+      "CONFIRM_FIELD_READINESS",
+      "CREATE_ADDITIONAL_CLEANING_REQUEST",
+    ],
+    activeCleaningTargetIds: [],
+  };
+  const receipt = {
+    roomId: room,
+    roomStateVersion: 6,
+    confirmedAt: "2026-12-10T03:01:00Z",
+  };
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: () => Promise.resolve(actor),
+    createClients: () =>
+      ({
+        admin: {
+          rpc(name: string, args: Record<string, unknown>) {
+            calls.push({ name, args });
+            return Promise.resolve({
+              data: {
+                ...(name === "get_room_readiness_resolution"
+                  ? resolution
+                  : receipt),
+                privateAudit: "must-not-leak",
+              },
+              error: null,
+            });
+          },
+        },
+      }) as unknown as EdgeClients,
+  };
+  const read = await handleApiRequest(request("GET", readPath), deps);
+  assert(
+    read.status === 200 && read.headers.get("cache-control") === "no-store",
+    "private current-state resolution",
+  );
+  assert(
+    JSON.stringify(await read.json()) === JSON.stringify({ resolution }),
+    "resolution preserves both readiness axes and no private audit",
+  );
+  for (let i = 0; i < 2; i++) {
+    const confirmation = await handleApiRequest(
+      request("POST", commandPath, body),
+      deps,
+    );
+    assert(
+      confirmation.status === 200 &&
+        confirmation.headers.get("cache-control") === "no-store",
+      "private command and retry",
+    );
+    assert(
+      JSON.stringify(await confirmation.json()) ===
+        JSON.stringify({ confirmation: receipt }),
+      "exact observation receipt on retry",
+    );
+  }
+  assert(
+    calls.map((call) => call.name).join() ===
+      "get_room_readiness_resolution,confirm_room_field_readiness,confirm_room_field_readiness",
+    "new paths dispatch only their exact RPC",
+  );
+  for (const call of calls) {
+    assert(
+      call.args.p_actor_profile_id === actor.profileId &&
+        call.args.p_session_id === "70000000-0000-4000-8000-000000000001" &&
+        call.args.p_room_id === room,
+      "verified current session and room bound at RPC boundary",
+    );
+  }
+  assert(
+    calls[1].args.p_expected_room_version === 5 &&
+      calls[1].args.p_confirmed === true &&
+      calls[1].args.p_idempotency_key === "room-route-regression-0001" &&
+      /^[0-9a-f]{64}$/.test(String(calls[1].args.p_request_hash)) &&
+      calls[1].args.p_request_hash === calls[2].args.p_request_hash,
+    "CAS and replay identity reach the command unchanged",
+  );
+});
+
+Deno.test("field readiness HTTP errors stay private and invalid routes never execute a business command", async () => {
+  const room = "10000000-0000-4000-8000-000000000142";
+  const readPath = `/v1/rooms/${room}/readiness-resolution`;
+  const commandPath = `/v1/rooms/${room}/readiness/confirm`;
+  const body = { expectedRoomVersion: 5, confirmed: true };
+  const calls: string[] = [];
+  let failure: string | null = null;
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: () => Promise.resolve(actor),
+    createClients: () =>
+      ({
+        admin: {
+          rpc(name: string) {
+            calls.push(name);
+            return Promise.resolve({
+              data: {
+                roomId: room,
+                roomStateVersion: 6,
+                confirmedAt: "2026-12-10T03:01:00Z",
+              },
+              error: failure ? { message: `${failure} must-not-leak` } : null,
+            });
+          },
+        },
+      }) as unknown as EdgeClients,
+  };
+  for (const [method, path] of [["GET", readPath], ["POST", commandPath]]) {
+    for (
+      const restricted of [{ ...actor, role: "maid" as const }, {
+        ...actor,
+        role: "developer" as const,
+      }, { ...actor, mustChangePassword: true }]
+    ) {
+      const denied = await handleApiRequest(
+        request(method, path, method === "POST" ? body : undefined),
+        {
+          ...deps,
+          authenticateRequest: () => Promise.resolve(restricted),
+        },
+      );
+      assert(
+        denied.status === 403 &&
+          denied.headers.get("cache-control") === "no-store",
+        "read and command require a business administrator after password change",
+      );
+    }
+    const expired = await handleApiRequest(
+      request(method, path, method === "POST" ? body : undefined),
+      {
+        ...deps,
+        authenticateRequest: () =>
+          Promise.reject(
+            new EdgeError(401, "SESSION_REVOKED", "Session expired"),
+          ),
+      },
+    );
+    assert(
+      expired.status === 401 &&
+        expired.headers.get("cache-control") === "no-store",
+      "expired-session errors are not cached",
+    );
+  }
+  for (
+    const invalid of [
+      request("GET", `${readPath}?at=2020-01-01`),
+      request("POST", commandPath, { ...body, confirmed: false }),
+      request("POST", commandPath, { ...body, inspected: true }),
+      request("POST", `${commandPath}?at=2020-01-01`, body),
+    ]
+  ) {
+    const response = await handleApiRequest(invalid, deps);
+    assert(
+      response.status === 400 &&
+        response.headers.get("cache-control") === "no-store" &&
+        await errorCode(response) === "ROOM_FIELD_READINESS_INVALID_INPUT",
+      "caller cannot backdate or substitute an inspection approval",
+    );
+  }
+  for (
+    const [method, path] of [["POST", readPath], ["GET", commandPath], [
+      "POST",
+      `${commandPath}/extra`,
+    ], ["GET", `${readPath}/extra`]]
+  ) {
+    const response = await handleApiRequest(
+      request(method, path, method === "POST" ? body : undefined),
+      deps,
+    );
+    assert(
+      response.status === 404 &&
+        await errorCode(response) === "ROUTE_NOT_FOUND",
+      "wrong methods and suffix paths have no handler",
+    );
+  }
+  assert(
+    calls.every((name) => name === "record_authorization_denial"),
+    "rejected admission never runs a readiness command",
+  );
+  for (
+    const code of [
+      "STALE_VERSION",
+      "ROOM_FIELD_READINESS_BLOCKED",
+      "ROOM_FIELD_READINESS_NOT_ELIGIBLE",
+    ]
+  ) {
+    failure = code;
+    const response = await handleApiRequest(
+      request("POST", commandPath, body),
+      deps,
+    );
+    assert(
+      response.status === 409 &&
+        response.headers.get("cache-control") === "no-store",
+      "fresh provider conflicts require a new read",
+    );
+    const payload = await response.json();
+    assert(
+      payload.error.code === code &&
+        !JSON.stringify(payload).includes("must-not-leak"),
+      "public stable conflict without database context",
+    );
+  }
+});
+
 Deno.test("#678 explicit room readiness uses the administrator route and returns the exact receipt", async () => {
   const roomId = "10000000-0000-4000-8000-000000000678";
   const path = `/v1/rooms/${roomId}/initial-readiness/confirm`;

@@ -6,6 +6,7 @@ const read = async (name: string) => (await readFile(new URL(`../supabase/migrat
 const initial = await read('20261004231650_room_board_date_filters.sql');
 const compatibility = await read('20261004231704_room_board_live_projection_compatibility.sql');
 const patch = await read('20261010153508_room_board_issue_counts_single_scan.sql');
+const dayUse = await read('20261210001407_day_use_reservation_contract.sql');
 const fixture = (await readFile(new URL('../supabase/tests/room_board_issue_counts.sql', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const md5 = (value: string) => createHash('md5').update(value).digest('hex');
 // Reconstruct only the reviewed four literal patches. No subprocess, SQL or DB execution.
@@ -54,8 +55,18 @@ describe('#416 issue aggregate source only; real SQL/plan/ACL NOT RUN', () => {
     expect(patch).not.toMatch(/^\s*(grant|revoke|insert|update|delete|create index|alter table)\b/im);
   });
   it('requires the installed candidate before cloning and compares the entire list without dropping missing rooms', () => {
-    const next = currentSource.replace(beforeCounts, afterCounts).replace(beforeJoin, afterJoin);
-    expect(md5(next)).not.toBe(md5(currentSource));
+    const dayUseChanges = [...dayUse.matchAll(
+      /\('public\.get_room_board_projection\(uuid,uuid,date,uuid\)',\s*\$before\$([\s\S]*?)\$before\$,\s*\$after\$([\s\S]*?)\$after\$\)/g
+    )];
+    expect(dayUseChanges).toHaveLength(2);
+    const baseline = dayUseChanges.reduce((source, [, before, after]) => {
+      if (before === undefined || after === undefined) throw new Error('Missing day-use projection fragment');
+      expect(source.split(before)).toHaveLength(2);
+      return source.replace(before, after);
+    }, currentSource);
+    const next = baseline.replace(beforeCounts, afterCounts).replace(beforeJoin, afterJoin);
+    expect(md5(next)).not.toBe(md5(baseline));
+    expect(next.replace(afterCounts, beforeCounts).replace(afterJoin, beforeJoin)).toBe(baseline);
     expect(fixture).toContain(`if md5(source) <> '${md5(next)}' then`);
     const guard = fixture.indexOf('ISSUE_COUNTS_TEST_CANDIDATE_NOT_INSTALLED');
     expect(guard).toBeGreaterThan(0);
@@ -63,7 +74,7 @@ describe('#416 issue aggregate source only; real SQL/plan/ACL NOT RUN', () => {
     // Check the exact inverse fragments too: a mismatched comparison cannot silently pass.
     for (const fragment of [afterCounts, afterJoin]) expect(fixture).toContain(`$new$${fragment}$new$`);
     for (const fragment of [beforeCounts, beforeJoin]) expect(fixture).toContain(`$old$${fragment}$old$`);
-    expect(fixture).toContain(`<> '${md5(currentSource)}' then`);
+    expect(fixture).toContain(`<> '${md5(baseline)}' then`);
     expect(fixture).toContain('from candidate full join baseline using (day_offset, id)');
     expect(fixture).toContain('where candidate is distinct from baseline');
     expect(fixture).not.toMatch(/to_jsonb\([^)]*\)\s*-/); // Do not mask any DTO/clock fields.

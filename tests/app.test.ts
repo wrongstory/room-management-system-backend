@@ -511,6 +511,8 @@ function services(): AppServices {
       listCandidates: vi.fn(async () => [])
     },
     rooms: {
+      getReadinessResolution: vi.fn(),
+      confirmFieldReadiness: vi.fn(),
       confirmInitialReadiness: vi.fn(),
       setTypeCleaningFee: vi.fn(),
       listTypes: vi.fn(async () => [

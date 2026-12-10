@@ -1484,6 +1484,20 @@ commit 시 예약 end, obligation, planned/current target의 일치를 검증한
 `OPEN_ENDED_STAY_REQUIRES_END`, standard의 null checkout은 `STANDARD_RESERVATION_REQUIRES_END`로 닫는다.
 Scheduler는 null checkout 예약을 자동 checkout하지 않는다.
 
+## 2026-12-10 대실 예약 확장 (source 후보, DB 미적용)
+
+`reservation_type`에 `day_use`를 추가한다. 기존 `standard|long_stay` 행은 그대로 보존하고,
+같은 KST 날짜의 `check_out_at > check_in_at`만 day-use로 허용한다. 원래의 분 단위 정밀도를
+유지하며 고정 이용시간이나 추가 최소 시간을 만들지 않는다. 예약·schedule revision·stay의
+유형/일정 제약을 함께 확장하고 예약 타입 불변 및 nullable long-stay의 의미를 유지한다.
+
+enum 추가와 enum 사용은 별도 append-only migration으로 나눈다. create/change/bookability는
+동일한 내부 일정 검증을 거치며 stay-segment 반개구간 exclusion, CAS, receipt, audit를 그대로
+사용한다. 각 day-use reservation도 기존 계획 checkout target을 하나 소유하며 실제 퇴실·재시도·
+scheduler에서 같은 ID를 재사용한다. 객실+날짜로 예약/target을 합치거나 과거 snapshot을
+덮어쓰지 않는다. 별도 운영 데이터 backfill은 없다. 상세 계약은
+[대실 인계](./DAY_USE_RESERVATIONS_20261210.md)를 따른다.
+
 ## #336 제출·승인 후 독립 특이사항 보고 (source candidate, DB 미적용)
 
 2026-10-22 #474 후속 후보는 메모 필수/사진 0~10장으로 확장한다.

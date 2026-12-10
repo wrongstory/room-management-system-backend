@@ -32,8 +32,18 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 180, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 196, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 182, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 198, 'Update the frontend contract snapshot and reviewed operation inventory.');
+const fieldReadiness = document.paths['/v1/rooms/{roomId}/readiness/confirm']?.post;
+const readinessResolution = document.paths['/v1/rooms/{roomId}/readiness-resolution']?.get;
+assert(fieldReadiness?.operationId === 'confirmRoomFieldReadiness'
+  && fieldReadiness['x-required-roles'].join(',') === 'admin'
+  && readinessResolution?.operationId === 'getRoomReadinessResolution',
+  'The frontend needs an explicit current readiness resolution and administrator physical confirmation command.');
+assert(resolveRef(fieldReadiness.requestBody.content['application/json'].schema).properties.confirmed.const === true,
+  'A past field completion must not replace a new explicit physical readiness confirmation.');
+assert(document.components.schemas.ReservationType.enum.includes('day_use'),
+  'The frontend must recognize same-day day-use reservations independently from overnight stays.');
 const initialReadiness = document.paths['/v1/rooms/{roomId}/initial-readiness/confirm']?.post;
 assert(initialReadiness?.operationId === 'confirmRoomInitialReadiness' && initialReadiness['x-required-roles'].join(',') === 'admin',
   'Only the administrator can confirm initial room readiness.');

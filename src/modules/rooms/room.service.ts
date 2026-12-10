@@ -9,6 +9,11 @@ import {
   parseRoomInitialReadinessInput, parseRoomInitialReadinessReceipt, parseRoomInitialReadinessStatus,
   roomInitialReadinessErrors, type RoomInitialReadinessReceipt, type RoomInitialReadinessStatus
 } from './room-initial-readiness-contract.js';
+import {
+  parseRoomFieldReadinessInput, parseRoomFieldReadinessReceipt, parseRoomReadinessResolution,
+  parseRoomFieldReadinessEventSummary, roomFieldReadinessErrors,
+  type RoomFieldReadinessReceipt, type RoomReadinessResolution
+} from './room-field-readiness-contract.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
 import {
   parseRoomReadyPreviewRequest, parseRoomReadyCorrectionRequest, parseRoomReadyPreview, parseRoomReadyCorrectionResult,
@@ -64,6 +69,8 @@ export type RoomBlockingReasonCode =
   | 'DATA_UNCONFIRMED';
 export type RoomReadinessReasonCode =
   | RoomBlockingReasonCode
+  | 'OCCUPANCY_CORRECTION_REQUIRES_REVIEW'
+  | 'STAY_SEGMENT_REQUIRES_REVIEW'
   | 'CLEANING_REQUIRED'
   | 'PIN_MISMATCH'
   | 'PIN_UNCONFIGURED';
@@ -451,6 +458,8 @@ export interface RoomService {
   setFixedMemo(actor: Actor, input: {roomId: string; body: unknown; idempotencyKey: string}): Promise<RoomFixedMemo>;
   previewReadyCorrection(actor: Actor, input: RoomReadyPreviewRequest & { roomId: string }): Promise<RoomReadyPreview>;
   confirmInitialReadiness(actor: Actor, input: { roomId: string; body: unknown; idempotencyKey: string }): Promise<RoomInitialReadinessReceipt>;
+  getReadinessResolution(actor: Actor, roomId: string): Promise<RoomReadinessResolution>;
+  confirmFieldReadiness(actor: Actor, input: { roomId: string; body: unknown; idempotencyKey: string }): Promise<RoomFieldReadinessReceipt>;
   applyReadyCorrection(actor: Actor, input: RoomReadyCorrectionRequest & { roomId: string; idempotencyKey: string }): Promise<RoomReadyCorrectionResult>;
   listCandles(actor: Actor, input: { roomId?: string | undefined; cursor?: string | undefined; limit?: number | undefined }): Promise<RoomCandlePage>;
   listTypes(actor: Actor): Promise<RoomTypeCatalogItem[]>;
@@ -777,7 +786,7 @@ function fixedMemoAppError(error: unknown): unknown {
 function roomError(error: { message?: string } | null): AppError {
   const fixed=fixedMemoErrors.find(([code])=>error?.message?.includes(code));
   if(fixed) return new AppError(fixed[1],fixed[0],fixed[2]);
-  const correctionError = [...roomReadyErrors, ...roomInitialReadinessErrors].find(([code]) => error?.message?.includes(code));
+  const correctionError = [...roomReadyErrors, ...roomInitialReadinessErrors, ...roomFieldReadinessErrors].find(([code]) => error?.message?.includes(code));
   if (correctionError) return new AppError(correctionError[1], correctionError[0], correctionError[2]);
   const message = error?.message ?? '';
   if (message.includes('ROOM_OPERATION_PAGE_LIMIT_INVALID')) {
@@ -993,6 +1002,42 @@ export function roomReadySessionId(actor: Actor): string {
 }
 
 export class SupabaseRoomService implements RoomService {
+  async getReadinessResolution(actor: Actor, rawRoomId: string): Promise<RoomReadinessResolution> {
+    ensureAdmin(actor);
+    if (actor.mustChangePassword) throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', '비밀번호를 먼저 변경해 주세요.');
+    const roomId = roomReadyUuid(rawRoomId);
+    try {
+      const { data, error } = await this.clients.admin.rpc('get_room_readiness_resolution', {
+        p_actor_profile_id: actor.profileId, p_session_id: roomReadySessionId(actor), p_room_id: roomId
+      });
+      if (error) throw roomError(error);
+      return parseRoomReadinessResolution(data, roomId);
+    } catch (error) {
+      if (error instanceof Error && roomFieldReadinessErrors.some(([code]) => code === error.message)) throw roomError(error);
+      throw error;
+    }
+  }
+
+  async confirmFieldReadiness(actor: Actor, input: { roomId: string; body: unknown; idempotencyKey: string }): Promise<RoomFieldReadinessReceipt> {
+    ensureAdmin(actor);
+    if (actor.mustChangePassword) throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', '비밀번호를 먼저 변경해 주세요.');
+    const roomId = roomReadyUuid(input.roomId);
+    try {
+      const body = parseRoomFieldReadinessInput(input.body);
+      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(input.idempotencyKey)) throw new Error('ROOM_FIELD_READINESS_INVALID_INPUT');
+      const { data, error } = await this.clients.admin.rpc('confirm_room_field_readiness', {
+        p_actor_profile_id: actor.profileId, p_session_id: roomReadySessionId(actor), p_room_id: roomId,
+        p_expected_room_version: body.expectedRoomVersion, p_confirmed: body.confirmed,
+        p_idempotency_key: input.idempotencyKey, p_request_hash: requestHash({ roomId, ...body })
+      });
+      if (error) throw roomError(error);
+      return parseRoomFieldReadinessReceipt(data, roomId, body.expectedRoomVersion);
+    } catch (error) {
+      if (error instanceof Error && roomFieldReadinessErrors.some(([code]) => code === error.message)) throw roomError(error);
+      throw error;
+    }
+  }
+
   async confirmInitialReadiness(actor: Actor, input: { roomId: string; body: unknown; idempotencyKey: string }): Promise<RoomInitialReadinessReceipt> {
     ensureAdmin(actor);
     if (actor.mustChangePassword) throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', '비밀번호를 먼저 변경해 주세요.');
@@ -1418,8 +1463,13 @@ export class SupabaseRoomService implements RoomService {
     const page = data as unknown as RoomEventsResult;
     try {
       return { ...page, items: page.items.map(item => item.eventType === 'room.ready_corrected'
-        ? { ...item, summary: parseRoomReadyEventSummary(item.summary) } : item) };
-    } catch (error) { throw roomReadyContractAppError(error); }
+        ? { ...item, summary: parseRoomReadyEventSummary(item.summary) }
+        : item.eventType === 'room.field_readiness_confirmed'
+          ? { ...item, summary: parseRoomFieldReadinessEventSummary(item.summary) } : item) };
+    } catch (error) {
+      if (error instanceof Error && roomFieldReadinessErrors.some(([code]) => code === error.message)) throw roomError(error);
+      throw roomReadyContractAppError(error);
+    }
   }
 
   async list(actor: Actor, input: RoomListInput = {}): Promise<RoomSummary[]> {

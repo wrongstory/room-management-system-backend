@@ -1859,6 +1859,48 @@ Deno.test("schedule snapshot is frozen while current departure is explicit curre
   );
 });
 
+Deno.test("day-use schedule flags stay false in current cards and immutable history", async () => {
+  const dayUseSchedule = {
+    ...frozenSchedule,
+    plannedCheckoutAt: "2026-12-11T07:00:00Z",
+    nextCheckInAt: "2026-12-12T03:00:00Z",
+    nextRoomArrivalAt: "2026-12-12T03:00:00Z",
+    isEarlyCheckIn: false,
+    isLateCheckout: false,
+  };
+  const { clients } = readClients([assignmentRow()], {
+    scheduleRead: () => ({
+      data: [{
+        assignmentId,
+        scheduleSnapshot: dayUseSchedule,
+        currentDeparture: null,
+      }],
+      error: null,
+    }),
+  });
+  const current = await listAssignments(
+    request("/v1/assignments?serviceDate=2026-09-04"),
+    clients,
+    maid,
+  );
+  const history = await assignmentHistory(
+    request("/history"),
+    clients,
+    maid,
+    targetId,
+  );
+  for (const card of [current[0], history[0]]) {
+    assert(
+      JSON.stringify(card.scheduleSnapshot) === JSON.stringify(dayUseSchedule),
+      "16:00 checkout and 12:00 arrival never override captured false day-use flags",
+    );
+    assert(
+      card.currentDeparture === null,
+      "a planned time is not an actual departure",
+    );
+  }
+});
+
 Deno.test("schedule reads fail closed after latest DB authorization or malformed results", async () => {
   for (
     const [message, expected] of [

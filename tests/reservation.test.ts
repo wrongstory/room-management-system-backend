@@ -258,8 +258,14 @@ describe('reservation privacy and idempotency', () => {
   it('omits guest names from lists and decrypts them only for a detail request', async () => {
     const encrypted = encryptGuestName('홍길동', piiKey, 'test-v1');
     const row = { ...commandResult, guest_name_encrypted: encrypted };
+    const transitionReview = {
+      checkInReasonCodes: ['OCCUPANCY_CORRECTION_REQUIRES_REVIEW'],
+      checkoutReasonCode: null
+    };
+    const activeSession = '30000000-0000-4000-8000-000000000001';
+    const accessToken = `synthetic.${Buffer.from(JSON.stringify({session_id: activeSession})).toString('base64url')}.signature`;
     const rpc = vi.fn(async (name: string) => ({
-      data: name === 'list_reservations' ? [row] : [row],
+      data: name === 'list_reservations' ? [row] : [{ reservation: row, transition_review: transitionReview }],
       error: null
     }));
     const clients = {
@@ -275,14 +281,22 @@ describe('reservation privacy and idempotency', () => {
     );
 
     const list = await service.list(actor);
-    const detail = await service.get(actor, commandResult.id);
+    await expect(service.get(actor, commandResult.id)).rejects.toMatchObject({
+      code: 'INVALID_ACCESS_TOKEN'
+    });
+    const detail = await service.get({ ...actor, accessToken }, commandResult.id);
 
     expect(list[0]).not.toHaveProperty('guestName');
+    expect(list[0]).not.toHaveProperty('transitionReview');
     expect(detail.guestName).toBe('홍길동');
+    expect(detail.transitionReview).toEqual(transitionReview);
     expect(rpc.mock.calls.map(([name]) => name)).toEqual([
       'list_reservations',
-      'get_reservation_detail'
+      'get_reservation_detail_with_review'
     ]);
+    expect(rpc).toHaveBeenLastCalledWith('get_reservation_detail_with_review', {
+      p_actor_profile_id: actor.profileId, p_session_id: activeSession, p_reservation_id: commandResult.id
+    });
   });
 
   it('pages bounded reservation ranges with an actor/filter scoped cursor and no PII', async () => {

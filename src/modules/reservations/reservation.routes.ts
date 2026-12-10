@@ -23,6 +23,7 @@ const roomMoveReasonCodeSchema = z.enum([
 
 const reservationScheduleSchema = z.discriminatedUnion('reservationType', [
   z.object({ reservationType: z.literal('standard'), checkOutAt: timestampSchema }),
+  z.object({ reservationType: z.literal('day_use'), checkOutAt: timestampSchema }),
   z.object({ reservationType: z.literal('long_stay'), checkOutAt: timestampSchema.nullable() })
 ]);
 
@@ -199,7 +200,8 @@ export function createReservationRoutes(service: ReservationService): FastifyPlu
       }
     );
 
-    app.get('/:reservationId', { preHandler: adminPreHandler }, async (request) => {
+    app.get('/:reservationId', { preHandler: adminPreHandler }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
       const { reservationId } = reservationIdSchema.parse(request.params);
       return { reservation: await service.get(request.actor, reservationId) };
     });

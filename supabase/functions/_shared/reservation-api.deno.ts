@@ -109,6 +109,14 @@ function commandRequest(
   });
 }
 
+function reservationDetailRequest(): Request {
+  return new Request(`http://localhost/v1/reservations/${reservationRow.id}`, {
+    headers: {
+      authorization: `Bearer ${jwtWithSession(manualCancelSessionId)}`,
+    },
+  });
+}
+
 function configurePii(): void {
   const key = new Uint8Array(32);
   key.fill(7);
@@ -620,6 +628,104 @@ Deno.test("open-ended long-stay requests keep null checkout across preview, crea
   );
 });
 
+Deno.test("day-use preview, create and change keep explicit type and arbitrary positive intervals", async () => {
+  const dayUseRow: ReservationRow = {
+    ...reservationRow,
+    reservation_type: "day_use",
+    check_in_at: "2026-12-11T12:00:00+09:00",
+    check_out_at: "2026-12-11T16:00:00+09:00",
+  };
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const clients = {
+    admin: {
+      rpc(name: string, args: Record<string, unknown>) {
+        calls.push([name, args]);
+        return Promise.resolve({
+          data: name === "preview_reservation_bookability"
+            ? { evaluated_at: "2026-12-10T00:00:00Z", candidates: [] }
+            : { ...dayUseRow, check_out_at: args.p_check_out_at },
+          error: null,
+        });
+      },
+    },
+  } as unknown as EdgeClients;
+  const body = {
+    roomId: dayUseRow.room_id,
+    reservationType: "day_use",
+    checkInAt: dayUseRow.check_in_at,
+    checkOutAt: dayUseRow.check_out_at,
+    guestCount: 2,
+    expectedRoomVersion: 1,
+  };
+  const preview = await previewReservationBookability(
+    commandRequest("/v1/reservations/bookability/preview", {
+      reservationType: body.reservationType,
+      checkInAt: body.checkInAt,
+      checkOutAt: body.checkOutAt,
+      guestCount: body.guestCount,
+    }),
+    clients,
+    admin,
+  );
+  const created = await createReservation(
+    commandRequest("/v1/reservations", body),
+    clients,
+    admin,
+  );
+  const shortEnd = "2026-12-11T12:01:00+09:00";
+  const changed = await changeReservation(
+    commandRequest(`/v1/reservations/${dayUseRow.id}`, {
+      roomId: body.roomId,
+      reservationType: body.reservationType,
+      checkInAt: body.checkInAt,
+      checkOutAt: shortEnd,
+      guestCount: body.guestCount,
+      expectedVersion: 1,
+      reasonCode: "GUEST_REQUEST",
+    }, "PATCH"),
+    clients,
+    admin,
+    dayUseRow.id,
+  );
+  assert(
+    preview.reservationType === "day_use" &&
+      preview.checkOutAt === dayUseRow.check_out_at &&
+      created.reservationType === "day_use" &&
+      created.checkInAt === dayUseRow.check_in_at &&
+      created.checkOutAt === dayUseRow.check_out_at &&
+      created.checkoutObligationId === dayUseRow.checkout_obligation_id &&
+      changed.reservationType === "day_use" && changed.checkOutAt === shortEnd,
+    "day use does not become an overnight stay or a fixed four-hour product",
+  );
+  assert(
+    calls.map(([name]) => name).join(",") ===
+        "preview_reservation_bookability,create_reservation_v2,change_reservation_v2" &&
+      calls.every(([, args]) => args.p_reservation_type === "day_use"),
+    "every command reaches the typed database contract",
+  );
+  for (const checkout of [null, undefined]) {
+    const error = await captureEdgeError(() =>
+      createReservation(
+        commandRequest("/v1/reservations", { ...body, checkOutAt: checkout }),
+        clients,
+        admin,
+      )
+    );
+    assert(error.status === 400, "day-use checkout is required");
+  }
+  assert(calls.length === 3, "invalid schedules do not reach the database");
+  for (
+    const code of [
+      "DAY_USE_RESERVATION_REQUIRES_END",
+      "DAY_USE_DATE_MISMATCH",
+    ]
+  ) {
+    const error = reservationDatabaseError({ message: `${code}: private` });
+    assert(error.status === 400 && error.code === code, "stable day-use error");
+    assert(!error.message.includes("private"), "private details stay private");
+  }
+});
+
 Deno.test("guest-name create is randomized but keeps a stable request fingerprint", async () => {
   configurePii();
   const calls: Array<Record<string, unknown>> = [];
@@ -784,9 +890,19 @@ Deno.test("detail records sensitive activity only when a decrypted name is retur
     admin: {
       async rpc(name: string, argumentsValue: Record<string, unknown>) {
         calls.push([name, argumentsValue]);
-        if (name === "get_reservation_detail") {
+        if (name === "get_reservation_detail_with_review") {
           return {
-            data: [{ ...reservationRow, guest_name_encrypted: encrypted }],
+            data: [{
+              reservation: {
+                ...reservationRow,
+                guest_name_encrypted: encrypted,
+              },
+              transition_review: {
+                checkInReasonCodes: ["OCCUPANCY_CORRECTION_REQUIRES_REVIEW"],
+                checkoutReasonCode: null,
+                privateField: "must-not-leak",
+              },
+            }],
             error: null,
           };
         }
@@ -795,8 +911,24 @@ Deno.test("detail records sensitive activity only when a decrypted name is retur
     },
   } as unknown as EdgeClients;
 
-  const detail = await getReservation(clients, admin, reservationRow.id);
+  const detail = await getReservation(
+    reservationDetailRequest(),
+    clients,
+    admin,
+    reservationRow.id,
+  );
   assert(detail.guestName === "홍길동", "detail decrypts the guest name");
+  assert(
+    calls[0][1].p_session_id === manualCancelSessionId,
+    "current session is bound to this read",
+  );
+  assert(
+    JSON.stringify(detail.transitionReview) === JSON.stringify({
+      checkInReasonCodes: ["OCCUPANCY_CORRECTION_REQUIRES_REVIEW"],
+      checkoutReasonCode: null,
+    }),
+    "detail exposes only the permitted review reasons",
+  );
   assert(calls[1][0] === "record_actor_activity_event", "activity RPC");
   assert(calls[1][1].p_event_type === "sensitive.read", "sensitive event");
   assert(
@@ -820,9 +952,18 @@ Deno.test("sensitive detail fails closed when activity recording fails", async (
           encrypted = String(argumentsValue.p_guest_name_encrypted);
           return { data: reservationRow, error: null };
         }
-        if (name === "get_reservation_detail") {
+        if (name === "get_reservation_detail_with_review") {
           return {
-            data: [{ ...reservationRow, guest_name_encrypted: encrypted }],
+            data: [{
+              reservation: {
+                ...reservationRow,
+                guest_name_encrypted: encrypted,
+              },
+              transition_review: {
+                checkInReasonCodes: [],
+                checkoutReasonCode: null,
+              },
+            }],
             error: null,
           };
         }
@@ -844,7 +985,12 @@ Deno.test("sensitive detail fails closed when activity recording fails", async (
     admin,
   );
   const error = await captureEdgeError(() =>
-    getReservation(clients, admin, reservationRow.id)
+    getReservation(
+      reservationDetailRequest(),
+      clients,
+      admin,
+      reservationRow.id,
+    )
   );
   assert(error.code === "ACTIVITY_LOG_UNAVAILABLE", "fail closed");
 });

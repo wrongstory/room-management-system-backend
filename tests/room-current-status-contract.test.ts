@@ -188,12 +188,15 @@ describe('current room status public contract', () => {
       'PIN_SYNC_WARNING'
     ]);
     expect(openApiDocument.components.schemas.RoomReadinessReasonCode.enum).toEqual(
-      expect.arrayContaining(['CLEANING_REQUIRED', 'PIN_MISMATCH', 'PIN_UNCONFIGURED'])
+      expect.arrayContaining([
+        'CLEANING_REQUIRED', 'PIN_MISMATCH', 'PIN_UNCONFIGURED',
+        'OCCUPANCY_CORRECTION_REQUIRES_REVIEW', 'STAY_SEGMENT_REQUIRES_REVIEW'
+      ])
     );
     expect(openApiDocument.components.schemas.RoomReasonCode.enum).toContain(
       'RESERVATION_CURRENT'
     );
-    expect(Object.keys(openApiDocument.paths)).toHaveLength(180);
+    expect(Object.keys(openApiDocument.paths)).toHaveLength(182);
   });
 
   it('publishes an admin-only append-only occupancy correction contract', () => {

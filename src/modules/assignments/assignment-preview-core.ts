@@ -834,6 +834,74 @@ export function eligibleZoneHistoryMaidIds(input: unknown): string[] {
   return maids.filter((_, i) => !unavailable.has(i)).map((maid) => maid.maidProfileId);
 }
 
+/** A separate booking is not enough: its current checkout graph must agree. */
+function checkoutRound(target: PreviewTarget): {
+  reservationId: string;
+  obligationId: string;
+  checkInAt: number;
+  departureAt: number;
+} | null {
+  if (
+    target.cleaningKind !== "checkout" ||
+    !["scheduled_checkout", "manual_checkout"].includes(target.source) ||
+    target.domainIdentity === null || typeof target.domainIdentity !== "object" ||
+    Array.isArray(target.domainIdentity)
+  ) return null;
+  const identity = target.domainIdentity as Record<string, unknown>;
+  if (
+    typeof identity.reservationId !== "string" || !identity.reservationId ||
+    typeof identity.checkoutObligationId !== "string" || !identity.checkoutObligationId ||
+    identity.plannedTargetId !== target.cleaningTargetId
+  ) return null;
+  let departure: unknown;
+  if (
+    target.source === "scheduled_checkout" && identity.reservationStatus === "active" &&
+    identity.obligationStatus === "private" && identity.actualCheckoutAt === null &&
+    identity.currentTargetId === null
+  ) {
+    departure = identity.checkOutAt;
+  } else if (
+    identity.reservationStatus === "checked_out" && identity.obligationStatus === "materialized" &&
+    identity.currentTargetId === target.cleaningTargetId
+  ) {
+    departure = identity.actualCheckoutAt;
+  } else return null;
+  try {
+    const checkInAt = Date.parse(timestamp(identity.checkInAt)),
+      departureAt = Date.parse(timestamp(departure));
+    if (
+      checkInAt >= departureAt || departureAt > Date.parse(target.availableFrom) ||
+      (identity.reservationStatus === "active" && departureAt !== Date.parse(target.availableFrom))
+    ) return null;
+    return {
+      reservationId: identity.reservationId,
+      obligationId: identity.checkoutObligationId,
+      checkInAt,
+      departureAt,
+    };
+  } catch {
+    // Unknown legacy provenance remains a room conflict, never a guessed round.
+    return null;
+  }
+}
+
+function sequentialCheckoutRounds(earlier: PreviewTarget, later: PreviewTarget): boolean {
+  if (
+    earlier.roomId !== later.roomId || earlier.serviceDate !== later.serviceDate ||
+    earlier.dueAt === null || Date.parse(earlier.availableFrom) >= Date.parse(earlier.dueAt) ||
+    Date.parse(earlier.availableFrom) >= Date.parse(later.availableFrom)
+  ) return false;
+  const first = checkoutRound(earlier), second = checkoutRound(later);
+  return first !== null && second !== null &&
+    first.reservationId !== second.reservationId && first.obligationId !== second.obligationId &&
+    first.departureAt <= second.checkInAt && Date.parse(earlier.dueAt) <= second.checkInAt;
+}
+
+function roomPlansConflict(a: PreviewTarget, b: PreviewTarget): boolean {
+  return a.roomId === b.roomId &&
+    !sequentialCheckoutRounds(a, b) && !sequentialCheckoutRounds(b, a);
+}
+
 /** 有界 heuristic: deterministic 4-start greedy + 3 improvement passes. 전역 최적성 보증은 하지 않는다. */
 export async function optimizeAssignmentPreview(
   input: unknown,
@@ -873,16 +941,19 @@ export async function optimizeAssignmentPreview(
     }
     return true;
   });
-  // A target identifies a cleaning obligation, not a physical room. Backlog
-  // and today's obligation can therefore share a room. Do not silently choose
-  // or delete one of those obligations, or assign the room to two people.
-  const fixedRooms = new Set(fixed.map((t) => t.roomId));
-  const roomCounts = new Map<string, number>();
-  for (const t of eligibleTargets) {
-    roomCounts.set(t.roomId, (roomCounts.get(t.roomId) ?? 0) + 1);
+  // Separate, proven checkout rounds can share a room on the planning board.
+  // Ambiguous backlog/manual/reclean pairs still need an operator's decision.
+  // This never permits simultaneous execution or retires a cleaning obligation.
+  const plannedByRoom = new Map<string, PreviewTarget[]>();
+  for (const t of [...fixed, ...eligibleTargets]) {
+    const rows = plannedByRoom.get(t.roomId) ?? [];
+    rows.push(t);
+    plannedByRoom.set(t.roomId, rows);
   }
   const candidates = eligibleTargets.filter((t) => {
-    if (fixedRooms.has(t.roomId) || required(roomCounts.get(t.roomId)) > 1) {
+    if (required(plannedByRoom.get(t.roomId)).some((other) =>
+      other.cleaningTargetId !== t.cleaningTargetId && roomPlansConflict(t, other)
+    )) {
       blocked.push({
         ...targetMetadata(t),
         reason: "ASSIGNMENT_ROOM_CONFLICT",
@@ -962,6 +1033,7 @@ export async function optimizeAssignmentPreview(
   const compareLocation = (a: PreviewTarget, b: PreviewTarget) =>
     a.elevatorZone.localeCompare(b.elevatorZone) ||
     compareRoom(a.roomNumber, b.roomNumber) ||
+    (a.roomId === b.roomId ? Date.parse(a.availableFrom) - Date.parse(b.availableFrom) : 0) ||
     a.cleaningTargetId.localeCompare(b.cleaningTargetId);
   const compareLeg = (
     a: ReturnType<typeof routeDelta>,
@@ -979,11 +1051,24 @@ export async function optimizeAssignmentPreview(
       };
     }, { zones: 0, floorDistance: 0, distance: 0 })
   );
+  // Manual fixed sequences are immutable and may not be chronological. A new
+  // round must follow every fixed round of that room, including an earlier slot
+  // whose availableFrom is later than the last numbered slot.
+  const latestFixedRoomRounds = fixedByMaid.map((rows) => {
+    const latest = new Map<string, PreviewTarget>();
+    for (const t of rows) {
+      const prior = latest.get(t.roomId);
+      if (!prior || Date.parse(prior.availableFrom) < Date.parse(t.availableFrom)) latest.set(t.roomId, t);
+    }
+    return latest;
+  });
   // A threshold exists only after completing the no-new-crossing search.
   let threshold: CrossingThreshold | null = null;
   function evaluate(board: Board): Score | null {
     if (++evaluations > PREVIEW_LIMITS.evaluations) limited();
-    const rooms = new Set(fixedRooms);
+    // Room-pair compatibility was checked once above. Keep the hot heuristic
+    // loop bounded to identity uniqueness and each maid's round order.
+    const allocated = new Set(fixed.map((t) => t.cleaningTargetId));
     const fees: number[] = [];
     const crossingHistory: number[] = [];
     let minRooms = Infinity, maxRooms = 0;
@@ -1000,13 +1085,17 @@ export async function optimizeAssignmentPreview(
       ) return null;
       let fee = required(fixedFees[i]),
         prev = required(fixedByMaid[i]).at(-1);
+      const lastRoomRound = new Map(required(latestFixedRoomRounds[i]));
       zones += required(fixedRoute[i]).zones;
       floorDistance += required(fixedRoute[i]).floorDistance;
       distance += required(fixedRoute[i]).distance;
       let crossed = false;
       for (const t of newRows) {
-        if (rooms.has(t.roomId)) return null;
-        rooms.add(t.roomId);
+        if (allocated.has(t.cleaningTargetId)) return null;
+        const previousRound = lastRoomRound.get(t.roomId);
+        if (previousRound && !sequentialCheckoutRounds(previousRound, t)) return null;
+        lastRoomRound.set(t.roomId, t);
+        allocated.add(t.cleaningTargetId);
         fee += t.feeSnapshot;
         if (prev) {
           const delta = routeDelta(prev, t);
