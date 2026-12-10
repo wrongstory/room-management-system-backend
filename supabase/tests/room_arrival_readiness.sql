@@ -129,7 +129,8 @@ select is(
     'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',null,null) value
    where value ->> 'room_number' = '986'),
   (select to_jsonb(b) || jsonb_build_object('initial_readiness_status','FIRST_USE_READY','arrival',
-       '{"status":"NONE","checkInReady":null,"reasonCodes":null,"actualCheckInAt":null,"recordedAt":null}'::jsonb)
+       '{"status":"NONE","checkInReady":null,"reasonCodes":null,"actualCheckInAt":null,"recordedAt":null,
+         "actualCheckInSource":null,"actualCheckInRecordedAt":null}'::jsonb)
    from public.get_room_board_projection(
     'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
     null,'b5484000-0000-4000-8000-000000000002') b),
