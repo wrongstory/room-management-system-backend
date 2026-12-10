@@ -23,6 +23,7 @@ const roomMoveReasonCodeSchema = z.enum([
 
 const reservationScheduleSchema = z.discriminatedUnion('reservationType', [
   z.object({ reservationType: z.literal('standard'), checkOutAt: timestampSchema }),
+  z.object({ reservationType: z.literal('day_use'), checkOutAt: timestampSchema }),
   z.object({ reservationType: z.literal('long_stay'), checkOutAt: timestampSchema.nullable() })
 ]);
 

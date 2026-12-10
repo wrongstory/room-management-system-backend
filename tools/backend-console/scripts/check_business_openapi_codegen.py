@@ -855,8 +855,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 180:
-        raise RuntimeError("전체 source OpenAPI path 수가 180개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 182:
+        raise RuntimeError("전체 source OpenAPI path 수가 182개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -865,8 +865,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 196:
-        raise RuntimeError("전체 source OpenAPI operation 수가 196개와 다릅니다.")
+    if operation_count != 198:
+        raise RuntimeError("전체 source OpenAPI operation 수가 198개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),

@@ -13,7 +13,8 @@ import {
 } from "./runtime.ts";
 import { validateWebPushProviderConfig } from "./web-push-provider.ts";
 
-export const expectedMigrationName = "inspection_reclean_assigned_replacement";
+export const expectedMigrationName =
+  "operator_confirmed_assignment_schedule_evidence";
 // Bundled source release identity, independent of OpenAPI and Deno versions.
 // This is not evidence that rollout, migrations or user acceptance are complete.
 export const backendReleaseVersion = "1.0.21";

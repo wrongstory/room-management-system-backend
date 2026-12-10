@@ -753,7 +753,7 @@ target 생성 당시 고정한 사진 슬롯을 attempt별 사진 version이 참
 |---|---|
 | 계정 명령 | `(actor_profile_id, command_type, idempotency_key)` receipt + canonical request hash. 같은 scope·같은 payload는 동일 결과를 재생하고, 같은 scope·다른 payload는 거부하며, 서로 다른 actor/command의 동일 raw key는 충돌하지 않음. 동시 계정 생성에서 DB winner 외 Auth 사용자는 보상 삭제 |
 | 객실·예약 명령 | actor 최신 상태·admin 역할 + 객실 `state_version`/예약 `version` CAS + actor/명령별 idempotency key + 짧은 전역 advisory lock으로 lock 순서 고정 |
-| 예약 저장 | KST 기준 최소 1박·분 단위 + `[check_in_at, check_out_at)` `tstzrange` GiST exclusion으로 겹침 차단 |
+| 예약 저장 | 기존 숙박은 KST 기준 최소 1박, 2026-12-10 대실 후보 `day_use`는 같은 KST 날짜에서 퇴실>입실. 기존 분 단위 정밀도와 `[check_in_at, check_out_at)` `tstzrange` GiST exclusion을 유지하며 고정/최소 이용시간을 추가하지 않음. [대실 계약](./DAY_USE_RESERVATIONS_20261210.md) |
 | 입·퇴실 전이 | 고유 event key + 예약 lock으로 예정/수동 전이 중복 차단. 한 batch에서는 퇴실을 먼저 닫아 같은 instant의 다음 입실을 지연시키지 않고, worker 중단 중 완전히 지난 미입실 예약도 가짜 check-in 없이 checkout으로 catch-up |
 | 주간 가능일 | 다음 주만 요일 무관 직접 제출. 이번 주 직접 제출은 AVAILABILITY_APPROVAL_REQUIRED(409). 메이드/주차 current version CAS + canonical request hash |
 | 승인형 가능일 변경 | KST 이번 주 pending 1건 + 관리자 결정 row lock + 승인 때만 새 immutable version. 최초 sourceVersion=0/null source 허용. 요청·승인 시 지난 날짜 불변, 승인 시 활성 메이드·배정 충돌 재검증. 반려는 현재 값 유지 |

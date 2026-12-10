@@ -11,7 +11,7 @@ const instant = (v: string) => BigInt(Date.parse(v.replace(/\.\d+/, ''))) * 1000
   + BigInt((v.match(/\.(\d+)/)?.[1] ?? '').padEnd(6, '0'));
 const version = z.string().regex(/^[1-9]\d{0,18}$/).refine(v => BigInt(v) <= 9223372036854775807n);
 const code = z.string().regex(/^[A-Z0-9_]{1,80}$/);
-const type = z.enum(['standard', 'long_stay']);
+const type = z.enum(['standard', 'long_stay', 'day_use']);
 const piiEnvelope = z.strictObject({ version: z.literal(1), keyVersion: z.string().min(1).max(256),
   iv: z.string().base64().refine(v => Buffer.from(v, 'base64').length === 12),
   tag: z.string().base64().refine(v => Buffer.from(v, 'base64').length === 16),

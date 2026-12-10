@@ -1,5 +1,16 @@
 # 프런트엔드 계약 snapshot
 
+## 2026-12-10 입퇴실 근거·현장 준비·대실 후보
+
+프런트 `makee-ham/room-management-system`의 #446/#447을 확인했으며, 이미 입실한 예약의
+예약 가능 조회 수정은 운영 반영된 상태다. 이번 백엔드 source는 OpenAPI **182 paths / 198 operations**다.
+신규 readiness-resolution/field confirmation, `day_use` 예약 유형, 실제 입실 출처와 자동 전이
+검토 사유, 같은 객실의 순차 퇴실 청소 배정 계약을 추가한다. 전역 프런트 snapshot을 바꾸지 않는다.
+운영자 확인에 따른 637·장기 13실 실제 기록과 142 현장 관찰 감사는 정정했지만,
+신규 backend SQL/API와 프런트 UI는 아직 운영 배포 단계가 아니다.
+전체 DB 검증은 승인 전 NOT RUN이다. [이번 운영 결과와 인계](./OPERATIONS_RECOVERY_20261210.md),
+[대실 계약](./DAY_USE_RESERVATIONS_20261210.md), [현장 준비 확인](./ROOM_FIELD_READINESS_20261210.md)을 따른다.
+
 ## 2026-10-31 #534 청소 배정 메모 — dev 병합·운영 미배포
 
 프런트 [#270](https://github.com/makee-ham/room-management-system/issues/270) 인계 대상이다.

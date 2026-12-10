@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { fingerprint } from '../scripts/db-validation-gate.mjs';
 
 // Pure source/catalog mocks only; never execute the exported DB runner here.
 const { execFileSync } = vi.hoisted(() => ({ execFileSync: vi.fn(() => { throw new Error('PROCESS_ACCESS_FORBIDDEN_IN_SOURCE_TEST'); }) }));
@@ -65,6 +66,19 @@ const previousUpgradeCommands = Object.freeze([
 const candidateUpgradeCommand = 'node scripts/test-post-approval-room-issue-upgrade.mjs';
 const fullSqlCommand = 'supabase test db supabase/tests --local';
 const expectedDbCommands = [...previousUpgradeCommands, candidateUpgradeCommand, fullSqlCommand];
+const decemberMigrations = [
+  [180, '20261210001358_day_use_reservation_type.sql', 'day_use_reservation_type'],
+  [181, '20261210001407_day_use_reservation_contract.sql', 'day_use_reservation_contract'],
+  [182, '20261210001521_room_field_readiness_confirmation.sql', 'room_field_readiness_confirmation'],
+  [183, '20261210001536_assignment_checkout_rounds.sql', 'assignment_checkout_rounds'],
+  [184, '20261210002147_reservation_arrival_evidence_guard.sql', 'reservation_arrival_evidence_guard'],
+  [185, '20261210003100_operator_confirmed_assignment_schedule_evidence.sql', 'operator_confirmed_assignment_schedule_evidence'],
+] as const;
+const decemberSqlFixtures = [
+  'assignment_checkout_rounds.sql', 'day_use_cleaning_lifecycle.sql',
+  'operator_confirmed_assignment_schedule_evidence.sql', 'reservation_arrival_review.sql',
+  'reservation_day_use.sql', 'room_field_readiness.sql',
+] as const;
 function assertRequiredDbTestCommand(command: string): void {
   const commands = command.split(' && ');
   expect(commands).toEqual(expectedDbCommands);
@@ -195,6 +209,31 @@ const localInput = { args: [], env: {}, config, endpoint: JSON.stringify('unix:/
     project: 'room-management-system-backend', ports: { '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '54322' }] } }) };
 
 describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () => {
+  it.each(decemberMigrations)('rejects self-rehashed candidate at index %i (%s)', (index, file, name) => {
+    const changed = clone(entries), changedManifest = clone(manifest);
+    const tail = changed[index], record = changedManifest.migrations[index];
+    if (!tail || !record) throw new Error('EXPECTED_20261210_TAIL');
+    expect(tail.file).toBe(file);
+    expect(record.name).toBe(name);
+    // Model an attacker updating both SQL and the manifest consistently. The
+    // independent reviewed pin must still reject the newly privileged body.
+    tail.raw = Buffer.from(`${Buffer.from(tail.raw).toString('utf8').replaceAll('\r\n', '\n')}\ngrant execute on all functions in schema private to service_role;\n`);
+    record.sha256 = createHash('sha256').update(tail.raw).digest('hex');
+    expect(record.sha256).not.toBe(manifest.migrations[index]?.sha256);
+    expect(() => validatePostApprovalUpgradeSource(changedManifest, changed))
+      .toThrow(`Only the reviewed 20261210 ${name} migration is permitted`);
+    expect(execFileSync).not.toHaveBeenCalled();
+  });
+
+  it.each(decemberMigrations)('rejects a timestamp rename at index %i (%s)', (index, file) => {
+    const changed = clone(entries), tail = changed[index];
+    if (!tail) throw new Error('EXPECTED_20261210_TAIL');
+    tail.file = file.replace(/^\d{14}/, timestamp => String(Number(timestamp) + 1));
+    // Same SQL and same canonical hash cannot authorize a different migration identity.
+    expect(() => validatePostApprovalUpgradeSource(manifest, changed)).toThrow();
+    expect(execFileSync).not.toHaveBeenCalled();
+  });
+
   it('accepts the preserved146 prefix and exact reviewed147 extension', () => {
     expect(source.entries[146]?.file).toBe('20261101235415_availability_guard_unused_parameter.sql');
     expect(source.entries[146]?.sha256).toBe('a3d9e37ce45ebe1f1f6b5ad68e63feb79b401ffb4eb26c389520e9c18aec7d3f');
@@ -250,7 +289,11 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
   });
 
   it('accepts the unchanged historical145 prefix and exact reviewed146 extension', () => {
-    expect(source.entries).toHaveLength(180);
+    expect(source.entries).toHaveLength(186);
+    expect(source.entries.slice(180).map(entry => entry.name)).toEqual([
+      'day_use_reservation_type', 'day_use_reservation_contract', 'room_field_readiness_confirmation',
+      'assignment_checkout_rounds', 'reservation_arrival_evidence_guard', 'operator_confirmed_assignment_schedule_evidence'
+    ]);
     expect(source.entries[179]?.file).toBe('20261209142818_inspection_reclean_assigned_replacement.sql');
     expect(source.entries[176]?.file).toBe('20261209141100_inspection_reclean_recovery.sql');
     expect(source.entries[177]?.file).toBe('20261209141105_complaint_administrative_close.sql');
@@ -556,6 +599,25 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
       else commands.push(['node', ...args].join(' '));
     } });
     assertRequiredDbTestCommand(commands.join(' && '));
+    expect(execFileSync).not.toHaveBeenCalled();
+  });
+  it.each(decemberSqlFixtures)('discovers %s in the full SQL directory and binds it to release proof inputs', async file => {
+    const directory = new URL('../supabase/tests/', import.meta.url);
+    const discovered = await readdir(directory, { withFileTypes: true });
+    expect(discovered.find(entry => entry.name === file)?.isFile()).toBe(true);
+    const raw = await readFile(new URL(file, directory));
+    const sql = raw.toString('utf8').replaceAll('\r\n', '\n');
+    expect(sql).toMatch(/^begin;$/m);
+    expect(sql).toMatch(/^select no_plan\(\);$/m);
+    expect(sql).toMatch(/^select \* from finish\(\);\nrollback;\s*$/m);
+    // The suite command above discovers every .sql in this directory. Adding,
+    // changing or omitting any new scenario must invalidate an older DB proof.
+    const base = `100644 blob ${'a'.repeat(40)}\tpackage.json`;
+    const blob = createHash('sha1').update(`blob ${raw.byteLength}\0`).update(raw).digest('hex');
+    const added = `${base}\0${`100644 blob ${blob}\tsupabase/tests/${file}`}`;
+    const changed = added.replace(blob, 'b'.repeat(40));
+    expect(fingerprint(added)).not.toBe(fingerprint(base));
+    expect(fingerprint(changed)).not.toBe(fingerprint(added));
     expect(execFileSync).not.toHaveBeenCalled();
   });
   it.each(['omit-old', 'reorder-old', 'duplicate-old', 'omit-candidate', 'duplicate-candidate', 'candidate-before-old', 'omit-sql', 'linked-sql', 'skip-on-failure'])

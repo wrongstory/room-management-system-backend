@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 180,
+  "totalCount": 186,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 102,
+    "count": 108,
     "first": "assignment_unavailability_reassignment",
-    "head": "inspection_reclean_assigned_replacement"
+    "head": "operator_confirmed_assignment_schedule_evidence"
   },
-  "head": "inspection_reclean_assigned_replacement",
+  "head": "operator_confirmed_assignment_schedule_evidence",
   "migrations": [
     {
       "order": 1,
@@ -913,6 +913,36 @@
       "order": 180,
       "name": "inspection_reclean_assigned_replacement",
       "sha256": "c49ae3ecb5567867b4abfe2d751d5442fdc0d7a5ed91979eeee9768b2d6811bf"
+    },
+    {
+      "order": 181,
+      "name": "day_use_reservation_type",
+      "sha256": "67426e451cbff3c1783e0746c580040796cb446164568240047959bedaa723ed"
+    },
+    {
+      "order": 182,
+      "name": "day_use_reservation_contract",
+      "sha256": "a8fc30b0885361b3bb86891646a63321cad058a9c6b3a6972c625baec3759a47"
+    },
+    {
+      "order": 183,
+      "name": "room_field_readiness_confirmation",
+      "sha256": "60ed04204f3ef521924d1e71b18885a566588e6c2135f40a77db057f8e5b8173"
+    },
+    {
+      "order": 184,
+      "name": "assignment_checkout_rounds",
+      "sha256": "8e9decf06c9cb6f9b9a05939b5195f89d77d132ea88e98de6c5721fef40dc295"
+    },
+    {
+      "order": 185,
+      "name": "reservation_arrival_evidence_guard",
+      "sha256": "ed173eec1303e2a734fe94ddbff8a2242ebb8edf2de6b025b004d637d64325b8"
+    },
+    {
+      "order": 186,
+      "name": "operator_confirmed_assignment_schedule_evidence",
+      "sha256": "682acab8e30811259e6d0da49b57c40722c4b3ac31c7f0f48a3a29a75ae7d7aa"
     }
   ]
 }

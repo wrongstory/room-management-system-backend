@@ -283,9 +283,9 @@ Table private.developer_catalog_previews {
 Table public.reservations {
   id uuid [pk]
   room_id uuid [not null]
-  reservation_type text [not null, note: 'standard/long_stay; immutable']
+  reservation_type text [not null, note: 'standard/long_stay/day_use; immutable; day_use source candidate 2026-12-10']
   check_in_at timestamptz [not null]
-  check_out_at timestamptz [note: 'Required for standard; long_stay may be open-ended']
+  check_out_at timestamptz [note: 'Required for standard/day_use; day_use ends after arrival on the same KST date; long_stay may be open-ended']
   guest_count int [not null]
   status text [not null]
   guest_name_encrypted text
@@ -2608,7 +2608,7 @@ Table private.photo_folder_purge_jobs {
 Table private.reservation_stays {
   id uuid [pk]
   reservation_id uuid [not null, unique, ref: - public.reservations.id]
-  reservation_type text [not null, note: 'standard/long_stay']
+  reservation_type text [not null, note: 'standard/long_stay/day_use']
   status text [not null, note: 'scheduled/active/completed/cancelled']
   scheduled_check_in_at timestamptz [not null]
   scheduled_check_out_at timestamptz [note: 'Null means open-ended long_stay']

@@ -15,7 +15,7 @@ import {
 } from "./runtime.ts";
 
 type ReservationStatus = "active" | "cancelled" | "checked_out";
-type ReservationType = "standard" | "long_stay";
+type ReservationType = "standard" | "long_stay" | "day_use";
 type CleaningKind = "stayover" | "additional";
 
 export interface ReservationRow {
@@ -158,14 +158,18 @@ function reservationScheduleValues(body: Record<string, unknown>): {
   checkOutAt: string | null;
 } {
   if (
-    body.reservationType !== "standard" && body.reservationType !== "long_stay"
+    body.reservationType !== "standard" &&
+    body.reservationType !== "long_stay" &&
+    body.reservationType !== "day_use"
   ) {
-    validationError("reservationType은 standard 또는 long_stay여야 합니다.");
+    validationError(
+      "reservationType은 standard, long_stay 또는 day_use여야 합니다.",
+    );
   }
   const reservationType = body.reservationType as ReservationType;
   if (body.checkOutAt === null) {
-    if (reservationType === "standard") {
-      validationError("standard 예약에는 checkOutAt이 필요합니다.");
+    if (reservationType !== "long_stay") {
+      validationError(`${reservationType} 예약에는 checkOutAt이 필요합니다.`);
     }
     return { reservationType, checkOutAt: null };
   }
@@ -983,7 +987,19 @@ export function reservationDatabaseError(
       "INVALID_RESERVATION_SCHEDULE",
       400,
       "INVALID_RESERVATION_SCHEDULE",
-      "예약은 분 단위이며 최소 1박이어야 합니다.",
+      "예약 시각은 분 단위이며 퇴실은 입실보다 뒤여야 합니다. 숙박은 최소 1박, 대실은 같은 한국 날짜를 사용합니다.",
+    ],
+    [
+      "DAY_USE_RESERVATION_REQUIRES_END",
+      400,
+      "DAY_USE_RESERVATION_REQUIRES_END",
+      "대실 예약에는 퇴실 시각이 필요합니다.",
+    ],
+    [
+      "DAY_USE_DATE_MISMATCH",
+      400,
+      "DAY_USE_DATE_MISMATCH",
+      "대실의 입실·퇴실은 같은 한국 날짜여야 합니다.",
     ],
     [
       "STANDARD_RESERVATION_REQUIRES_END",
@@ -1253,7 +1269,7 @@ function reservationPageRow(value: unknown) {
     room_id: projectionString(row.room_id, uuidPattern),
     reservation_type: projectionEnum(
       row.reservation_type,
-      new Set(["standard", "long_stay"]),
+      new Set(["standard", "long_stay", "day_use"]),
     ) as ReservationType,
     check_in_at: projectionTimestamp(row.check_in_at),
     check_out_at: row.check_out_at === null
@@ -1369,7 +1385,7 @@ function roomMovePreviewProjection(value: unknown) {
     checkInAt: projectionTimestamp(row.checkInAt),
     reservationType: projectionEnum(
       row.reservationType,
-      new Set(["standard", "long_stay"]),
+      new Set(["standard", "long_stay", "day_use"]),
     ),
     checkOutAt: row.checkOutAt === null
       ? null
@@ -1458,7 +1474,7 @@ function roomMoveCommitProjection(value: unknown) {
       room_id: projectionString(reservation.room_id, uuidPattern),
       reservation_type: projectionEnum(
         reservation.reservation_type,
-        new Set(["standard", "long_stay"]),
+        new Set(["standard", "long_stay", "day_use"]),
       ) as ReservationType,
       check_in_at: projectionTimestamp(reservation.check_in_at),
       check_out_at: reservation.check_out_at === null
@@ -2172,6 +2188,7 @@ export async function processReservationTransitions(
     checked_in_count: number;
     checked_out_count: number;
     blocked_check_in_count: number;
+    blocked_checkout_count?: number;
     purged_guest_name_count: number;
   };
   return {
@@ -2179,6 +2196,9 @@ export async function processReservationTransitions(
     checkedInCount: row.checked_in_count,
     checkedOutCount: row.checked_out_count,
     blockedCheckInCount: row.blocked_check_in_count,
+    ...(row.blocked_checkout_count === undefined
+      ? {}
+      : { blockedCheckoutCount: row.blocked_checkout_count }),
     purgedGuestNameCount: row.purged_guest_name_count,
   };
 }

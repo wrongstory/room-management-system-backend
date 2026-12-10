@@ -54,6 +54,10 @@ describe('#328 assignment schedule OpenAPI contract', () => {
     expect(properties.isEarlyCheckIn.description).toContain('room_move');
     expect(properties.isLateCheckout.type).toEqual(['boolean', 'null']);
     expect(properties.isLateCheckout.description).toContain('KST 11:00');
+    for (const field of ['isEarlyCheckIn', 'isLateCheckout'] as const) {
+      expect(properties[field].description).toContain('day_use이면 false');
+      expect(properties[field].description).toContain('기존 불변 snapshot은 재계산하지 않습니다');
+    }
     expect(properties.nextCheckInAt.description).toContain('dueAt에서 역산하지 않습니다');
     expect(properties.isScheduleUpdated.type).toBe('boolean');
     expect(properties.isScheduleUpdated.description).toContain('CAS 증가');
@@ -73,9 +77,9 @@ describe('#328 assignment schedule OpenAPI contract', () => {
     expect(paths['/v1/assignments/{cleaningTargetId}/history'].get.description).toContain('항상 null');
     expect(paths['/v1/assignments'].get['x-required-roles']).toEqual(['admin', 'maid']);
     expect(paths['/v1/assignments/{cleaningTargetId}/history'].get['x-required-roles']).toEqual(['admin', 'maid']);
-    expect(Object.keys(paths)).toHaveLength(180);
+    expect(Object.keys(paths)).toHaveLength(182);
     expect(Object.values(paths).flatMap((path) => Object.keys(path).filter((method) =>
-      ['get', 'post', 'put', 'patch', 'delete'].includes(method)))).toHaveLength(196);
+      ['get', 'post', 'put', 'patch', 'delete'].includes(method)))).toHaveLength(198);
     expect(openApiDocument.info.version).toBe('0.6.0');
   });
 });

@@ -620,6 +620,104 @@ Deno.test("open-ended long-stay requests keep null checkout across preview, crea
   );
 });
 
+Deno.test("day-use preview, create and change keep explicit type and arbitrary positive intervals", async () => {
+  const dayUseRow: ReservationRow = {
+    ...reservationRow,
+    reservation_type: "day_use",
+    check_in_at: "2026-12-11T12:00:00+09:00",
+    check_out_at: "2026-12-11T16:00:00+09:00",
+  };
+  const calls: Array<[string, Record<string, unknown>]> = [];
+  const clients = {
+    admin: {
+      rpc(name: string, args: Record<string, unknown>) {
+        calls.push([name, args]);
+        return Promise.resolve({
+          data: name === "preview_reservation_bookability"
+            ? { evaluated_at: "2026-12-10T00:00:00Z", candidates: [] }
+            : { ...dayUseRow, check_out_at: args.p_check_out_at },
+          error: null,
+        });
+      },
+    },
+  } as unknown as EdgeClients;
+  const body = {
+    roomId: dayUseRow.room_id,
+    reservationType: "day_use",
+    checkInAt: dayUseRow.check_in_at,
+    checkOutAt: dayUseRow.check_out_at,
+    guestCount: 2,
+    expectedRoomVersion: 1,
+  };
+  const preview = await previewReservationBookability(
+    commandRequest("/v1/reservations/bookability/preview", {
+      reservationType: body.reservationType,
+      checkInAt: body.checkInAt,
+      checkOutAt: body.checkOutAt,
+      guestCount: body.guestCount,
+    }),
+    clients,
+    admin,
+  );
+  const created = await createReservation(
+    commandRequest("/v1/reservations", body),
+    clients,
+    admin,
+  );
+  const shortEnd = "2026-12-11T12:01:00+09:00";
+  const changed = await changeReservation(
+    commandRequest(`/v1/reservations/${dayUseRow.id}`, {
+      roomId: body.roomId,
+      reservationType: body.reservationType,
+      checkInAt: body.checkInAt,
+      checkOutAt: shortEnd,
+      guestCount: body.guestCount,
+      expectedVersion: 1,
+      reasonCode: "GUEST_REQUEST",
+    }, "PATCH"),
+    clients,
+    admin,
+    dayUseRow.id,
+  );
+  assert(
+    preview.reservationType === "day_use" &&
+      preview.checkOutAt === dayUseRow.check_out_at &&
+      created.reservationType === "day_use" &&
+      created.checkInAt === dayUseRow.check_in_at &&
+      created.checkOutAt === dayUseRow.check_out_at &&
+      created.checkoutObligationId === dayUseRow.checkout_obligation_id &&
+      changed.reservationType === "day_use" && changed.checkOutAt === shortEnd,
+    "day use does not become an overnight stay or a fixed four-hour product",
+  );
+  assert(
+    calls.map(([name]) => name).join(",") ===
+        "preview_reservation_bookability,create_reservation_v2,change_reservation_v2" &&
+      calls.every(([, args]) => args.p_reservation_type === "day_use"),
+    "every command reaches the typed database contract",
+  );
+  for (const checkout of [null, undefined]) {
+    const error = await captureEdgeError(() =>
+      createReservation(
+        commandRequest("/v1/reservations", { ...body, checkOutAt: checkout }),
+        clients,
+        admin,
+      )
+    );
+    assert(error.status === 400, "day-use checkout is required");
+  }
+  assert(calls.length === 3, "invalid schedules do not reach the database");
+  for (
+    const code of [
+      "DAY_USE_RESERVATION_REQUIRES_END",
+      "DAY_USE_DATE_MISMATCH",
+    ]
+  ) {
+    const error = reservationDatabaseError({ message: `${code}: private` });
+    assert(error.status === 400 && error.code === code, "stable day-use error");
+    assert(!error.message.includes("private"), "private details stay private");
+  }
+});
+
 Deno.test("guest-name create is randomized but keeps a stable request fingerprint", async () => {
   configurePii();
   const calls: Array<Record<string, unknown>> = [];

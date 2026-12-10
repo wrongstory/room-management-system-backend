@@ -1,5 +1,21 @@
 # #328 배정 일정 snapshot·현재 퇴실 조회 계약
 
+## 2026-12-10 대실 신규 캡처 보완
+
+개발 source 후보이며 **Full DB NOT RUN**이다. 아래 #328 출시·검증 수치는 그 시점의
+기록으로 보존한다. 대실 전체 계약은 [대실 API 인계](./DAY_USE_RESERVATIONS_20261210.md)를 따른다.
+
+새 청소 schedule INSERT부터 다음 예약이 `day_use`인 `check_in`은
+`isEarlyCheckIn=false`, source 예약이 `day_use`인 최종 퇴실은 `isLateCheckout=false`다.
+두 값은 서로 다른 예약에서 판단하므로 일반 숙박 퇴실 청소의 다음 12:00 대실 입실도
+얼리 입실로 표시하지 않는다. 일반 숙박·확정 장기 투숙의 KST 경계 계산과
+`room_move`/해당 근거 없음의 null은 유지한다.
+
+최초 통보는 캡처한 값을 고정하며, `get_assignment_schedule_read`와
+`get_assignment_schedule_read_for_plan`은 이를 전달한다. `currentDeparture`는 실제
+퇴실 사실만 제공한다. 어느 조회 경로도 시각만으로 얼리/레이트를 재계산하지 않으며,
+이미 존재하는 schedule revision·notified snapshot에 대한 backfill은 수행하지 않는다.
+
 > #328 최신 gate(2026-10-03): 세션 만료·KST fixture 보완 후 local 개별 검증은 PASS다(Node859·Edge323·Python95·같은 migration SHA의21 upgrades·전체SQL4161·KST145·전체동시성·fresh95·advisors0·합성복구). 초기 전체 `db:test` FAIL과 원래 CI `37017832732`의 migration FAIL은 이력으로 보존한다. 최종 독립 QA·새 exact-head CI·dev 통합은 후속 gate이며 [PR #351](https://github.com/wrongstory/room-management-system-backend/pull/351)은 아직 Draft다. [상세 실행 기록](./ASSIGNMENT_SCHEDULE_SNAPSHOT.md#보완-후-local-개별-최종-검증)을 따른다.
 
 ## 상태와 범위

@@ -1,6 +1,99 @@
 import type { openApiDocument } from "./openapi.ts";
 import { openApiResponse, swaggerUiResponse } from "./openapi.ts";
 import { previewStrategies } from "./assignment-preview-core.ts";
+import {
+  roomFieldReadinessErrors,
+  roomReadinessActions,
+} from "../../../src/modules/rooms/room-field-readiness-contract.ts";
+
+Deno.test("served OpenAPI publishes independent field readiness, actual-arrival provenance and all 401 public errors", async () => {
+  const document = await openApiResponse({}).json() as typeof openApiDocument;
+  const schemas = document.components.schemas;
+  const read = document.paths["/v1/rooms/{roomId}/readiness-resolution"].get;
+  const confirm = document.paths["/v1/rooms/{roomId}/readiness/confirm"]
+    .post as Record<string, unknown>;
+  assert(
+    read.operationId === "getRoomReadinessResolution" &&
+      confirm.operationId === "confirmRoomFieldReadiness",
+    "separate current-state read and observation command",
+  );
+  assert(
+    read["x-required-roles"].join() === "admin" &&
+      JSON.stringify(confirm["x-required-roles"]) === JSON.stringify(["admin"]),
+    "both operations are administrator-only",
+  );
+  assert(
+    read.responses["200"].headers["Cache-Control"].schema.const === "no-store",
+    "current resolution is private",
+  );
+  const response = schemas.RoomReadinessResolution;
+  assert(
+    response.additionalProperties === false &&
+      response.required.includes("initialReadinessStatus") &&
+      response.required.includes("fieldReadinessStatus") &&
+      response.properties.initialReadinessStatus.enum.includes(
+        "NOT_APPLICABLE",
+      ) &&
+      response.properties.fieldReadinessStatus.enum.includes(
+        "NEEDS_CONFIRMATION",
+      ),
+    "old initial state is independent from a current observation",
+  );
+  assert(
+    response.properties.allowedActions.items.enum.join() ===
+      roomReadinessActions.join(),
+    "frontend receives every permitted resolution path",
+  );
+  const request = schemas.RoomFieldReadinessRequest;
+  assert(
+    request.additionalProperties === false &&
+      request.required.join() === "expectedRoomVersion,confirmed" &&
+      request.properties.confirmed.const === true &&
+      request.properties.expectedRoomVersion.maximum ===
+        Number.MAX_SAFE_INTEGER - 1,
+    "strict current-version explicit observation, no client timestamp or inspection approval",
+  );
+  assert(
+    schemas.RoomFieldReadinessReceipt.required.join() ===
+        "roomId,roomStateVersion,confirmedAt" &&
+      schemas.RoomEventType.enum.includes("room.field_readiness_confirmed") &&
+      schemas.RoomEventSummary.properties.confirmedAt.format === "date-time",
+    "new observation receipt and safe timeline event",
+  );
+  const arrival = schemas.RoomArrival;
+  assert(
+    arrival.properties.actualCheckInSource.enum.join() ===
+        [
+          "OPERATOR_CONFIRMED",
+          "SCHEDULER_PROCESSING_TIME",
+          "LEGACY_UNVERIFIED",
+          null,
+        ].join() &&
+      arrival.properties.actualCheckInRecordedAt.format === "date-time" &&
+      !arrival.required.includes("actualCheckInSource"),
+    "actual evidence is distinct from scheduled times and compatible with older projection responses",
+  );
+  assert(
+    arrival.properties.reasonCodes.items.enum.includes(
+      "OCCUPANCY_CORRECTION_REQUIRES_REVIEW",
+    ) &&
+      arrival.properties.reasonCodes.items.enum.includes(
+        "STAY_SEGMENT_REQUIRES_REVIEW",
+      ),
+    "automatic arrival review holds are documented",
+  );
+  const errors = schemas.ErrorCode.enum;
+  assert(
+    errors.length === 401 && new Set(errors).size === 401,
+    "401 distinct served errors after day use and field-readiness contracts",
+  );
+  for (const [code] of roomFieldReadinessErrors) {
+    assert(
+      errors.includes(code),
+      `field-readiness public error is documented: ${code}`,
+    );
+  }
+});
 
 Deno.test("served OpenAPI enables written rejection reasons only on rejection", async () => {
   const document = await openApiResponse({}).json() as typeof openApiDocument;
@@ -152,6 +245,15 @@ Deno.test("assignment schedule separates history and current departure", async (
     snapshot.properties.isLateCheckout.description.includes("KST 11:00"),
     "late planned checkout KST basis",
   );
+  for (const field of ["isEarlyCheckIn", "isLateCheckout"] as const) {
+    assert(
+      snapshot.properties[field].description.includes("day_use이면 false") &&
+        snapshot.properties[field].description.includes(
+          "기존 불변 snapshot은 재계산하지 않습니다",
+        ),
+      "new day-use captures suppress overnight badges without rewriting frozen history",
+    );
+  }
   assert(
     document.paths["/v1/assignments"].get.description.includes(
       "includeHistory=true에서는 모든 행이 null",
@@ -455,13 +557,13 @@ Deno.test("photo OpenAPI collection operations retain raw body boundary, CAS and
     "limited cannot read original ID",
   );
   assert(
-    Object.keys(document.paths).length === 180 &&
+    Object.keys(document.paths).length === 182 &&
       Object.values(document.paths).flatMap((item) =>
           Object.keys(item).filter((method) =>
             ["get", "post", "put", "patch", "delete"].includes(method)
           )
-        ).length === 196,
-    "combined candidate source contract 180/196",
+        ).length === 198,
+    "combined candidate source contract 182/198",
   );
 });
 
@@ -1246,14 +1348,20 @@ Deno.test("OpenAPI publishes bearer and idempotency contracts", async () => {
     .ReservationBookabilityStandardPreviewRequest;
   const bookabilityLongStay = document.components.schemas
     .ReservationBookabilityLongStayPreviewRequest;
+  const bookabilityDayUse = document.components.schemas
+    .ReservationBookabilityDayUsePreviewRequest;
   const createStandard = document.components.schemas
     .ReservationStandardCreateRequest;
   const createLongStay = document.components.schemas
     .ReservationLongStayCreateRequest;
+  const createDayUse =
+    document.components.schemas.ReservationDayUseCreateRequest;
   const changeStandard = document.components.schemas
     .ReservationStandardChangeRequest;
   const changeLongStay = document.components.schemas
     .ReservationLongStayChangeRequest;
+  const changeDayUse =
+    document.components.schemas.ReservationDayUseChangeRequest;
   const bookabilityExample = bookability.requestBody.content["application/json"]
     .example;
   assert(
@@ -1277,6 +1385,8 @@ Deno.test("OpenAPI publishes bearer and idempotency contracts", async () => {
       bookabilityRequest.oneOf[0].$ref ===
         "#/components/schemas/ReservationBookabilityStandardPreviewRequest" &&
       bookabilityRequest.oneOf[1].$ref ===
+        "#/components/schemas/ReservationBookabilityDayUsePreviewRequest" &&
+      bookabilityRequest.oneOf[2].$ref ===
         "#/components/schemas/ReservationBookabilityLongStayPreviewRequest" &&
       bookabilityStandard.properties.roomTypeIds.minItems === 0 &&
       bookabilityExample.reservationType === "standard" &&
@@ -1291,14 +1401,14 @@ Deno.test("OpenAPI publishes bearer and idempotency contracts", async () => {
     "reservation bookability publishes separate interval and readiness axes",
   );
   assert(
-    createRequest.oneOf.length === 2 && changeRequest.oneOf.length === 2,
+    createRequest.oneOf.length === 3 && changeRequest.oneOf.length === 3,
     "create and change publish discriminated reservation schedule variants",
   );
   for (
-    const [standardSchema, longStaySchema] of [
-      [bookabilityStandard, bookabilityLongStay],
-      [createStandard, createLongStay],
-      [changeStandard, changeLongStay],
+    const [standardSchema, longStaySchema, dayUseSchema] of [
+      [bookabilityStandard, bookabilityLongStay, bookabilityDayUse],
+      [createStandard, createLongStay, createDayUse],
+      [changeStandard, changeLongStay, changeDayUse],
     ] as const
   ) {
     assert(
@@ -1309,13 +1419,19 @@ Deno.test("OpenAPI publishes bearer and idempotency contracts", async () => {
         longStaySchema.required.includes("reservationType") &&
         longStaySchema.required.includes("checkOutAt") &&
         longStaySchema.properties.reservationType.const === "long_stay" &&
-        longStaySchema.properties.checkOutAt.type.includes("null"),
-      "standard requires a timestamp while long_stay permits an explicit null end",
+        longStaySchema.properties.checkOutAt.type.includes("null") &&
+        dayUseSchema.required.includes("reservationType") &&
+        dayUseSchema.required.includes("checkOutAt") &&
+        dayUseSchema.properties.reservationType.const === "day_use" &&
+        dayUseSchema.properties.checkOutAt.type === "string",
+      "standard/day_use require a timestamp while long_stay permits an explicit null end",
     );
   }
   for (
     const code of [
       "STANDARD_RESERVATION_REQUIRES_END",
+      "DAY_USE_RESERVATION_REQUIRES_END",
+      "DAY_USE_DATE_MISMATCH",
       "RESERVATION_TYPE_IMMUTABLE",
       "RESERVATION_END_IMMUTABLE",
       "OPEN_ENDED_STAY_REQUIRES_END",

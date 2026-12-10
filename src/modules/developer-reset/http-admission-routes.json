@@ -1678,6 +1678,21 @@
   },
   {
     "method": "POST",
+    "path": "/v1/rooms/{roomId}/readiness/confirm",
+    "routeId": "confirmRoomFieldReadiness",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "confirm_room_field_readiness",
+    "commandName": "room.field_readiness.confirm",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "ROOM_FIELD_READINESS"
+  },
+  {
+    "method": "POST",
     "path": "/v1/assignments/{cleaningTargetId}/reclean-recovery",
     "routeId": "resolveInspectionRecleanRecovery",
     "kind": "BUSINESS_WRITE",

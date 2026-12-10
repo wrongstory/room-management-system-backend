@@ -13,6 +13,7 @@ const sourcePaths = [
   'src/modules/rooms/room-ready-correction-contract.ts',
   'src/modules/rooms/room-arrival-contract.ts',
   'src/modules/rooms/room-initial-readiness-contract.ts',
+  'src/modules/rooms/room-field-readiness-contract.ts',
   'src/modules/rooms/room-recovery-candidates.ts',
   'src/modules/rooms/room-fixed-memo-contract.ts',
   'src/modules/assignments/force-recall.ts',
