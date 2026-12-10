@@ -494,7 +494,7 @@ export function validatePostApprovalUpgradeSource(manifest, entries) {
   }
   if (validated.length >= 185) {
     assert.equal(validated[184].file, '20261210002147_reservation_arrival_evidence_guard.sql');
-    assert.equal(validated[184].sha256, 'ed173eec1303e2a734fe94ddbff8a2242ebb8edf2de6b025b004d637d64325b8',
+    assert.equal(validated[184].sha256, '8513779df660f3a43f3f68b85ec2286cf793933dbb77daf39e76518f7c83d17b',
       'Only the reviewed 20261210 reservation_arrival_evidence_guard migration is permitted');
   }
   if (validated.length >= 186) {

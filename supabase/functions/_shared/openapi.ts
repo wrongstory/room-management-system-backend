@@ -13239,6 +13239,33 @@ export const openApiDocument = {
             description:
               "암호화 보존 기간 내의 고객명. active business admin 단건 조회에서만 복호화됩니다.",
           },
+          transitionReview: {
+            type: "object",
+            additionalProperties: false,
+            required: ["checkInReasonCodes", "checkoutReasonCode"],
+            properties: {
+              checkInReasonCodes: {
+                type: "array",
+                items: {
+                  type: "string",
+                  enum: [
+                    "OCCUPANCY_CORRECTION_REQUIRES_REVIEW",
+                    "STAY_SEGMENT_REQUIRES_REVIEW",
+                  ],
+                },
+              },
+              checkoutReasonCode: {
+                type: ["string", "null"],
+                enum: [
+                  "DAY_USE_ACTUAL_ARRIVAL_REQUIRED",
+                  "CHECKOUT_REQUIRES_REVIEW",
+                  null,
+                ],
+              },
+            },
+            description:
+              "현재 실제 입퇴실 사실을 검토해야 자동 처리를 재개할 수 있는 예약입니다. 관리자 읽기 전용 안내입니다.",
+          },
         },
       },
       ReservationListEnvelope: {

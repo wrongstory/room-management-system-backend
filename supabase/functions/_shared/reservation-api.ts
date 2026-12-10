@@ -1,5 +1,6 @@
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import { recordSensitiveReservationRead } from "./activity-api.ts";
+import { parseReservationTransitionReview } from "../../../src/modules/reservations/reservation-transition-review.ts";
 import type {
   EdgeActor,
   EdgeClients,
@@ -1702,24 +1703,36 @@ export async function previewReservationBookability(
 }
 
 export async function getReservation(
+  request: Request,
   clients: EdgeClients,
   actor: EdgeActor,
   reservationId: string,
 ) {
   requireReservationAdmin(actor);
-  const { data, error } = await clients.admin.rpc("get_reservation_detail", {
-    p_actor_profile_id: actor.profileId,
-    p_reservation_id: uuidValue(reservationId, "reservationId"),
-  });
+  const { data, error } = await clients.admin.rpc(
+    "get_reservation_detail_with_review",
+    {
+      p_actor_profile_id: actor.profileId,
+      p_session_id: verifiedRequestSessionId(request),
+      p_reservation_id: uuidValue(reservationId, "reservationId"),
+    },
+  );
   if (error) throw reservationDatabaseError(error);
-  const row = (data as ReservationRow[] | null)?.[0];
-  if (!row) {
+  const detail = (data as {
+    reservation: ReservationRow;
+    transition_review: unknown;
+  }[] | null)?.[0];
+  if (!detail) {
     throw new EdgeError(
       404,
       "RESERVATION_NOT_FOUND",
       "예약을 찾을 수 없습니다.",
     );
   }
+  const row = detail.reservation;
+  const transitionReview = parseReservationTransitionReview(
+    detail.transition_review,
+  );
   let guestName: string | null = null;
   if (row.guest_name_encrypted) {
     guestName = await decryptGuestName(
@@ -1728,7 +1741,7 @@ export async function getReservation(
     );
     await recordSensitiveReservationRead(clients, actor, row.id);
   }
-  return { ...toReservation(row), guestName };
+  return { ...toReservation(row), guestName, transitionReview };
 }
 
 export async function createReservation(

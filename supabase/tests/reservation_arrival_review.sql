@@ -62,6 +62,14 @@ select is(private.reservation_auto_arrival_review_reasons(pg_temp.arrival_id(21)
   array['OCCUPANCY_CORRECTION_REQUIRES_REVIEW']::text[],'bounded corrected stay requires an explicit review');
 select is(private.reservation_auto_arrival_review_reasons(pg_temp.arrival_id(22),clock_timestamp()),
   array['OCCUPANCY_CORRECTION_REQUIRES_REVIEW']::text[],'open-ended corrected stay requires the same explicit review');
+select is((select transition_review->'checkInReasonCodes'
+  from public.get_reservation_detail_with_review(pg_temp.arrival_id(1),pg_temp.arrival_id(201),pg_temp.arrival_id(21))),
+  '["OCCUPANCY_CORRECTION_REQUIRES_REVIEW"]'::jsonb,
+  'administrator detail explains the held reservation even without a current stay segment');
+select is((select transition_review
+  from public.get_reservation_detail_with_review(pg_temp.arrival_id(1),pg_temp.arrival_id(201),pg_temp.arrival_id(24))),
+  '{"checkInReasonCodes":[],"checkoutReasonCode":null}'::jsonb,
+  'a normal reservation has no review holds');
 select ok((select bool_and(f.initial_readiness_status='FIRST_USE_READY')
   from public.rooms r cross join lateral private.room_cleanliness_state(r.id,clock_timestamp()) f
   where r.id in(pg_temp.arrival_id(11),pg_temp.arrival_id(12))),
@@ -179,6 +187,9 @@ select is((select count(*) from missed_original where target_id is not null),3::
   'all missed bounded reservations already have their own planned checkout target');
 select is(private.reservation_auto_checkout_review_required(pg_temp.arrival_id(26),clock_timestamp()),true,
   'expired day use without actual arrival requires review before automatic checkout');
+select is((select transition_review->>'checkoutReasonCode'
+  from public.get_reservation_detail_with_review(pg_temp.arrival_id(1),pg_temp.arrival_id(201),pg_temp.arrival_id(26))),
+  'DAY_USE_ACTUAL_ARRIVAL_REQUIRED','detail distinguishes an expired unused day use from ordinary checkout');
 select is(private.reservation_auto_checkout_review_required(pg_temp.arrival_id(27),clock_timestamp()),false,
   'the existing standard no-show catch-up remains allowed without actual arrival');
 select is(private.reservation_auto_checkout_review_required(pg_temp.arrival_id(28),clock_timestamp()),false,
@@ -271,6 +282,11 @@ select is((select count(*) from public.room_occupancy_events e where e.reservati
   'scheduler after cancellation cannot invent a day-use check-in or checkout');
 select is((select count(*) from public.cleaning_targets where reservation_id=pg_temp.arrival_id(26)),1::bigint,
   'the cancelled day-use plan retains one stable target identity after another scheduler retry');
+select is((select count(*) from generate_series(26,28) n
+  cross join lateral public.get_reservation_detail_with_review(
+    pg_temp.arrival_id(1),pg_temp.arrival_id(201),pg_temp.arrival_id(n)) d
+  where d.transition_review='{"checkInReasonCodes":[],"checkoutReasonCode":null}'::jsonb),
+  3::bigint,'cancelled and checked-out reservations do not retain automatic review prompts');
 
 set constraints all immediate;
 select * from finish();

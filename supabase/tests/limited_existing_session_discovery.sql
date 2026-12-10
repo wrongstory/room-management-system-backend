@@ -67,6 +67,7 @@ insert into limited_session_caller_extensions values
 -- Exact approved later callers (130/137/141/143), never a name/count wildcard.
 insert into limited_session_caller_extensions values
   ('public.get_room_board_arrival_projection(uuid,uuid,date,uuid)','public.get_room_board_arrival_projection','snapshot','s','service-only'),
+  ('public.get_reservation_detail_with_review(uuid,uuid,uuid)','public.get_reservation_detail_with_review','snapshot','s','service-only'),
   ('private.assert_operation_http_identity(jsonb,uuid,uuid,text)','private.assert_operation_http_identity','fresh','v','owner-only'),
   ('public.acquire_operation_lifecycle_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)','public.acquire_operation_lifecycle_admission','fresh','v','service-only'),
   ('public.acquire_operation_offline_resolution_admission(text,bigint,uuid,uuid,text,text,timestamptz,text,text,text)','public.acquire_operation_offline_resolution_admission','fresh','v','service-only'),

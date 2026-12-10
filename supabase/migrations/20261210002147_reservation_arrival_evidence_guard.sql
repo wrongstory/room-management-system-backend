@@ -51,6 +51,33 @@ $$;
 revoke all on function private.reservation_auto_checkout_review_required(uuid,timestamptz)
   from public,anon,authenticated,service_role;
 
+create function public.get_reservation_detail_with_review(
+  p_actor_profile_id uuid,
+  p_session_id uuid,
+  p_reservation_id uuid
+) returns table(reservation jsonb, transition_review jsonb)
+language plpgsql stable security definer set search_path='' as $$
+declare
+  source public.reservations;
+  evaluated_at timestamptz := statement_timestamp();
+  checkout_review text := null;
+begin
+  perform private.assert_attempt_actor_session(p_actor_profile_id,p_session_id,true);
+  select * into source from public.reservations where id=p_reservation_id;
+  if not found then return; end if;
+  if source.actual_checkout_at is null and source.check_out_at<=evaluated_at
+    and private.reservation_auto_checkout_review_required(source.id,evaluated_at) then
+    checkout_review:=case when source.reservation_type='day_use' and source.actual_check_in_at is null
+      then 'DAY_USE_ACTUAL_ARRIVAL_REQUIRED' else 'CHECKOUT_REQUIRES_REVIEW' end;
+  end if;
+  source.room_id:=private.reservation_projected_room_id(source,evaluated_at);
+  return query select to_jsonb(source),jsonb_build_object(
+    'checkInReasonCodes',private.reservation_auto_arrival_review_reasons(source.id,evaluated_at),
+    'checkoutReasonCode',checkout_review);
+end $$;
+revoke all on function public.get_reservation_detail_with_review(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.get_reservation_detail_with_review(uuid,uuid,uuid) to service_role;
+
 create index audit_reservation_actual_time_corrections_idx
   on public.audit_events(entity_id,recorded_at desc,id)
   where entity_type='reservation' and event_type='reservation.actual_times_corrected';

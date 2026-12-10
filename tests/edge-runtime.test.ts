@@ -464,7 +464,7 @@ describe('Supabase Edge runtime PoC contract', () => {
       'list_reservations',
       'list_reservations_page',
       'preview_reservation_bookability',
-      'get_reservation_detail',
+      'get_reservation_detail_with_review',
       'create_reservation_v2',
       'change_reservation_v2',
       'cancel_reservation',

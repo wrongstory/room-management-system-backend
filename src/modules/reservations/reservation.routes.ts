@@ -200,7 +200,8 @@ export function createReservationRoutes(service: ReservationService): FastifyPlu
       }
     );
 
-    app.get('/:reservationId', { preHandler: adminPreHandler }, async (request) => {
+    app.get('/:reservationId', { preHandler: adminPreHandler }, async (request, reply) => {
+      reply.header('Cache-Control', 'no-store');
       const { reservationId } = reservationIdSchema.parse(request.params);
       return { reservation: await service.get(request.actor, reservationId) };
     });

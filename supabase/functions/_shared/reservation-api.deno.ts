@@ -109,6 +109,14 @@ function commandRequest(
   });
 }
 
+function reservationDetailRequest(): Request {
+  return new Request(`http://localhost/v1/reservations/${reservationRow.id}`, {
+    headers: {
+      authorization: `Bearer ${jwtWithSession(manualCancelSessionId)}`,
+    },
+  });
+}
+
 function configurePii(): void {
   const key = new Uint8Array(32);
   key.fill(7);
@@ -882,9 +890,19 @@ Deno.test("detail records sensitive activity only when a decrypted name is retur
     admin: {
       async rpc(name: string, argumentsValue: Record<string, unknown>) {
         calls.push([name, argumentsValue]);
-        if (name === "get_reservation_detail") {
+        if (name === "get_reservation_detail_with_review") {
           return {
-            data: [{ ...reservationRow, guest_name_encrypted: encrypted }],
+            data: [{
+              reservation: {
+                ...reservationRow,
+                guest_name_encrypted: encrypted,
+              },
+              transition_review: {
+                checkInReasonCodes: ["OCCUPANCY_CORRECTION_REQUIRES_REVIEW"],
+                checkoutReasonCode: null,
+                privateField: "must-not-leak",
+              },
+            }],
             error: null,
           };
         }
@@ -893,8 +911,24 @@ Deno.test("detail records sensitive activity only when a decrypted name is retur
     },
   } as unknown as EdgeClients;
 
-  const detail = await getReservation(clients, admin, reservationRow.id);
+  const detail = await getReservation(
+    reservationDetailRequest(),
+    clients,
+    admin,
+    reservationRow.id,
+  );
   assert(detail.guestName === "홍길동", "detail decrypts the guest name");
+  assert(
+    calls[0][1].p_session_id === manualCancelSessionId,
+    "current session is bound to this read",
+  );
+  assert(
+    JSON.stringify(detail.transitionReview) === JSON.stringify({
+      checkInReasonCodes: ["OCCUPANCY_CORRECTION_REQUIRES_REVIEW"],
+      checkoutReasonCode: null,
+    }),
+    "detail exposes only the permitted review reasons",
+  );
   assert(calls[1][0] === "record_actor_activity_event", "activity RPC");
   assert(calls[1][1].p_event_type === "sensitive.read", "sensitive event");
   assert(
@@ -918,9 +952,18 @@ Deno.test("sensitive detail fails closed when activity recording fails", async (
           encrypted = String(argumentsValue.p_guest_name_encrypted);
           return { data: reservationRow, error: null };
         }
-        if (name === "get_reservation_detail") {
+        if (name === "get_reservation_detail_with_review") {
           return {
-            data: [{ ...reservationRow, guest_name_encrypted: encrypted }],
+            data: [{
+              reservation: {
+                ...reservationRow,
+                guest_name_encrypted: encrypted,
+              },
+              transition_review: {
+                checkInReasonCodes: [],
+                checkoutReasonCode: null,
+              },
+            }],
             error: null,
           };
         }
@@ -942,7 +985,12 @@ Deno.test("sensitive detail fails closed when activity recording fails", async (
     admin,
   );
   const error = await captureEdgeError(() =>
-    getReservation(clients, admin, reservationRow.id)
+    getReservation(
+      reservationDetailRequest(),
+      clients,
+      admin,
+      reservationRow.id,
+    )
   );
   assert(error.code === "ACTIVITY_LOG_UNAVAILABLE", "fail closed");
 });

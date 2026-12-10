@@ -2233,6 +2233,7 @@ async function handleApiRequestCore(
       return jsonResponse(
         {
           reservation: await getReservation(
+            request,
             clients,
             actor,
             reservationIdFromPath(path),

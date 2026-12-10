@@ -9,6 +9,10 @@ import {
   ReservationCursorCodec,
   reservationCursorScope
 } from './reservation-cursor.js';
+import {
+  parseReservationTransitionReview,
+  type ReservationTransitionReview
+} from './reservation-transition-review.js';
 
 export type ReservationStatus = 'active' | 'cancelled' | 'checked_out';
 export type ReservationType = 'standard' | 'long_stay' | 'day_use';
@@ -33,6 +37,7 @@ export interface Reservation {
 
 export interface ReservationDetail extends Reservation {
   guestName: string | null;
+  transitionReview?: ReservationTransitionReview;
 }
 
 export type ReservationBookabilityReason =
@@ -395,7 +400,7 @@ function ensureAdmin(actor: Actor): void {
 }
 
 // Called only with the Auth-verified Actor; the DB rechecks the exact live session.
-function cancellationSessionId(actor: Actor): string {
+function reservationSessionId(actor: Actor): string {
   try {
     const payload = actor.accessToken.split('.')[1];
     const claims = payload
@@ -1063,19 +1068,22 @@ export class SupabaseReservationService implements ReservationService {
 
   async get(actor: Actor, reservationId: string): Promise<ReservationDetail> {
     ensureAdmin(actor);
-    const { data, error } = await this.clients.admin.rpc('get_reservation_detail', {
+    const { data, error } = await this.clients.admin.rpc('get_reservation_detail_with_review', {
       p_actor_profile_id: actor.profileId,
+      p_session_id: reservationSessionId(actor),
       p_reservation_id: reservationId
     });
     if (error) {
       throw reservationError(error);
     }
-    const row = (data as ReservationRow[] | null)?.[0];
-    if (!row) {
+    const detail = (data as { reservation: ReservationRow; transition_review: unknown }[] | null)?.[0];
+    if (!detail) {
       throw new AppError(404, 'RESERVATION_NOT_FOUND', '예약을 찾을 수 없습니다.');
     }
+    const row = detail.reservation;
     return {
       id: row.id,
+      transitionReview: parseReservationTransitionReview(detail.transition_review),
       roomId: row.room_id,
       reservationType: row.reservation_type,
       checkInAt: row.check_in_at,
@@ -1345,7 +1353,7 @@ export class SupabaseReservationService implements ReservationService {
     };
     const { data, error } = await this.clients.admin.rpc('cancel_manual_cleaning_request_with_session', {
       p_actor_profile_id: actor.profileId,
-      p_session_id: cancellationSessionId(actor),
+      p_session_id: reservationSessionId(actor),
       p_target_id: input.targetId,
       p_expected_version: input.expectedVersion,
       p_reason_code: input.reasonCode,

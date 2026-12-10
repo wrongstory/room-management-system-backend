@@ -61,6 +61,7 @@ Deno.test("served OpenAPI publishes independent field readiness, actual-arrival 
     "new observation receipt and safe timeline event",
   );
   const arrival = schemas.RoomArrival;
+  const requiredArrivalFields: readonly string[] = arrival.required;
   assert(
     arrival.properties.actualCheckInSource.enum.join() ===
         [
@@ -70,7 +71,8 @@ Deno.test("served OpenAPI publishes independent field readiness, actual-arrival 
           null,
         ].join() &&
       arrival.properties.actualCheckInRecordedAt.format === "date-time" &&
-      !arrival.required.includes("actualCheckInSource"),
+      !requiredArrivalFields.includes("actualCheckInSource") &&
+      !requiredArrivalFields.includes("actualCheckInRecordedAt"),
     "actual evidence is distinct from scheduled times and compatible with older projection responses",
   );
   assert(
@@ -81,6 +83,14 @@ Deno.test("served OpenAPI publishes independent field readiness, actual-arrival 
         "STAY_SEGMENT_REQUIRES_REVIEW",
       ),
     "automatic arrival review holds are documented",
+  );
+  const detail = schemas.ReservationDetail;
+  const requiredDetailFields: readonly string[] = detail.required;
+  assert(
+    !requiredDetailFields.includes("transitionReview") &&
+      detail.properties.transitionReview.properties.checkoutReasonCode.enum
+        .includes("DAY_USE_ACTUAL_ARRIVAL_REQUIRED"),
+    "older reservation details remain compatible and missed day use exposes a distinct review reason",
   );
   const errors = schemas.ErrorCode.enum;
   assert(
