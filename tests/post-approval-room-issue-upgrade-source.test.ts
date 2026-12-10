@@ -289,10 +289,11 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
   });
 
   it('accepts the unchanged historical145 prefix and exact reviewed146 extension', () => {
-    expect(source.entries).toHaveLength(186);
+    expect(source.entries).toHaveLength(187);
     expect(source.entries.slice(180).map(entry => entry.name)).toEqual([
       'day_use_reservation_type', 'day_use_reservation_contract', 'room_field_readiness_confirmation',
-      'assignment_checkout_rounds', 'reservation_arrival_evidence_guard', 'operator_confirmed_assignment_schedule_evidence'
+      'assignment_checkout_rounds', 'reservation_arrival_evidence_guard', 'operator_confirmed_assignment_schedule_evidence',
+      'maid_parallel_room_execution'
     ]);
     expect(source.entries[179]?.file).toBe('20261209142818_inspection_reclean_assigned_replacement.sql');
     expect(source.entries[176]?.file).toBe('20261209141100_inspection_reclean_recovery.sql');

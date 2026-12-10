@@ -61,7 +61,7 @@ select throws_ok($$select public.get_current_cleaning_attempt(pg_temp.eid(6),pg_
 -- #654: the bulk screen read has the single-read field values, permissions,
 -- and assignment revision, while a revoked/foreign/unknown id is omitted.
 insert into auth.sessions(id,user_id) values
- (pg_temp.eid(702),pg_temp.eid(102)), (pg_temp.eid(704),pg_temp.eid(104));
+ (pg_temp.eid(701),pg_temp.eid(101)), (pg_temp.eid(702),pg_temp.eid(102)), (pg_temp.eid(704),pg_temp.eid(104));
 create function pg_temp.batch_attempt(actor integer, session_n integer, ids integer[]) returns jsonb language sql as $$
   select public.list_current_cleaning_attempt_summaries(pg_temp.eid(actor),pg_temp.eid(session_n),
     array(select pg_temp.eid(n) from unnest(ids) with ordinality requested(n, pos) order by pos))
@@ -124,6 +124,8 @@ select is(pg_temp.probe_overdue_execution('2040-03-02 10:00+09'),'in_progress',
 select throws_ok($$select pg_temp.run_execution(1,'start',1,null,null,3,'2040-03-02 10:00+09')$$,
   '42501','ATTEMPT_ACCESS_REQUIRED','the same late start remains unavailable to another maid');
 select is(pg_temp.probe_overdue_execution('2040-03-01 15:00+09',true),'field_completed','overdue current owner can complete physical work');
+select pg_temp.install_room_pin_fixture(room_id,pg_temp.eid(1)) from public.cleaning_targets
+where id in (pg_temp.eid(302),pg_temp.eid(303));
 select private.emit_notification_v1('assignment.commit_notified',pg_temp.eid(1),pg_temp.eid(2),
   'cleaning_assignment',pg_temp.eid(401)::text,'현재 배정','청소를 시작해 주세요.',
   (select room_id from public.cleaning_targets where id=pg_temp.eid(301)),pg_temp.eid(301),pg_temp.eid(301),'2040-03-01 09:00+09');
@@ -132,7 +134,7 @@ select private.emit_notification_v1('reservation.extension_revoked',pg_temp.eid(
   (select room_id from public.cleaning_targets where id=pg_temp.eid(301)),pg_temp.eid(301),pg_temp.eid(301),'2040-03-01 09:01+09');
 select private.emit_notification_v1('assignment.commit_notified',pg_temp.eid(1),pg_temp.eid(2),
   'cleaning_assignment',pg_temp.eid(402)::text,'다른 배정','다른 배정 알림입니다.',
-  (select room_id from public.cleaning_targets where id=pg_temp.eid(302)),pg_temp.eid(302),pg_temp.eid(302),'2040-03-01 09:02+09');
+  (select room_id from public.cleaning_targets where id=pg_temp.eid(302)),pg_temp.eid(302),pg_temp.eid(302),clock_timestamp());
 select private.emit_notification_v1('assignment.commit_notified',pg_temp.eid(1),pg_temp.eid(3),
   'cleaning_assignment',pg_temp.eid(412)::text,'다른 메이드 배정','다른 메이드 알림입니다.',
   (select room_id from public.cleaning_targets where id=pg_temp.eid(312)),pg_temp.eid(312),pg_temp.eid(312),'2040-03-01 09:03+09');
@@ -141,10 +143,13 @@ select ok((select count(*)=4 from public.notifications where contract_version=1
   and (select count(*)=4 from private.notification_delivery_outbox o join public.notifications n on n.id=o.notification_id
     where n.source_entity_id in (pg_temp.eid(401)::text,pg_temp.eid(402)::text,pg_temp.eid(412)::text)),
   'start resolver fixtures contain four inbox rows and actionable plus informational deliveries');
+-- Fixture notification emission updates the transaction-local counter. Set it up before the start under test.
+select private.emit_notification_v1('assignment.commit_notified',pg_temp.eid(1),pg_temp.eid(2),
+  'cleaning_assignment',pg_temp.eid(403)::text,'병행 배정','객실별 PIN 확인',
+  (select room_id from public.cleaning_targets where id=pg_temp.eid(303)),pg_temp.eid(303),pg_temp.eid(303),clock_timestamp());
 insert into execution_result values('start',pg_temp.run_execution(1,'start'));
 select is(pg_temp.batch_attempt(2,702,array[401])->0->'attempt',pg_temp.single_summary(2,401),
   'batch and single share the running status, CAS version and timestamps');
-delete from auth.sessions where id in (pg_temp.eid(702),pg_temp.eid(704));
 select is((select value->>'status' from execution_result where label='start'),'in_progress','scheduled starts online');
 select is((select execution_version::int from public.cleaning_attempts where id=pg_temp.eid(501)),2,'start increments version once');
 select ok((select resolved_at is not null from public.notifications
@@ -183,7 +188,45 @@ select ok(array[
   ]=array['','','','',''],
   'start replay leaves writer, terminal, and counter GUCs clear');
 select throws_ok($$select pg_temp.run_execution(1,'start',1,null,repeat('b',64))$$,'23505','IDEMPOTENCY_KEY_REUSED','same scope different hash conflicts');
-select throws_ok($$select pg_temp.run_execution(2,'start')$$,'55000','MAID_ALREADY_IN_PROGRESS','same maid cannot start another room');
+create function pg_temp.reveal_assigned_room(n integer,p_actor integer,p_session integer) returns jsonb language sql as $$
+ select public.begin_room_pin_reveal(pg_temp.eid(p_actor),pg_temp.eid(p_session),
+  (select room_id from public.cleaning_targets where id=pg_temp.eid(300+n)),
+  pg_temp.eid(400+n),null,null,pg_temp.eid(800+n))
+$$;
+insert into execution_result values('room-b-pin',pg_temp.reveal_assigned_room(2,2,702)),
+                                   ('room-c-pin',pg_temp.reveal_assigned_room(3,2,702));
+select is((select count(*) from execution_result where label in ('room-b-pin','room-c-pin')
+  and value->>'pin_version'='1'),2::bigint,'the two other assigned rooms allow PIN reveal while room A is running');
+select lives_ok($$select public.finalize_room_pin_reveal(pg_temp.eid(2),pg_temp.eid(702),t.room_id,
+  (r.value->>'lease_id')::uuid,pg_temp.eid(800+n))
+  from (values (2,'room-b-pin'),(3,'room-c-pin')) v(n,label)
+  join execution_result r on r.label=v.label join public.cleaning_targets t on t.id=pg_temp.eid(300+n)$$,
+ 'both other rooms pass the final PIN authorization check');
+select throws_ok($$select pg_temp.reveal_assigned_room(3,4,704)$$,'42501','PIN_ENTITLEMENT_REQUIRED',
+ 'another maid cannot reveal room C with the assignment ID');
+create function pg_temp.start_assigned_room_with_lease(n integer) returns jsonb language sql as $$
+ select private.start_attempt_with_lease_at(pg_temp.eid(2),pg_temp.eid(702),pg_temp.eid(500+n),1,
+  pg_temp.eid(400+n),2,'execution-start-lease-'||n,repeat('a',64),'2040-03-01 10:00+09')
+$$;
+insert into execution_result values('room-b-start',pg_temp.start_assigned_room_with_lease(2)),
+                                   ('room-c-start',pg_temp.start_assigned_room_with_lease(3));
+select is((select count(distinct value #>> '{lease,leaseId}') from execution_result
+  where label in ('room-b-start','room-c-start')),2::bigint,'each room start issues an independent offline lease');
+select is((select count(*) from public.cleaning_attempts where maid_profile_id=pg_temp.eid(2)
+  and status='in_progress'),3::bigint,'one maid may start all three different rooms');
+select is(pg_temp.start_assigned_room_with_lease(2),(select value from execution_result where label='room-b-start'),
+ 'replaying another room start preserves its result');
+select is((select count(*) from public.audit_events where entity_id=pg_temp.eid(502)
+  and event_type='cleaning.attempt_started'),1::bigint,'the second room has one start audit after replay');
+select throws_ok($$select public.manage_cleaning_attempt_lifecycle(pg_temp.eid(1),pg_temp.eid(701),
+  pg_temp.eid(501),2,pg_temp.eid(401),2,
+  (select account_lifecycle_version from public.profiles where id=pg_temp.eid(2)),
+  'allow_finish','{}','DEACTIVATION_FINISH_CURRENT','execution-allow-one',repeat('a',64))$$,
+ '55000','ACCOUNT_EXECUTION_LIFECYCLE_REQUIRED','one-attempt completion grant cannot strand the other two rooms');
+select ok((select status='active' from public.profiles where id=pg_temp.eid(2))
+  and not exists(select 1 from private.attempt_capability_grants where actor_profile_id=pg_temp.eid(2)),
+ 'disallowed account command rolls back the capability and preserves the active profile');
+delete from auth.sessions where id in (pg_temp.eid(701),pg_temp.eid(702),pg_temp.eid(704));
 select throws_ok($$update public.profiles set status='inactive' where id=pg_temp.eid(2)$$,'55000','ACCOUNT_EXECUTION_LIFECYCLE_REQUIRED','generic deactivate cannot strand running attempt');
 select throws_ok($$update public.profiles set status='upload_only' where id=pg_temp.eid(2)$$,'55000','ACCOUNT_EXECUTION_LIFECYCLE_REQUIRED','upload-only cannot bypass pending lifecycle policy');
 select throws_ok($$update public.profiles set role='admin' where id=pg_temp.eid(2)$$,'55000','ACCOUNT_EXECUTION_LIFECYCLE_REQUIRED','role change cannot strand running attempt');
@@ -215,14 +258,18 @@ select is((select count(*)::int from public.notifications where source_entity_ki
 select throws_ok($$update public.cleaning_attempts set status='in_progress' where id=pg_temp.eid(501)$$,'23514','ATTEMPT_INVALID_TRANSITION','field completed cannot return to in-progress');
 select throws_ok($$update public.cleaning_attempts set ended_at=ended_at+interval '1 second' where id=pg_temp.eid(501)$$,
  '23514','ATTEMPT_EXECUTION_TIMESTAMP_IMMUTABLE','physical completion end timestamp immutable');
-select lives_ok($$update public.profiles set status='inactive' where id=pg_temp.eid(2)$$,'after field completion generic account transition resumes');
+select is((select count(*) from public.cleaning_attempts where id in (pg_temp.eid(502),pg_temp.eid(503))
+  and status='in_progress'),2::bigint,'completing A leaves B and C in progress');
+select lives_ok($$select pg_temp.run_execution(2,'complete_field_work',2)$$,'room B can complete independently');
+select lives_ok($$select pg_temp.run_execution(3,'complete_field_work',2)$$,'room C can complete independently');
+select lives_ok($$update public.profiles set status='inactive' where id=pg_temp.eid(2)$$,'after all running work is completed generic account transition resumes');
 select throws_ok($$select pg_temp.run_execution(1,'complete_field_work',2)$$,'42501','MAID_REQUIRED','inactive actor cannot replay privileged command');
 update public.profiles set status='active',must_change_password=true where id=pg_temp.eid(2);
 select throws_ok($$select pg_temp.batch_attempt(2,702,array[401])$$,'42501','PASSWORD_CHANGE_REQUIRED','batch rechecks password change requirement');
-select throws_ok($$select pg_temp.run_execution(2,'start')$$,'42501','PASSWORD_CHANGE_REQUIRED','temporary password blocks execution');
+select throws_ok($$select pg_temp.run_execution(5,'start')$$,'42501','PASSWORD_CHANGE_REQUIRED','temporary password blocks execution');
 update public.profiles set must_change_password=false where id=pg_temp.eid(2);
-select lives_ok($$select pg_temp.run_execution(2,'start')$$,'completed maid may start next assignment');
-select lives_ok($$select pg_temp.run_execution(2,'complete_field_work',2)$$,'same timestamp start/complete allowed without fabricated duration');
+select lives_ok($$select pg_temp.run_execution(5,'start')$$,'completed maid may start next assignment');
+select lives_ok($$select pg_temp.run_execution(5,'complete_field_work',2)$$,'same timestamp start/complete allowed without fabricated duration');
 
 -- A delayed additional start must inspect the actual instant, not a duration fallback.
 select pg_temp.execution_fixture(13,4,null);
@@ -242,7 +289,7 @@ select is(pg_temp.execution_ledgers(),(select value from execution_result where 
 drop trigger test_fail_execution_audit on public.audit_events;
 select lives_ok($$select pg_temp.run_execution(4,'start')$$,'failed atomic command can retry same key');
 
-select is((select count(*)::int from public.list_developer_audit_events(pg_temp.eid(6),array['cleaning.attempt_started','cleaning.field_completed'],pg_temp.eid(2))),5,
+select is((select count(*)::int from public.list_developer_audit_events(pg_temp.eid(6),array['cleaning.attempt_started','cleaning.field_completed'],pg_temp.eid(2))),9,
  'developer can filter maid execution domain audits');
 select ok(not exists(select 1 from public.list_developer_audit_events(pg_temp.eid(6),array['cleaning.attempt_started','cleaning.field_completed']) e
  where summary ?| array['requestHash','before_state','after_state','roomSnapshot','templateSnapshot','guestName','pin','phone','token','requestBody']),

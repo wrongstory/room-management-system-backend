@@ -629,7 +629,7 @@ erDiagram
 - `private.assignment_activation_scan_cursor`는 singleton/nullable last UUID의 변경 가능한 기술 projection이다. FK를 두지 않아 제거된 후보도 진행을 막지 않으며 FORCE RLS·직접 table 권한 없음으로 service-only scheduler가 reservation advisory lock 아래 100건씩 회전한다.
 - 검수 반려 재청소는 생성 뒤에도 원 attempt·원 maid 링크를 변경할 수 없고 같은 0원 target을 다른 메이드에게 배정할 수 없다. #264 수행 불가 확정은 그 target/assignment/attempt를 종료 이력으로 보존한 뒤 원 유상 청소의 fee/template snapshot을 가진 별도 ordinary replacement target을 정확히 한 건 생성하며, replacement만 일반 배정 흐름에 들어간다.
 - `assignment_unavailability_cancellations`는 assignment당 최대 한 건이며 target/assignment/maid/revision과 선택적 attempt execution version을 종료된 원장 상태와 대조한다. UPDATE/DELETE와 Data API 접근은 금지하고, replacement target이 있는 경우에도 과거 재청소 target과 earning을 수정하지 않는다.
-- 메이드마다 `in_progress` 수행 회차는 최대 한 건이다.
+- #706은 한 메이드의 `in_progress` 수행을 서로 다른 객실에 허용한다. 같은 객실의 기존 진행 작업을 검사하고, 배정·수행 버전과 시작·완료 이력을 해당 회차에 기록한다.
 - #7A `cleaning_attempts.execution_version`은 양수 CAS version이다. 시작/물리 완료는 해당 회차와
   본인 current notified assignment identity/revision을 확인하고 한 번 증가하며 receipt replay는
   증가하지 않는다. field_completed는 사진/submission/검수/ready/earning과 별도 축이다.

@@ -124,9 +124,12 @@ export async function testAttemptExecutionConcurrency(client, actorProfileId) {
   const first = await fixture();
   const second = await fixture(first.owner);
   const twoRooms = await Promise.all([start(first), start(second)]);
-  assert(twoRooms.filter((r) => !r.error).length === 1 && twoRooms.some((r) => r.error?.message === 'MAID_ALREADY_IN_PROGRESS'),
-    'one maid cannot acquire two running rooms concurrently');
-  ok(await complete(twoRooms[0].error ? second : first), 'finish two-room winner');
+  assert(twoRooms.every((result) => !result.error), 'one maid can start two different rooms concurrently');
+  assert((await state(first)).status === 'in_progress' && (await state(second)).status === 'in_progress',
+    'both independent room attempts remain in progress');
+  ok(await complete(first), 'complete first room');
+  assert((await state(second)).status === 'in_progress', 'completing one room leaves the other room in progress');
+  ok(await complete(second), 'complete second room');
 
   const sharedRoomId = randomUUID();
   sequence += 1;
@@ -173,5 +176,5 @@ export async function testAttemptExecutionConcurrency(client, actorProfileId) {
   assert((await deactivate(startFirst)).error?.message === 'ACCOUNT_EXECUTION_LIFECYCLE_REQUIRED', 'serial start first blocks generic deactivate');
   ok(await complete(startFirst), 'complete first');
   ok(await deactivate(startFirst), 'serial complete allows later deactivate');
-  console.log('Attempt execution concurrency passed: resolver-only replay, CAS winner, one running job per maid and room, start/deactivate and complete/deactivate both orders.');
+  console.log('Attempt execution concurrency passed: resolver-only replay, CAS winner, parallel rooms per maid, one running workflow per room, start/deactivate and complete/deactivate both orders.');
 }

@@ -90,7 +90,7 @@ describe('historical upgrade notification catalog compatibility', () => {
     const before = cumulativeBefore(), prior = [...cumulativeAfter(), performer], after = [...prior, ...recoveryRows];
     for (const validate of [assertUpgradeNotificationCatalog, assertCumulativeNotificationCatalog]) {
       expect(() => validate(before, after, 176)).toThrow();
-      for (const count of [177, 178, 179, 180, 181, 182, 183, 184, 185, 186]) {
+      for (const count of [177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187]) {
         expect(() => validate(before, after, count)).not.toThrow();
         expect(() => validate(before, prior, count)).toThrow();
         for (const row of recoveryRows) {
@@ -101,7 +101,7 @@ describe('historical upgrade notification catalog compatibility', () => {
           }
         }
       }
-      expect(() => validate(before, after, 187)).toThrow();
+      expect(() => validate(before, after, 188)).toThrow();
     }
     const shape = [{ table: 'private.notification_event_catalog', columns: Object.keys(performer) }];
     const beforeDigest = upgradeHistorySnapshotSql(shape, 176, true);
