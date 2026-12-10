@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 186,
+  "totalCount": 187,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 108,
+    "count": 109,
     "first": "assignment_unavailability_reassignment",
-    "head": "operator_confirmed_assignment_schedule_evidence"
+    "head": "maid_parallel_room_execution"
   },
-  "head": "operator_confirmed_assignment_schedule_evidence",
+  "head": "maid_parallel_room_execution",
   "migrations": [
     {
       "order": 1,
@@ -943,6 +943,11 @@
       "order": 186,
       "name": "operator_confirmed_assignment_schedule_evidence",
       "sha256": "682acab8e30811259e6d0da49b57c40722c4b3ac31c7f0f48a3a29a75ae7d7aa"
+    },
+    {
+      "order": 187,
+      "name": "maid_parallel_room_execution",
+      "sha256": "9c26f17e038ad72e5356afeb7551dd7373a5eb5cc7d7849ad546162cc52123d4"
     }
   ]
 }

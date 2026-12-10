@@ -1097,7 +1097,7 @@ Table public.cleaning_attempts {
     (cleaning_target_id, attempt_number) [unique]
     (id, cleaning_target_id) [unique]
   }
-  Note: '#28 activates scheduled once. #7A own active maid execution; #7B limited completion/handover/expired scheduled retirement advance CAS. One in_progress per maid. No physical completion implies submission/readiness/earning. Attempt identity and snapshots immutable. Only proven interrupted handover history is excluded from current-work checks; superseded expiry preserves history. #7C adds online-issued lease/offline completion/quarantine and current-attempt admin correction; PIN runtime remains excluded.'
+  Note: '#28 activates scheduled once. #7A own active maid execution; #7B limited completion/handover/expired scheduled retirement advance CAS. Distinct rooms can be in progress for the same maid (#706); current workflow checks apply per room. No physical completion implies submission/readiness/earning. Attempt identity and snapshots immutable. Only proven interrupted handover history is excluded from current-work checks; superseded expiry preserves history. #7C adds online-issued lease/offline completion/quarantine and current-attempt admin correction; PIN runtime remains excluded.'
 }
 
 Table private.offline_work_leases {
