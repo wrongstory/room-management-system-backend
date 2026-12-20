@@ -13,7 +13,7 @@ begin
     replace(pg_get_functiondef(oid), E'\r\n', E'\n') into strict source, definition
   from pg_proc where oid = 'public.get_room_board_projection(uuid,uuid,date,uuid)'::regprocedure;
   -- Otherwise an unapplied migration could compare the old RPC to itself.
-  if md5(source) <> 'e26236d986b6c04d6ccfb52c7d1d0bbc' then
+  if md5(source) <> '21d3dbed7eb0eef5db45e7e235228c51' then
     raise exception 'ISSUE_COUNTS_TEST_CANDIDATE_NOT_INSTALLED';
   end if;
   definition := replace(definition, source,
@@ -38,7 +38,7 @@ begin
   execute definition;
   if (select md5(replace(prosrc, E'\r\n', E'\n')) from pg_proc
     where oid = 'pg_temp.room_board_before(uuid,uuid,date,uuid)'::regprocedure)
-    <> 'a5347116848fc3ceefdb3d14edbc9e4b' then
+    <> '97dae1f37cba15a880321d6d24ccf9e7' then
     raise exception 'ISSUE_COUNTS_TEST_BASELINE_DRIFT';
   end if;
 end;

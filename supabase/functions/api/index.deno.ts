@@ -1,6 +1,6 @@
 import { type ApiHandlerDependencies, handleApiRequest } from "./index.ts";
 import type { EdgeActor, EdgeClients } from "../_shared/runtime.ts";
-import { EdgeError } from "../_shared/runtime.ts";
+import { authenticate, EdgeError } from "../_shared/runtime.ts";
 import { PhotoError } from "../_shared/photo-binary.ts";
 import { PhotoService, type PhotoTiming } from "../_shared/photo-service.ts";
 
@@ -923,11 +923,18 @@ Deno.test("#711 read timing preserves CORS, redacts logs and excludes failed or 
       await response.body?.cancel();
       assert(logs.length === 1 && logs[0].length === 1, "one event per read");
       const logged = JSON.parse(String(logs.pop()?.[0]));
+      const rooms = event === "rooms_read_timing";
       assert(
-        Object.keys(logged).sort().join() === "durationsMs,event,rows" &&
+        Object.keys(logged).sort().join() ===
+            (rooms
+              ? "durationsMs,event,firstRequest,mode,rows"
+              : "durationsMs,event,rows") &&
+          (!rooms ||
+            (typeof logged.firstRequest === "boolean" &&
+              logged.mode === "UNKNOWN")) &&
           logged.event === event && logged.rows === bucket &&
           Object.keys(logged.durationsMs).sort().join() ===
-            "auth,convert,rpc" &&
+            (rooms ? "auth,convert,rpc,serialize,total" : "auth,convert,rpc") &&
           Object.values(logged.durationsMs).every((ms) =>
             typeof ms === "number" && Number.isInteger(ms) && ms >= 0 &&
             ms <= 3600000
@@ -965,6 +972,86 @@ Deno.test("#711 read timing preserves CORS, redacts logs and excludes failed or 
     console.info = original;
     if (previous === undefined) Deno.env.delete("CORS_ORIGINS");
     else Deno.env.set("CORS_ORIGINS", previous);
+  }
+});
+
+Deno.test("#717 room reads measure verified auth in order and never reuse a revoked session", async () => {
+  const calls: string[] = [];
+  const logs: string[] = [];
+  const original = console.info;
+  let revoked = false;
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: authenticate,
+    createClients: () => ({
+      publicClient: {
+        auth: {
+          getUser() {
+            calls.push("getUser");
+            return { data: { user: { id: actor.authUserId } }, error: null };
+          },
+        },
+      },
+      admin: {
+        rpc(name: string) {
+          calls.push(name);
+          if (name === "get_active_auth_context") {
+            return {
+              error: null,
+              data: revoked ? { code: "SESSION_REVOKED" } : {
+                code: "OK",
+                profile: {
+                  id: actor.profileId,
+                  auth_user_id: actor.authUserId,
+                  display_name: actor.displayName,
+                  role: actor.role,
+                  must_change_password: false,
+                },
+              },
+            };
+          }
+          return {
+            error: null,
+            data: [{ ...roomRow, projection_mode: "LIVE" }],
+          };
+        },
+      },
+    } as unknown as EdgeClients),
+  };
+  try {
+    console.info = (log: string) => logs.push(log);
+    for (const dated of [false, true]) {
+      const path = dated ? "/v1/rooms?serviceDate=2026-09-04" : "/v1/rooms";
+      const response = await handleApiRequest(request("GET", path), deps);
+      await response.body?.cancel();
+      assert(response.status === 200, "authenticated list");
+      const log = JSON.parse(logs.pop() ?? "null");
+      assert(
+        log.mode === (dated ? "LIVE_TODAY" : "LIVE_DEFAULT") &&
+          (!dated || log.firstRequest === false) &&
+          Object.keys(log.durationsMs).sort().join() ===
+            "auth,authContext,convert,getUser,rpc,serialize,total" &&
+          Object.values(log.durationsMs).every((ms) =>
+            typeof ms === "number" && Number.isInteger(ms) && ms >= 0 &&
+            ms <= log.durationsMs.total
+          ),
+        "bounded stages, DB mode, second call cannot be first",
+      );
+      assert(
+        calls.splice(0).join() ===
+          "getUser,get_active_auth_context,get_room_board_arrival_projection",
+        "one ordered auth and board read per request",
+      );
+    }
+    revoked = true;
+    const denied = await handleApiRequest(request("GET", "/v1/rooms"), deps);
+    await denied.body?.cancel();
+    assert(
+      denied.status === 401 && !denied.headers.has("server-timing") &&
+        logs.length === 0 && calls.join() === "getUser,get_active_auth_context",
+      "revocation blocks board and timing",
+    );
+  } finally {
+    console.info = original;
   }
 });
 

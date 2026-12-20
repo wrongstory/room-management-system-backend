@@ -289,11 +289,11 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
   });
 
   it('accepts the unchanged historical145 prefix and exact reviewed146 extension', () => {
-    expect(source.entries).toHaveLength(189);
+    expect(source.entries).toHaveLength(190);
     expect(source.entries.slice(180).map(entry => entry.name)).toEqual([
       'day_use_reservation_type', 'day_use_reservation_contract', 'room_field_readiness_confirmation',
       'assignment_checkout_rounds', 'reservation_arrival_evidence_guard', 'operator_confirmed_assignment_schedule_evidence',
-      'maid_parallel_room_execution', 'room_fixed_memos_batch', 'room_board_projection_reuse'
+      'maid_parallel_room_execution', 'room_fixed_memos_batch', 'room_board_projection_reuse', 'room_live_read_efficiency'
     ]);
     expect(source.entries[179]?.file).toBe('20261209142818_inspection_reclean_assigned_replacement.sql');
     expect(source.entries[176]?.file).toBe('20261209141100_inspection_reclean_recovery.sql');
@@ -346,6 +346,7 @@ describe('#336 isolated110->111 source/preflight only (no DB PASS claim)', () =>
     [179, 'Only the reviewed assigned reclean replacement migration'],
     [187, 'Only the reviewed room_fixed_memos_batch migration'],
     [188, 'Only the reviewed room_board_projection_reuse migration'],
+    [189, 'Only the reviewed room_live_read_efficiency migration'],
   ] as const)('rejects replacement of migration at index %i even with an updated manifest digest', (index, message) => {
     const changed = clone(entries), changedManifest = clone(manifest);
     const tail = changed[index], record = changedManifest.migrations[index];

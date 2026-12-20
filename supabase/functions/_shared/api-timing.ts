@@ -29,6 +29,11 @@ export function apiTimingHeaders(elapsed: number, timing = "", exposed = "") {
   };
 }
 
+export interface AuthReadDurations {
+  getUser?: number;
+  authContext?: number;
+}
+
 /** One successful Edge read. Never retain the request, RPC data or response. */
 export class ProjectionReadTiming {
   private readonly auth: number;
@@ -69,6 +74,44 @@ export class ProjectionReadTiming {
         auth: Math.round(this.auth),
         rpc: Math.round(this.rpc),
         convert: Math.round(this.convert),
+      },
+    };
+  }
+
+  roomMetrics(count: number, read: {
+    firstRequest: boolean;
+    defaultDate: boolean;
+    projectionMode: unknown;
+    auth?: AuthReadDurations;
+    serialize: number;
+    total: number;
+  }) {
+    // Use the DB's KST snapshot, not the clock after a slow read at midnight.
+    const mode = read.defaultDate
+      ? "LIVE_DEFAULT"
+      : read.projectionMode === "LIVE"
+      ? "LIVE_TODAY"
+      : read.projectionMode === "PAST_END_OF_DAY"
+      ? "PAST"
+      : read.projectionMode === "FUTURE_START_OF_DAY"
+      ? "FUTURE"
+      : "UNKNOWN";
+    const base = this.metrics(count);
+    const { getUser, authContext } = read.auth ?? {};
+    return {
+      ...base,
+      firstRequest: read.firstRequest,
+      mode,
+      durationsMs: {
+        ...base.durationsMs,
+        ...(getUser !== undefined && authContext !== undefined
+          ? {
+            getUser: Math.round(boundedMs(getUser)),
+            authContext: Math.round(boundedMs(authContext)),
+          }
+          : {}),
+        serialize: Math.round(boundedMs(read.serialize)),
+        total: Math.round(boundedMs(read.total)),
       },
     };
   }
