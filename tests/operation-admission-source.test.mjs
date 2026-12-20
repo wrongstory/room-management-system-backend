@@ -13,7 +13,18 @@ const receipt = routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.has
 describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
-    expect(receipt).toHaveLength(79);
+    expect(receipt).toHaveLength(81);
+    expect(routes.find(r => r.routeId === 'createSubmissionVersion')).toMatchObject({
+      authority: 'LIMITED_SESSION', rpc: 'complete_cleaning_submission_with_session', commandName: 'submission.create',
+    });
+    expect(routes.find(r => r.routeId === 'reviseCompletedCleaning')).toMatchObject({
+      path: '/v1/cleaning-history/{submissionId}/revisions', authority: 'ACTIVE_SESSION',
+      rpc: 'revise_completed_cleaning', commandName: 'cleaning.revise_completed', sqlExtension: 'CLEANING_COMPLETION_716',
+    });
+    expect(routes.find(r => r.routeId === 'adjustCleaningSubmissionPay')).toMatchObject({
+      path: '/v1/cleaning-history/{submissionId}/pay-adjustments', authority: 'ACTIVE_SESSION',
+      rpc: 'adjust_cleaning_submission_pay', commandName: 'cleaning.submission_pay_adjustment', sqlExtension: 'CLEANING_COMPLETION_716',
+    });
     expect(routes.find(r => r.routeId === 'confirmRoomFieldReadiness')).toMatchObject({
       path: '/v1/rooms/{roomId}/readiness/confirm', method: 'POST', authority: 'ACTIVE_SESSION',
       rpc: 'confirm_room_field_readiness', commandName: 'room.field_readiness.confirm',

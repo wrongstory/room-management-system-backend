@@ -3,7 +3,12 @@ import { AppError } from '../../lib/app-error.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
 
 export interface CleaningHistoryInput {
-  date: string;
+  date?: string | undefined;
+  fromDate?: string | undefined;
+  toDate?: string | undefined;
+  roomNumber?: string | undefined;
+  roomTypeCode?: string | undefined;
+  cleaningKind?: 'checkout' | 'stayover' | 'additional' | 'reclean' | undefined;
   maidProfileId?: string | undefined;
   query?: string | undefined;
   limit?: number | undefined;
@@ -22,7 +27,14 @@ interface CursorValue {
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const timePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const timePattern = /^(?!0000-)\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:0\d|1[0-5]):[0-5]\d)$/;
+
+function validCursorTime(value: unknown): value is string {
+  if (typeof value !== 'string' || !timePattern.test(value)) return false;
+  const day = value.slice(0, 10);
+  const parsed = new Date(day);
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === day;
+}
 
 function sessionId(actor: Actor): string {
   try {
@@ -35,7 +47,19 @@ function sessionId(actor: Actor): string {
   }
 }
 
+export function usesHistorySearch(input: CleaningHistoryInput): boolean {
+  return input.fromDate !== undefined || input.roomNumber !== undefined ||
+    input.roomTypeCode !== undefined || input.cleaningKind !== undefined;
+}
+
 function scope(actor: Actor, input: CleaningHistoryInput): string {
+  if (usesHistorySearch(input)) {
+    return `v2:${JSON.stringify([
+      actor.profileId.toLowerCase(), input.date ?? null, input.fromDate ?? null, input.toDate ?? null,
+      input.maidProfileId?.toLowerCase() ?? null, input.query ?? null,
+      input.roomNumber ?? null, input.roomTypeCode ?? null, input.cleaningKind ?? null
+    ])}`;
+  }
   return [actor.profileId.toLowerCase(), input.date, input.maidProfileId?.toLowerCase() ?? '', input.query ?? ''].join('|');
 }
 
@@ -44,8 +68,7 @@ function decodeCursor(value: string | undefined, expectedScope: string): CursorV
   try {
     const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as Record<string, unknown>;
     if (
-      typeof parsed.fieldCompletedAt !== 'string' || !timePattern.test(parsed.fieldCompletedAt) ||
-      !Number.isFinite(Date.parse(parsed.fieldCompletedAt)) ||
+      !validCursorTime(parsed.fieldCompletedAt) ||
       typeof parsed.attemptId !== 'string' || !uuidPattern.test(parsed.attemptId) ||
       parsed.scope !== expectedScope
     ) throw new Error();
@@ -64,7 +87,7 @@ function encodeCursor(value: unknown, cursorScope: string): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw databaseError(null);
   const row = value as Record<string, unknown>;
   if (
-    typeof row.fieldCompletedAt !== 'string' || !timePattern.test(row.fieldCompletedAt) ||
+    !validCursorTime(row.fieldCompletedAt) ||
     typeof row.attemptId !== 'string' || !uuidPattern.test(row.attemptId)
   ) throw databaseError(null);
   return Buffer.from(JSON.stringify({
@@ -106,10 +129,17 @@ export class SupabaseCleaningHistoryService implements CleaningHistoryService {
     }
     const cursorScope = scope(actor, input);
     const cursor = decodeCursor(input.cursor, cursorScope);
-    const { data, error } = await this.clients.admin.rpc('list_cleaning_history', {
+    const search = usesHistorySearch(input);
+    const { data, error } = await this.clients.admin.rpc(search ? 'search_cleaning_history' : 'list_cleaning_history', {
       p_actor_profile_id: actor.profileId,
       p_session_id: sessionId(actor),
-      p_date: input.date,
+      p_date: input.date ?? input.toDate,
+      ...(search ? {
+        p_from_date: input.fromDate ?? null,
+        p_room_number: input.roomNumber ?? null,
+        p_room_type_code: input.roomTypeCode ?? null,
+        p_cleaning_kind: input.cleaningKind ?? null
+      } : {}),
       p_maid_profile_id: input.maidProfileId ?? null,
       p_query: input.query ?? null,
       p_limit: input.limit ?? 50,

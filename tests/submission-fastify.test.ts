@@ -27,7 +27,7 @@ describe('session-bound submission service', () => {
       expect(await service.create(identity, id(2), id(3), 0, 4, 'submit-session-01')).toEqual({ id: id(3), attemptId: id(2), version: 1 });
     }
     const p_request_hash = createHash('sha256').update(JSON.stringify({ actorProfileId: id(91), attemptId: id(2), candleCount: 4, clientSubmissionId: id(3), expectedRevision: 0 })).digest('hex');
-    expect(calls).toEqual(Array.from({ length: 2 }, () => ({ name: 'create_cleaning_submission_with_session', args: {
+    expect(calls).toEqual(Array.from({ length: 2 }, () => ({ name: 'complete_cleaning_submission_with_session', args: {
       p_actor_profile_id: id(91), p_session_id: sessionId, p_attempt_id: id(2), p_client_submission_id: id(3), p_expected_revision: 0,
       p_candle_count: 4, p_idempotency_key: 'submit-session-01', p_request_hash,
     } })));
@@ -42,12 +42,13 @@ describe('session-bound submission service', () => {
   it.each([['SESSION_REVOKED', 401], ['PASSWORD_CHANGE_REQUIRED', 403], ['CAPABILITY_ACCESS_REQUIRED', 403]] as const)('preserves transaction revalidation %s', async (code, statusCode) => {
     const { service, calls } = setup(code);
     await expect(service.create({ ...actor('maid'), sessionId: id(92) }, id(2), id(3), 0, 0, 'submit-session-01')).rejects.toMatchObject({ code, statusCode });
-    expect(calls).toHaveLength(1); expect(calls[0]?.name).toBe('create_cleaning_submission_with_session');
+    expect(calls).toHaveLength(1); expect(calls[0]?.name).toBe('complete_cleaning_submission_with_session');
   });
 });
 
 function service(calls: string[]): SubmissionService {
   return {
+    async historyCommand(_actor, action) { calls.push(action); return { submissionId: id(3) }; },
     async reportIssue() { calls.push('issue'); return { id: id(1), attemptId: id(2), evidenceCount: 1 }; },
     async reportBomb() { calls.push('report'); return { id: id(1), attemptId: id(2), evidenceCount: 1 }; },
     async create() { calls.push('submit'); return { id: id(3), attemptId: id(2), version: 1 }; },
@@ -85,6 +86,83 @@ async function appFor(
 }
 
 describe('Fastify submission/review parity', () => {
+  it.each([
+    ['CLEANING_REVISION_ACCESS_REQUIRED', 403], ['CLEANING_REVISION_CLOSED', 409],
+    ['SUBMISSION_VERSION_CONFLICT', 409], ['INVALID_CLEANING_REVISION', 400],
+    ['PHOTO_EVIDENCE_INCOMPLETE', 409], ['CLEANING_PAY_STALE', 409],
+    ['CLEANING_BONUS_UNAVAILABLE', 409], ['PAYROLL_SOURCE_PAYMENT_UNCERTAIN', 409],
+    ['IDEMPOTENCY_KEY_REUSED', 409]
+  ] as const)('keeps the history command failure %s actionable', (code, statusCode) => {
+    expect(submissionDatabaseError({ message: code })).toMatchObject({ code, statusCode });
+  });
+  it('binds whole revisions and pay adjustments to active sessions, revisions and stable receipt hashes', async () => {
+    const calls: { name: string; args: Record<string, unknown> }[] = [];
+    const completion = { revision: 2, editableUntil: '2026-12-21T00:00:00+09:00', canEdit: true, bombReported: true };
+    const pay = { currentAmount: 18000, bonusAmount: 2000, bonusStatus: 'confirmed', payRevision: 1 };
+    const adjustment = { submissionId: id(3), kind: 'bomb_bonus', revision: 2, previousAmount: 16000,
+      delta: 2000, adjustmentId: id(10), availableWeekStart: '2026-12-14', ...pay };
+    const rpc = async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      const record = name === 'revise_completed_cleaning' ? { submissionId: id(3), ...completion }
+        : name === 'adjust_cleaning_submission_pay' ? adjustment : { id: id(3), completion, pay };
+      return { data: { ...record, privateField: 'filtered' }, error: null };
+    };
+    const backend = new SupabaseSubmissionService({ admin: { rpc } } as unknown as SupabaseClients, 'inspection-cursor-secret-tests-1234567');
+    const accessToken = `header.${Buffer.from(JSON.stringify({ session_id: id(92) })).toString('base64url')}.signature`;
+    const maid = { ...actor('maid'), accessToken };
+    const { app, setActor } = await appFor(maid, [], async () => { throw new Error('limited session used'); }, backend);
+    const command = (path: string, payload: Record<string, unknown>, key = 'cleaning-history-01') => app.inject({
+      method: 'POST', url: `/v1/cleaning-history/${id(3)}/${path}`, headers: { 'idempotency-key': key }, payload
+    });
+    const changes = {
+      photoIds: [id(7)], candleCount: 0, roomIssues: [{ memo: '메모', evidencePhotoIds: [] }],
+      bombReport: { memo: '청소 필요', evidencePhotoIds: [id(8)] }
+    };
+    const revision = { expectedRevision: 1, changes };
+    const payment = { expectedRevision: 2, expectedPayRevision: 0, expectedAmount: 16000, kind: 'bomb_bonus', amount: 2000, reason: ' 추가 청소 ' };
+    try {
+      expect((await command('pay-adjustments', payment)).statusCode).toBe(403);
+      expect((await command('revisions', revision, '')).statusCode).toBe(400);
+      expect((await command('revisions?other=1', revision)).statusCode).toBe(400);
+      for (const next of [
+        { photoIds: [] }, { photoIds: [id(8)] }, { candleCount: -1 }, { extra: 'other' },
+        { roomIssues: [{ memo: '  ', evidencePhotoIds: [] }] },
+        { roomIssues: [{ memo: '1', evidencePhotoIds: Array.from({ length: 10 }, (_, i) => id(i + 40)) },
+          { memo: '2', evidencePhotoIds: [id(55)] }] },
+        { bombReport: { memo: 'no proof', evidencePhotoIds: [] } }
+      ]) {
+        const response = await command('revisions', { ...revision, changes: { ...changes, ...next } });
+        expect(response.statusCode).toBe(400);
+        expect(response.json().error.code).toBe('INVALID_CLEANING_REVISION');
+      }
+      expect(calls).toHaveLength(0);
+      for (const payload of [revision, { changes, expectedRevision: 1 }]) {
+        expect((await command('revisions', payload)).json()).toEqual({ submissionId: id(3), ...completion });
+      }
+      expect(calls[0]).toEqual(calls[1]);
+      expect(calls[0]).toMatchObject({ name: 'revise_completed_cleaning', args: {
+        p_actor_profile_id: maid.profileId, p_session_id: id(92), p_submission_id: id(3), p_expected_revision: 1,
+        p_idempotency_key: 'cleaning-history-01', p_changes: changes, p_request_hash: expect.stringMatching(/^[a-f0-9]{64}$/)
+      } });
+      setActor({ ...actor('admin'), accessToken });
+      expect((await command('revisions', revision)).statusCode).toBe(403);
+      for (const next of [
+        { expectedPayRevision: undefined }, { expectedPayRevision: -1 }, { amount: 1.2 }, { expectedAmount: 2147483648 },
+        { kind: 'unknown' }, { reason: '   ' }, { reason: '사유\n기록' }, { reason: 'x'.repeat(201) }, { actorProfileId: id(7) }
+      ]) {
+        expect((await command('pay-adjustments', { ...payment, ...next })).statusCode).toBe(400);
+      }
+      expect(calls).toHaveLength(2);
+      expect((await command('pay-adjustments', payment)).json()).toEqual(adjustment);
+      expect(calls[2]).toMatchObject({ name: 'adjust_cleaning_submission_pay', args: {
+        p_session_id: id(92), p_submission_id: id(3), p_expected_revision: 2, p_expected_pay_revision: 0,
+        p_expected_amount: 16000, p_amount: 2000, p_kind: 'bomb_bonus', p_reason: '추가 청소'
+      } });
+      await command('pay-adjustments', { ...payment, expectedPayRevision: 1 });
+      expect(calls[3]?.args.p_request_hash).not.toEqual(calls[2]?.args.p_request_hash);
+      expect(await backend.create(maid, id(2), id(3), 0, 0, 'submit-history-01')).toEqual({ id: id(3), completion, pay });
+    } finally { await app.close(); }
+  });
   it('binds the normalized rejection text to the same command and preserves code-only retry hashes', async () => {
     const calls: Record<string, unknown>[] = [];
     const rpc = async (name: string, args: Record<string, unknown>) => {
@@ -311,6 +389,10 @@ describe('Fastify submission/review parity', () => {
       expect(whitespace.statusCode).toBe(400);
       const queryAlias = await app.inject({ method: 'POST', url: `/v1/attempts/${id(2)}/submissions?unsafe=1`, headers: { 'idempotency-key': 'submit-key-01' }, payload: { clientSubmissionId: id(10), expectedRevision: 0, candleCount: 0 } });
       expect(queryAlias.statusCode).toBe(400);
+      const oversized = await app.inject({ method: 'POST', url: `/v1/attempts/${id(2)}/submissions`,
+        headers: { 'idempotency-key': 'submit-key-02' },
+        payload: { clientSubmissionId: id(10), expectedRevision: 0, candleCount: 2147483648 } });
+      expect(oversized.statusCode).toBe(400);
       expect(calls).toEqual([]);
     } finally { await app.close(); }
   });

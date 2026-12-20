@@ -1827,13 +1827,13 @@ export const openApiDocument = {
       post: {
         ...submissionOperation(
           "createSubmissionVersion",
-          "필수 사진을 봉인하고 검수 요청",
+          "청소 증빙을 봉인하고 최종 제출",
           "maid",
           "SubmissionEnvelope",
           "201",
         ),
         description:
-          "active maid 또는 live upload_submit limited capability가 있는 upload_only 원 담당자만 호출합니다. deactivation_pending의 finish_current capability는 제출 권한으로 확장되지 않습니다. field_completed와 모든 필수 current verified slot을 확인하고 새 immutable version과 정확한 photo binding set을 만든 뒤 이전 current version은 superseded 처리하고 pointer를 expectedRevision CAS로 교체합니다. 단, 폭탄방 신고/증빙은 최초 seal된 immutable submission version에서 이동할 수 없으므로 해당 version의 재제출은 BOMB_REPORT_SEALED(409)로 차단합니다.",
+          "현장 완료와 필수 사진을 확인합니다. 신규 일반 청소는 최초 제출 시 완료(approved, FINAL_SUBMISSION)하고 기본급을 한 번 적립합니다. completion이 있으면 청소 이력에서 수정하며 폭탄방 추가금은 별도 결정합니다. 기존 검수 대기와 재청소는 종전 승인 절차를 따르고 봉인된 폭탄방 재제출은 BOMB_REPORT_SEALED(409)입니다. 최초 제출 권한은 active maid 또는 유효한 upload_submit 권한을 가진 원 담당자에게 있습니다. deactivation_pending 상태 자체가 제출 권한으로 확장되지 않습니다.",
         parameters: [photoPathId("attemptId"), idempotencyHeader],
         requestBody: {
           required: true,
@@ -4675,19 +4675,42 @@ export const openApiDocument = {
       get: {
         tags: ["Cleaning History"],
         operationId: "listCleaningHistory",
-        summary: "최근 7일 청소 완료 이력 조회",
+        summary: "청소 완료 이력 기간·객실·실제 수행자 검색",
         description:
-          "active/password-complete admin과 maid의 live session 전용입니다. date의 KST D-6..D에서 fieldCompletedAt이 발생한 실제 수행 이력을 최신순으로 반환합니다. admin은 maidProfileId/query 필터를 사용할 수 있고 maid는 본인 이력만 조회합니다. 객실 표시는 완료 attempt의 불변 snapshot만 사용합니다. performerDisplayName은 과거 snapshot이 아니라 현재 profile 표시명입니다. PIN·고객 PII·사진 locator/content는 반환하지 않습니다.",
+          "date 단독 또는 fromDate와 toDate를 함께 지정합니다. KST 현장 완료일 양끝 포함 최대 31일입니다. 실제 수행자·호실·유형과 검색어를 모두 적용한 뒤 최신순으로 나눕니다. 메이드는 본인 이력만 조회합니다. 객실 표시는 수행 당시 정보이며 수행자 이름은 현재 표시명입니다. 급여 정정 화면은 상세에서 최신 pay와 completion을 확인하세요.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin", "maid"],
         parameters: [
           {
             name: "date",
             in: "query",
-            required: true,
+            required: false,
             schema: { type: "string", format: "date" },
             description:
-              "조회 기준 KST 날짜. 범위는 이 날짜를 포함한 최근 7일입니다.",
+              "기존 7일 조회의 마지막 날짜입니다. 기간과 함께 사용할 수 없습니다.",
+          },
+          ...["fromDate", "toDate"].map((name) => ({
+            name,
+            in: "query",
+            required: false,
+            schema: { type: "string", format: "date" },
+            description: name === "fromDate" ? "기간 시작일" : "기간 종료일",
+          })),
+          ...["roomNumber", "roomTypeCode"].map((name) => ({
+            name,
+            in: "query",
+            required: false,
+            schema: { type: "string", minLength: 1, maxLength: 40 },
+            description: "수행 당시 기록과 정확히 일치하는 값",
+          })),
+          {
+            name: "cleaningKind",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+              enum: ["checkout", "stayover", "additional", "reclean"],
+            },
           },
           {
             name: "maidProfileId",
@@ -4714,8 +4737,9 @@ export const openApiDocument = {
             name: "cursor",
             in: "query",
             required: false,
-            schema: { type: "string", minLength: 1, maxLength: 1024 },
-            description: "응답 nextCursor를 그대로 전달합니다.",
+            schema: { type: "string", minLength: 1, maxLength: 4096 },
+            description:
+              "이전과 동일한 검색 조건으로 nextCursor를 전달합니다. 기존 조회는 최대 1024자입니다.",
           },
         ],
         responses: {
@@ -4732,6 +4756,58 @@ export const openApiDocument = {
           "401": errorResponse,
           "403": errorResponse,
           "500": errorResponse,
+        },
+      },
+    },
+    "/v1/cleaning-history/{submissionId}/revisions": {
+      post: {
+        ...submissionOperation(
+          "reviseCompletedCleaning",
+          "본인 청소 제출본 당일 수정",
+          "maid",
+          "CleaningRevisionResult",
+        ),
+        tags: ["Cleaning History"],
+        description:
+          "최초 제출 다음 한국 자정 전까지 전체 수정본을 보냅니다. 증빙은 항목 전체에서 중복 금지, 특이사항 사진은 총 10장까지입니다. 담당 변경·후속 투숙·기한 만료는 CLEANING_REVISION_CLOSED, 오래된 화면은 SUBMISSION_VERSION_CONFLICT입니다. 원 제출, 이미 적립된 금액과 사진 보존 기한은 유지됩니다.",
+        parameters: [photoPathId("submissionId"), idempotencyHeader],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/CleaningRevisionRequest" },
+            },
+          },
+        },
+      },
+    },
+    "/v1/cleaning-history/{submissionId}/pay-adjustments": {
+      post: {
+        ...submissionOperation(
+          "adjustCleaningSubmissionPay",
+          "관리자 청소비 총액 정정 또는 폭탄방 추가금 결정",
+          "admin",
+          "CleaningPayResult",
+        ),
+        tags: ["Cleaning History"],
+        description:
+          "제출 상세를 확인한 관리자가 total에 변경 후 총액, bomb_bonus에 최초 추가금(0원은 미지급)을 지정합니다. 두 경우 모두 사유가 필요합니다. 제출·급여 버전 또는 금액이 달라지면 CLEANING_PAY_STALE, 동일 총액이면 CLEANING_PAY_UNCHANGED, 이미 판정한 추가금은 CLEANING_BONUS_UNAVAILABLE입니다. 지급한 기록을 보존하고 차액만 정산합니다.",
+        parameters: [photoPathId("submissionId"), idempotencyHeader],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/CleaningPayRequest" },
+              example: {
+                expectedRevision: 1,
+                expectedPayRevision: 0,
+                expectedAmount: 12000,
+                kind: "total",
+                amount: 15000,
+                reason: "현장 추가 작업 확인",
+              },
+            },
+          },
         },
       },
     },
@@ -7850,7 +7926,7 @@ export const openApiDocument = {
             minimum: 0,
             description: "최초0, 이후 current submission pointer revision CAS",
           },
-          candleCount: { type: "integer", minimum: 0 },
+          candleCount: { type: "integer", minimum: 0, maximum: 2147483647 },
         },
       },
       BombRoomDecisionRequest: {
@@ -7920,6 +7996,8 @@ export const openApiDocument = {
           "candleCount",
         ],
         properties: {
+          completion: { $ref: "#/components/schemas/SubmissionCompletion" },
+          pay: { $ref: "#/components/schemas/SubmissionPay" },
           id: { type: "string", format: "uuid" },
           attemptId: { type: "string", format: "uuid" },
           version: { type: "integer", minimum: 1 },
@@ -8132,6 +8210,166 @@ export const openApiDocument = {
           },
         },
       },
+      SubmissionCompletion: {
+        type: ["object", "null"],
+        description:
+          "신규 제출 완료 시에만 제공됩니다. revision은 제출 내용 수정용 버전입니다.",
+        required: ["revision", "editableUntil", "canEdit", "bombReported"],
+        properties: {
+          revision: { type: "integer", minimum: 1 },
+          editableUntil: { type: "string", format: "date-time" },
+          canEdit: { type: "boolean" },
+          bombReported: { type: "boolean" },
+        },
+      },
+      SubmissionPay: {
+        type: ["object", "null"],
+        required: [
+          "payRevision",
+          "currentAmount",
+          "bonusStatus",
+          "bonusAmount",
+        ],
+        properties: {
+          payRevision: { type: "integer", minimum: 0 },
+          currentAmount: { type: ["integer", "null"], minimum: 0 },
+          bonusStatus: {
+            type: "string",
+            enum: ["none", "pending", "confirmed", "declined"],
+          },
+          bonusAmount: { type: ["integer", "null"], minimum: 0 },
+        },
+      },
+      CleaningRevisionReport: {
+        type: "object",
+        additionalProperties: false,
+        required: ["memo", "evidencePhotoIds"],
+        properties: {
+          memo: { type: "string", minLength: 1, maxLength: 500 },
+          evidencePhotoIds: {
+            type: "array",
+            uniqueItems: true,
+            maxItems: 10,
+            items: { type: "string", format: "uuid" },
+          },
+        },
+      },
+      CleaningRevisionRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expectedRevision", "changes"],
+        properties: {
+          expectedRevision: { type: "integer", minimum: 1 },
+          changes: {
+            type: "object",
+            additionalProperties: false,
+            required: ["photoIds", "candleCount", "roomIssues", "bombReport"],
+            properties: {
+              photoIds: {
+                type: "array",
+                minItems: 1,
+                maxItems: 20,
+                uniqueItems: true,
+                items: { type: "string", format: "uuid" },
+              },
+              candleCount: { type: "integer", minimum: 0, maximum: 2147483647 },
+              roomIssues: {
+                type: "array",
+                maxItems: 10,
+                items: { $ref: "#/components/schemas/CleaningRevisionReport" },
+              },
+              bombReport: {
+                anyOf: [{ type: "null" }, {
+                  allOf: [
+                    { $ref: "#/components/schemas/CleaningRevisionReport" },
+                    {
+                      type: "object",
+                      properties: {
+                        evidencePhotoIds: { type: "array", minItems: 1 },
+                      },
+                    },
+                  ],
+                }],
+              },
+            },
+          },
+        },
+      },
+      CleaningRevisionResult: {
+        type: "object",
+        required: [
+          "submissionId",
+          "revision",
+          "editableUntil",
+          "canEdit",
+          "bombReported",
+        ],
+        properties: { submissionId: { type: "string", format: "uuid" } },
+        allOf: [{ $ref: "#/components/schemas/SubmissionCompletion" }],
+      },
+      CleaningPayRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "expectedRevision",
+          "expectedPayRevision",
+          "expectedAmount",
+          "kind",
+          "amount",
+          "reason",
+        ],
+        properties: {
+          expectedRevision: {
+            type: "integer",
+            minimum: 1,
+            description: "completion.revision, 기존 검수 건은 currentRevision",
+          },
+          expectedPayRevision: { type: "integer", minimum: 0 },
+          expectedAmount: { type: "integer", minimum: 0, maximum: 2147483647 },
+          kind: { type: "string", enum: ["total", "bomb_bonus"] },
+          amount: { type: "integer", minimum: 0, maximum: 2147483647 },
+          reason: { type: "string", minLength: 1, maxLength: 200 },
+        },
+      },
+      CleaningPayHistoryEntry: {
+        type: "object",
+        properties: {
+          kind: { type: "string", enum: ["total", "bomb_bonus"] },
+          revision: { type: "integer", minimum: 1 },
+          payRevision: { type: "integer", minimum: 0 },
+          previousAmount: { type: "integer", minimum: 0 },
+          currentAmount: { type: "integer", minimum: 0 },
+          reason: { type: "string", maxLength: 200 },
+          decidedBy: { type: "string", format: "uuid" },
+          decidedAt: { type: "string", format: "date-time" },
+        },
+      },
+      CleaningPayResult: {
+        type: "object",
+        required: [
+          "submissionId",
+          "kind",
+          "revision",
+          "payRevision",
+          "previousAmount",
+          "currentAmount",
+          "delta",
+          "bonusStatus",
+          "bonusAmount",
+          "adjustmentId",
+          "availableWeekStart",
+        ],
+        allOf: [{ $ref: "#/components/schemas/SubmissionPay" }],
+        properties: {
+          submissionId: { type: "string", format: "uuid" },
+          kind: { type: "string", enum: ["total", "bomb_bonus"] },
+          revision: { type: "integer", minimum: 1 },
+          previousAmount: { type: "integer", minimum: 0 },
+          delta: { type: "integer" },
+          adjustmentId: { type: ["string", "null"], format: "uuid" },
+          availableWeekStart: { type: ["string", "null"], format: "date" },
+        },
+      },
       CleaningHistorySubmission: {
         type: "object",
         required: [
@@ -8143,6 +8381,24 @@ export const openApiDocument = {
           "reviewContext",
         ],
         properties: {
+          completion: { $ref: "#/components/schemas/SubmissionCompletion" },
+          pay: { $ref: "#/components/schemas/SubmissionPay" },
+          payHistory: {
+            type: ["array", "null"],
+            maxItems: 50,
+            description:
+              "관리자 전용 정정 기록입니다. 최신순으로 최대 50건을 표시합니다.",
+            items: { $ref: "#/components/schemas/CleaningPayHistoryEntry" },
+          },
+          version: { type: "integer", minimum: 1 },
+          current: { type: ["boolean", "null"] },
+          currentRevision: { type: ["integer", "null"], minimum: 1 },
+          submittedBy: { type: "string", format: "uuid" },
+          performerProfileId: { type: "string", format: "uuid" },
+          performerDisplayName: { type: "string" },
+          roomNumber: { type: ["string", "null"] },
+          roomTypeCode: { type: ["string", "null"] },
+          roomTypeName: { type: ["string", "null"] },
           id: { type: "string", format: "uuid" },
           attemptId: { type: "string", format: "uuid" },
           status: {
@@ -8225,6 +8481,10 @@ export const openApiDocument = {
           "earningTotalAmount",
         ],
         properties: {
+          submissionVersion: { type: ["integer", "null"], minimum: 1 },
+          currentRevision: { type: ["integer", "null"], minimum: 1 },
+          completion: { $ref: "#/components/schemas/SubmissionCompletion" },
+          pay: { $ref: "#/components/schemas/SubmissionPay" },
           submissionId: {
             anyOf: [{ type: "string", format: "uuid" }, { type: "null" }],
           },
@@ -8292,7 +8552,7 @@ export const openApiDocument = {
             items: { $ref: "#/components/schemas/CleaningHistoryItem" },
           },
           nextCursor: {
-            anyOf: [{ type: "string", minLength: 1, maxLength: 1024 }, {
+            anyOf: [{ type: "string", minLength: 1, maxLength: 4096 }, {
               type: "null",
             }],
           },
@@ -9715,6 +9975,24 @@ export const openApiDocument = {
         enum: [
           ...new Set([
             "VALIDATION_ERROR",
+            "CLEANING_HISTORY_MAID_SCOPE_REQUIRED",
+            "CLEANING_HISTORY_ACCESS_REQUIRED",
+            "ACTIVE_SESSION_REQUIRED",
+            "INVALID_CLEANING_HISTORY_QUERY",
+            "CLEANING_HISTORY_QUERY_FAILED",
+            "CLEANING_REVISION_ACCESS_REQUIRED",
+            "CLEANING_REVISION_CLOSED",
+            "INVALID_CLEANING_REVISION",
+            "INVALID_CLEANING_PAY_QUERY",
+            "CLEANING_PAY_SOURCE_NOT_FOUND",
+            "CLEANING_PAY_STALE",
+            "CLEANING_PAY_UNCHANGED",
+            "CLEANING_BONUS_UNAVAILABLE",
+            "SUBMISSION_VERSION_CONFLICT",
+            "PHOTO_MEDIA_UNAVAILABLE",
+            "PHOTO_EVIDENCE_INCOMPLETE",
+            "BOMB_REPORT_SEALED",
+            "SUBMISSION_INVALID_TRANSITION",
             "INVALID_ROOM_ISSUE_REPORT",
             "INVALID_ROOM_IMPORT",
             "DEVELOPER_ROOM_CATALOG_FAILED",

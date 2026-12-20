@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, DEFERRED_PERFORMER_LEDGER, formatFinalResetCatalogFailure, inspectFinalResetCatalog, runFinalResetCatalog } from '../scripts/test-reset-final-catalog.mjs';
+import { DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, DEFERRED_PERFORMER_LEDGER,
+  DEFERRED_SUBMISSION_RELATIONS, formatFinalResetCatalogFailure, inspectFinalResetCatalog, runFinalResetCatalog } from '../scripts/test-reset-final-catalog.mjs';
 import { fingerprint } from '../scripts/db-validation-gate.mjs';
 import { RESET_RELATION_NAMES } from '../scripts/reset-relation-classification.mjs';
 import { RESET_ROW_RULE_FINGERPRINT, resetRowDispositionExpression } from '../scripts/reset-row-policy.mjs';
@@ -97,6 +98,45 @@ function catalogWithPerformerLedger() {
   c.triggers.push({...c.triggers[0],relation:name,name:'cleaning_performer_corrections_immutable'});
   return c;
 }
+function catalogWithSubmissionLedgers() {
+  const c = catalogWithPerformerLedger();
+  const types = { completed_at: 'timestamptz', decided_at: 'timestamptz', edited_at: 'timestamptz',
+    revision: 'int8', pay_revision: 'int8', changes: 'jsonb', amount: 'int4', display_order: 'int4',
+    previous_amount: 'int4', current_amount: 'int4', kind: 'text', reason: 'text' };
+  const add = (table, fields, keyCount, guard = `${table}_immutable`) => {
+    const name = `private.${table}`;
+    c.relations.push({ name, kind: 'r', rls: true, forceRls: false,
+      columns: fields.map((column, i) => ({ name: column, position: i + 1,
+        type: `pg_catalog.${types[column] ?? 'uuid'}`, nullable: column === 'adjustment_id' })),
+      keys: [{ name: `${table}_pkey`, columns: fields.slice(0, keyCount), primary: true, valid: true,
+        immediate: true, partial: false, expressions: false }] });
+    c.triggers.push({ ...c.triggers[0], relation: name, name: guard });
+    return name;
+  };
+  const completion = add('submission_completions', ['submission_id', 'completed_at'], 1);
+  const bonus = add('submission_bonus_decisions', ['submission_id', 'amount', 'revision', 'decided_by', 'decided_at'], 1);
+  const revision = add('cleaning_revisions', ['submission_id', 'revision', 'edited_by', 'edited_at', 'changes'], 2);
+  const photo = add('cleaning_revision_photos', ['submission_id', 'revision', 'photo_version_id', 'display_order'], 3);
+  const pay = add('submission_pay_adjustments', ['id', 'submission_id', 'revision', 'pay_revision', 'kind',
+    'previous_amount', 'current_amount', 'adjustment_id', 'reason', 'decided_by', 'decided_at'], 1, 'submission_pay_append_only');
+  const link = (source, target, ...sourceColumns) => {
+    const key = c.relations.find(r => r.name === target).keys.find(k => k.primary);
+    c.foreignKeys.push({ ...c.foreignKeys[0], source, target, sourceColumns, targetColumns: [...key.columns],
+      targetKey: key.name, name: `${source.split('.')[1]}_${sourceColumns.join('_')}_fkey` });
+  };
+  for (const source of [completion, pay]) link(source, 'public.cleaning_submissions', 'submission_id');
+  for (const source of [bonus, revision]) link(source, completion, 'submission_id');
+  for (const source of [bonus, pay]) link(source, 'public.profiles', 'decided_by');
+  link(revision, 'public.profiles', 'edited_by');
+  link(photo, 'private.attempt_photo_versions', 'photo_version_id');
+  link(photo, revision, 'submission_id', 'revision');
+  link(pay, 'public.payroll_adjustments', 'adjustment_id');
+  const inspection = c.relations.find(r => r.name === 'public.inspection_decisions');
+  inspection.columns.push({ name: 'decided_by', position: inspection.columns.length + 1, type: 'pg_catalog.uuid', nullable: true });
+  link(inspection.name, 'public.profiles', 'decided_by');
+  c.triggers.push({ ...c.triggers[0], relation: 'private.photo_upload_acceptances', name: 'zzz_cleaning_revision_upload' });
+  return c;
+}
 const head = 'a'.repeat(40);
 function runner() {
   const tree = `100644 blob ${'b'.repeat(40)}\tpackage.json\0`, repository = 'wrongstory/room-management-system-backend';
@@ -107,7 +147,7 @@ function runner() {
     head: { ref: 'release/v1.0.0', repo: { full_name: repository } } } };
   const baseline = { format: 'baseline122-local-oracle-v1', head, inputFingerprint: fingerprint(tree),
     runId: '123', runAttempt: '1', exactFinalHistoryIdentitiesObserved: true };
-  const readCatalog = vi.fn(() => catalogWithPerformerLedger()), execute = vi.fn((_program, args) => args[0] === 'rev-parse' ? head : args[0] === 'ls-tree' ? tree : '');
+  const readCatalog = vi.fn(() => catalogWithSubmissionLedgers()), execute = vi.fn((_program, args) => args[0] === 'rev-parse' ? head : args[0] === 'ls-tree' ? tree : '');
   const read = vi.fn(path => JSON.stringify(path === env.GITHUB_EVENT_PATH ? event : baseline));
   return { env, event, baseline, deps: { env, args: [], platform: 'linux', read, list: () => [], execute, readCatalog } };
 }
@@ -187,6 +227,47 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
       fullCatalogReadPlan:'BLOCKED_UNCLASSIFIED_PERFORMER_LEDGER'});
     c.foreignKeys.find(fk=>fk.target===DEFERRED_PERFORMER_LEDGER).onDelete='c';
     expect(()=>inspectFinalResetCatalog(c,head)).toThrow('RESET_FINAL_CATALOG_REJECTED');
+  });
+  it('binds all #716 records but keeps them unclassified and outside the reviewed read plan', () => {
+    const c = catalogWithSubmissionLedgers();
+    for (const name of DEFERRED_SUBMISSION_RELATIONS) expect(resetRowDispositionExpression(name, 'r')).toBeNull();
+    const result = inspectFinalResetCatalog(c, head);
+    expect(result).toMatchObject({ deferredRelationCount: 9, fullCatalogReadPlan: 'BLOCKED_UNCLASSIFIED_SUBMISSION_LEDGERS',
+      fullCatalogProtectionPlan: 'BLOCKED_RELATION_COVERAGE', compiledScope: 'REVIEWED_RESET_RELATIONS_ONLY',
+      reviewedRelationCount: RESET_RELATION_NAMES.length + 1, reviewedForeignKeyCount: 4,
+      compiledStatements: RESET_RELATION_NAMES.length + 1, sqlReadPlanExecuted: false,
+      completeResetCoverage: false, executionEnabled: false });
+    c.triggers.find(t => t.relation === 'private.cleaning_revision_photos').functionHash = 'c'.repeat(32);
+    const changed = inspectFinalResetCatalog(c, head);
+    expect(changed.catalogFingerprint).not.toBe(result.catalogFingerprint);
+    expect(changed.reviewedCatalogFingerprint).toBe(result.reviewedCatalogFingerprint);
+    expect(changed.compiledPlanSha256).toBe(result.compiledPlanSha256);
+  });
+  it.each(['missing-table', 'rls', 'nullable', 'pk-order', 'missing-edge', 'composite-fk', 'pay-cascade',
+    'inbound', 'disabled-trigger', 'unreviewed-trigger', 'actor', 'actor-fk', 'upload'])('rejects #716 drift: %s', kind => {
+    const c = catalogWithSubmissionLedgers();
+    const table = name => c.relations.find(r => r.name === name);
+    const photo = 'private.cleaning_revision_photos', pay = 'private.submission_pay_adjustments';
+    if (kind === 'missing-table') {
+      c.relations = c.relations.filter(r => r.name !== pay);
+      c.foreignKeys = c.foreignKeys.filter(fk => fk.source !== pay);
+      c.triggers = c.triggers.filter(t => t.relation !== pay);
+    }
+    if (kind === 'rls') table('private.submission_completions').rls = false;
+    if (kind === 'nullable') table(pay).columns.find(col => col.name === 'adjustment_id').nullable = false;
+    if (kind === 'pk-order') table(photo).keys[0].columns.reverse();
+    if (kind === 'missing-edge') c.foreignKeys = c.foreignKeys.filter(fk => fk.source !== 'private.submission_bonus_decisions');
+    if (kind === 'composite-fk') c.foreignKeys.find(fk => fk.source === photo && fk.sourceColumns.length === 2).sourceColumns.reverse();
+    if (kind === 'pay-cascade') c.foreignKeys.find(fk => fk.target === 'public.payroll_adjustments').onDelete = 'c';
+    if (kind === 'inbound') c.foreignKeys.push({ ...c.foreignKeys[0], source: 'public.rooms', target: pay,
+      name: 'unreviewed_adjustment_fk', targetKey: 'submission_pay_adjustments_pkey' });
+    if (kind === 'disabled-trigger') c.triggers.find(t => t.relation === 'private.cleaning_revisions').enabled = 'D';
+    if (kind === 'unreviewed-trigger') c.triggers.push({ ...c.triggers[0], relation: pay, name: 'unreviewed' });
+    if (kind === 'actor') table('public.inspection_decisions').columns.find(col => col.name === 'decided_by').nullable = false;
+    if (kind === 'actor-fk') c.foreignKeys = c.foreignKeys.filter(fk => fk.source !== 'public.inspection_decisions');
+    if (kind === 'upload') c.triggers = c.triggers.filter(t => t.name !== 'zzz_cleaning_revision_upload');
+    expect(() => validateResetCatalog(c)).not.toThrow();
+    expect(() => inspectFinalResetCatalog(c, head)).toThrow('RESET_FINAL_CATALOG_REJECTED');
   });
   it('keeps the #632 signing key out of every compiled read or removal plan', () => {
     const result = inspectFinalResetCatalog(catalogWithRoomImportKey(), head);
@@ -278,7 +359,8 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
       }
     }
     expect(new Set(names).size).toBe(names.length);
-    expect(names.sort()).toEqual([...RESET_RELATION_NAMES, DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, DEFERRED_PERFORMER_LEDGER].sort());
+    expect(names.sort()).toEqual([...RESET_RELATION_NAMES, DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY,
+      DEFERRED_PERFORMER_LEDGER, ...DEFERRED_SUBMISSION_RELATIONS].sort());
   }, 30_000);
   it('only labels catalog observation after the exact final CI gate and current-run checkpoint', () => {
     const f = runner(), result = runFinalResetCatalog(f.deps);
@@ -304,8 +386,8 @@ describe('#396 final installed-catalog harness, DB-free unit tests', () => {
     const f = runner(); f.deps.readCatalog = () => { throw new Error('synthetic-private-detail'); };
     expect(() => runFinalResetCatalog(f.deps)).toThrow(/^RESET_FINAL_CATALOG_REJECTED$/);
   });
-  it('requires the deferred table in the actual current-source catalog, even though the prior pure fixture passes', () => {
-    const f = runner(); f.deps.readCatalog = () => catalogWithTestPush();
+  it.each([catalogWithTestPush, catalogWithPerformerLedger])('requires all current deferred tables after %s', prior => {
+    const f = runner(); f.deps.readCatalog = prior;
     expect(() => runFinalResetCatalog(f.deps)).toThrow(/^RESET_FINAL_CATALOG_REJECTED$/);
   });
   it.each([
