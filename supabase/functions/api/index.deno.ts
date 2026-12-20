@@ -828,7 +828,7 @@ Deno.test("#317 PIN 5xx logs correlate server UUID without secrets across all op
   }
 });
 
-Deno.test("common timing exposes only fixed duration on successful business responses", async () => {
+Deno.test("successful room reads expose only fixed durations and one common total", async () => {
   const deps: ApiHandlerDependencies = {
     createClients: () =>
       ({
@@ -858,9 +858,10 @@ Deno.test("common timing exposes only fixed duration on successful business resp
     );
     assert(response.status === 200, "success");
     assert(
-      /^api_total;dur=\d+\.\d$/.test(
-        response.headers.get("server-timing") ?? "",
-      ),
+      /^rooms_auth;dur=\d+\.\d, rooms_rpc;dur=\d+\.\d, rooms_convert;dur=\d+\.\d, api_total;dur=\d+\.\d$/
+        .test(
+          response.headers.get("server-timing") ?? "",
+        ),
       "numeric only",
     );
     assert(
@@ -885,6 +886,86 @@ Deno.test("common timing exposes only fixed duration on successful business resp
     "no denial timing",
   );
   await denied.body?.cancel();
+});
+
+Deno.test("#711 read timing preserves CORS, redacts logs and excludes failed or unrelated requests", async () => {
+  const previous = Deno.env.get("CORS_ORIGINS");
+  const origin = "https://rooms.example";
+  const logs: unknown[][] = [];
+  const original = console.info;
+  const calls: string[] = [];
+  const deps = routeDependencies(calls);
+  try {
+    Deno.env.set("CORS_ORIGINS", origin);
+    console.info = (...args: unknown[]) => logs.push(args);
+    for (
+      const [path, event, bucket] of [
+        ["/v1/rooms?serviceDate=2026-09-04", "rooms_read_timing", "1-50"],
+        [
+          "/v1/assignments/commit-impact?serviceDate=2026-09-04",
+          "assignment_impact_read_timing",
+          "0",
+        ],
+      ]
+    ) {
+      const req = request("GET", path);
+      req.headers.set("origin", origin);
+      const response = await handleApiRequest(req, deps);
+      assert(
+        response.status === 200 &&
+          response.headers.get("access-control-allow-origin") === origin &&
+          response.headers.get("access-control-expose-headers") ===
+            "Server-Timing" &&
+          response.headers.get("cache-control") === "no-store" &&
+          response.headers.get("vary") === "Origin",
+        "readable only under existing origin policy",
+      );
+      await response.body?.cancel();
+      assert(logs.length === 1 && logs[0].length === 1, "one event per read");
+      const logged = JSON.parse(String(logs.pop()?.[0]));
+      assert(
+        Object.keys(logged).sort().join() === "durationsMs,event,rows" &&
+          logged.event === event && logged.rows === bucket &&
+          Object.keys(logged.durationsMs).sort().join() ===
+            "auth,convert,rpc" &&
+          Object.values(logged.durationsMs).every((ms) =>
+            typeof ms === "number" && Number.isInteger(ms) && ms >= 0 &&
+            ms <= 3600000
+          ),
+        "only fixed fields and bounded numbers, no IDs, dates or body",
+      );
+    }
+    assert(
+      calls.join() ===
+        "get_room_board_arrival_projection,get_assignment_commit_impact",
+      "timing never repeats the RPC",
+    );
+    for (const path of ["/v1/rooms?extra=1", "/v1/assignments/commit-impact"]) {
+      const error = await handleApiRequest(request("GET", path), deps);
+      assert(
+        error.status === 400 && !error.headers.has("server-timing"),
+        "no durations on invalid query",
+      );
+      await error.body?.cancel();
+    }
+    const other = await handleApiRequest(
+      request("GET", "/v1/room-types"),
+      deps,
+    );
+    assert(
+      other.status === 200 &&
+        /^api_total;dur=\d+\.\d$/.test(
+          other.headers.get("server-timing") ?? "",
+        ),
+      "unrelated read still has only the common metric",
+    );
+    await other.body?.cancel();
+    assert(logs.length === 0, "no projection event for other routes or errors");
+  } finally {
+    console.info = original;
+    if (previous === undefined) Deno.env.delete("CORS_ORIGINS");
+    else Deno.env.set("CORS_ORIGINS", previous);
+  }
 });
 
 Deno.test("#406 PUT preflight preserves exact origins and all CAS headers without auth or DB", async () => {
@@ -3185,6 +3266,13 @@ Deno.test("Assignment commit preflight and mutation use exact routes", async () 
     );
     assert(response.status === 200, `${route.method} ${route.path} must work`);
     assert(calls.includes(route.rpc), `${route.rpc} must be called`);
+    const pattern = route.method === "GET"
+      ? /^assignment_impact_auth;dur=\d+\.\d, assignment_impact_rpc;dur=\d+\.\d, assignment_impact_convert;dur=\d+\.\d, api_total;dur=\d+\.\d$/
+      : /^api_total;dur=\d+\.\d$/;
+    assert(
+      pattern.test(response.headers.get("server-timing") ?? ""),
+      "only the read reports commit-impact phases",
+    );
   }
 
   for (
@@ -3648,6 +3736,139 @@ Deno.test("Web Push router keeps exact register/retire, no-store and secret-free
     )).status === 400,
     "query rejected",
   );
+});
+
+Deno.test("admin fixed memo batch binds the verified session and reads one complete private result", async () => {
+  const path = "/v1/rooms/fixed-memos/batch";
+  const roomIds = Array.from(
+    { length: 50 },
+    (_, i) => "abcdef12-0000-4000-8000-" + String(i + 1).padStart(12, "0"),
+  );
+  const rows = roomIds.map((roomId, i) => ({
+    roomId,
+    version: i,
+    updatedAt: i === 0 ? null : "2026-12-12T10:00:00Z",
+    memo: i < 2 ? null : "비품 보충",
+  }));
+  let calls = 0;
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: () => Promise.resolve(actor),
+    createClients: () =>
+      ({
+        admin: {
+          rpc(name: string, args: Record<string, unknown>) {
+            calls++;
+            assert(
+              name === "get_room_fixed_memos_batch" &&
+                args.p_actor_profile_id === actor.profileId &&
+                args.p_session_id === "70000000-0000-4000-8000-000000000001" &&
+                JSON.stringify(args.p_room_ids) === JSON.stringify(roomIds) &&
+                Object.keys(args).length === 3,
+              "read-only RPC must bind exactly actor, session and normalized IDs",
+            );
+            return Promise.resolve({
+              data: {
+                items: rows.map((r) => ({ ...r, audit: "internal" })).reverse(),
+              },
+              error: null,
+            });
+          },
+        },
+      }) as unknown as EdgeClients,
+  };
+  const req = request("POST", path, {
+    roomIds: roomIds.map((id) => id.toUpperCase()),
+  });
+  req.headers.delete("idempotency-key");
+  const response = await handleApiRequest(req, deps);
+  assert(
+    calls === 1 && response.status === 200 &&
+      response.headers.get("cache-control") === "no-store",
+    "one private read without an idempotency key",
+  );
+  const result = await response.json();
+  assert(
+    result.items.length === 50 && result.items[0].version === 0 &&
+      result.items[1].version === 1 && result.items[1].memo === null &&
+      result.items[2].memo === "비품 보충" &&
+      result.items.every((r: { roomId: string }, i: number) =>
+        r.roomId === roomIds[i]
+      ) && !JSON.stringify(result).includes("internal"),
+    "ordered, sanitized items distinguish missing from cleared",
+  );
+});
+
+Deno.test("fixed memo batch fails closed on malformed requests, access changes or partial results", async () => {
+  const path = "/v1/rooms/fixed-memos/batch";
+  const body = { roomIds: [roomId] };
+  let calls = 0;
+  let failure = "";
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: () => Promise.resolve(actor),
+    createClients: () =>
+      ({
+        admin: {
+          rpc(name: string) {
+            if (name === "record_authorization_denial") {
+              return Promise.resolve({ data: null, error: null });
+            }
+            calls++;
+            return Promise.resolve({
+              data: { items: [], audit: "private detail" },
+              error: failure ? { message: failure + " private detail" } : null,
+            });
+          },
+        },
+      }) as unknown as EdgeClients,
+  };
+  const json = () => request("POST", path, body);
+  const wrongType = json();
+  wrongType.headers.set("content-type", "text/plain");
+  const invalid: [Request, number][] = [
+    [wrongType, 415],
+    [request("POST", path, { roomIds: ["x".repeat(16384)] }), 413],
+    [request("POST", path + "?extra=true", body), 400],
+    [request("POST", path, { roomIds: [] }), 400],
+    [request("POST", path, { roomIds: [roomId, roomId] }), 400],
+    [request("POST", path, { ...body, actor: "someone" }), 400],
+  ];
+  for (const [req, status] of invalid) {
+    const response = await handleApiRequest(req, deps);
+    assert(response.status === status, "invalid fixed memo request");
+  }
+  for (
+    const identity of [
+      { ...actor, role: "maid" as const },
+      { ...actor, role: "developer" as const },
+      { ...actor, mustChangePassword: true },
+    ]
+  ) {
+    const denied = await handleApiRequest(json(), {
+      ...deps,
+      authenticateRequest: () => Promise.resolve(identity),
+    });
+    assert(denied.status === 403, "active admin required");
+  }
+  assert(calls === 0, "no memo RPC for invalid input or role");
+  for (
+    const [reason, status] of [
+      ["ROOM_NOT_FOUND", 404],
+      ["ADMIN_REQUIRED", 403],
+      ["SESSION_REVOKED", 401],
+      ["", 500],
+    ] as const
+  ) {
+    failure = reason;
+    const response = await handleApiRequest(json(), deps);
+    const text = await response.text();
+    assert(
+      response.status === status &&
+        response.headers.get("cache-control") === "no-store" &&
+        !text.includes("private detail") &&
+        !text.includes("items"),
+      "never return incomplete results or private errors",
+    );
+  }
 });
 
 Deno.test("room fixed memo exact HTTP GET/PUT routes and private errors", async () => {

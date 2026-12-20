@@ -1,4 +1,7 @@
-import { AssignmentListTiming } from "./api-timing.ts";
+import {
+  AssignmentListTiming,
+  type ProjectionReadTiming,
+} from "./api-timing.ts";
 import { assignmentRecleanInstructions } from "../../../src/modules/cleaning-templates/reclean-templates.ts";
 import {
   assignmentCheckoutInstructions,
@@ -1709,10 +1712,12 @@ export async function assignmentCommitImpact(
   request: Request,
   clients: EdgeClients,
   actor: EdgeActor,
+  timing?: ProjectionReadTiming,
 ): Promise<AssignmentCommitImpact> {
   requireAssignmentAdmin(actor);
   const search = queryValues(request, ["serviceDate"]);
   const serviceDate = dateValue(search.get("serviceDate"), "serviceDate");
+  const rpcStart = performance.now();
   const { data, error } = await clients.admin.rpc(
     "get_assignment_commit_impact",
     {
@@ -1720,8 +1725,11 @@ export async function assignmentCommitImpact(
       p_service_date: serviceDate,
     },
   );
+  const received = performance.now();
   if (error || !data) throw assignmentDatabaseError(error);
-  return toAssignmentCommitImpact(data);
+  const impact = toAssignmentCommitImpact(data);
+  timing?.record(rpcStart, received, performance.now());
+  return impact;
 }
 
 export async function commitAssignments(

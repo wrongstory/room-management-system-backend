@@ -6786,7 +6786,14 @@ export const openApiDocument = {
         responses: {
           "200": {
             description: "active business admin 전용 객실 projection",
-            headers: { "Cache-Control": noStoreHeader },
+            headers: {
+              "Cache-Control": noStoreHeader,
+              "Server-Timing": {
+                schema: { type: "string" },
+                description:
+                  "Edge 성공 응답의 rooms_auth, rooms_rpc, rooms_convert 및 api_total 소요 시간(ms). RPC는 DB 요청 왕복을 포함합니다.",
+              },
+            },
             content: {
               "application/json": {
                 schema: {
@@ -6927,6 +6934,69 @@ export const openApiDocument = {
           "initialReadinessStatus가 NEEDS_CONFIRMATION인 공실의 현장 준비를 기록합니다. FIRST_USE_READY인 미사용 객실은 별도 확인이 필요 없습니다. 다음 입실의 청결 근거만 제공하며 다른 입실 차단 사유는 그대로 적용합니다. 완료 후 객실과 현재 예약을 다시 조회하세요.",
         ),
         "x-release-status": "candidate",
+      },
+    },
+    "/v1/rooms/fixed-memos/batch": {
+      post: {
+        tags: ["Rooms"],
+        operationId: "getRoomFixedMemosBatch",
+        summary: "관리자 객실 고정 메모 일괄 조회",
+        description:
+          "활성 관리자 전용 읽기 요청입니다. 서로 다른 객실 ID를 1~50개 전달합니다. 대소문자만 다른 중복도 거부합니다. 요청 순서로 모든 객실의 최신 메모를 반환하며 없는 객실이 섞이면 전체 요청이 실패합니다. 미작성은 version 0과 memo·updatedAt null, 비운 메모는 최신 버전·시각과 memo null입니다. JSON은 최대 16 KiB입니다.",
+        security: [{ bearerAuth: [] }],
+        "x-required-roles": ["admin"],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                additionalProperties: false,
+                required: ["roomIds"],
+                properties: {
+                  roomIds: {
+                    type: "array",
+                    minItems: 1,
+                    maxItems: 50,
+                    uniqueItems: true,
+                    items: { type: "string", format: "uuid" },
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "요청한 모든 객실의 현재 메모와 메모 버전",
+            headers: { "Cache-Control": noStoreHeader },
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["items"],
+                  properties: {
+                    items: {
+                      type: "array",
+                      minItems: 1,
+                      maxItems: 50,
+                      items: { $ref: "#/components/schemas/RoomFixedMemo" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": errorResponse,
+          "401": errorResponse,
+          "403": errorResponse,
+          "404": errorResponse,
+          "413": errorResponse,
+          "415": errorResponse,
+          "500": errorResponse,
+          "503": errorResponse,
+        },
       },
     },
     "/v1/rooms/{roomId}/fixed-memo": {
@@ -9926,6 +9996,9 @@ export const openApiDocument = {
             "PAYROLL_PAYMENT_RESULT_AMOUNT_MISMATCH",
             "PAYROLL_COMMAND_FAILED",
             "ROOM_NOT_FOUND",
+            "ROOM_FIXED_MEMO_FORBIDDEN",
+            "ROOM_FIXED_MEMO_INVALID",
+            "ROOM_FIXED_MEMO_RESPONSE_INVALID",
             "ROOM_TYPE_NOT_FOUND",
             "ROOM_TYPE_CAPACITY_INVALID",
             "ROOM_TYPE_CAPACITY_ACTIVE_RESERVATION_CONFLICT",
@@ -18400,7 +18473,14 @@ function assignmentItemResponse(description: string): Record<string, unknown> {
 function assignmentCommitImpactResponse(): Record<string, unknown> {
   return {
     description: "배정 알림 확정 사전 영향도",
-    headers: { "Cache-Control": noStoreHeader },
+    headers: {
+      "Cache-Control": noStoreHeader,
+      "Server-Timing": {
+        schema: { type: "string" },
+        description:
+          "Edge 성공 응답의 assignment_impact_auth, assignment_impact_rpc, assignment_impact_convert 및 api_total 소요 시간(ms). RPC는 DB 요청 왕복을 포함합니다.",
+      },
+    },
     content: {
       "application/json": {
         schema: {
