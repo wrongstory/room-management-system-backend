@@ -1,7 +1,7 @@
 -- #548 candidate regression. Execute only in the explicitly approved final isolated DB gate.
 begin;
 
-select plan(16);
+select plan(18);
 
 create function pg_temp.kst_today() returns date
 language sql stable as $$
@@ -113,6 +113,17 @@ select is((select value -> 'arrival' from public.get_room_board_arrival_projecti
 select is((select value -> 'arrival' from public.get_room_board_arrival_projection(
   'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
   pg_temp.kst_today()+1,'b5484000-0000-4000-8000-000000000001') value),'null'::jsonb,'future projections also omit live arrival facts');
+-- #713 A non-live card must preserve every base field without adding live evidence.
+select is(
+  (select value from public.get_room_board_arrival_projection(
+    'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
+    pg_temp.kst_today()+day_offset,'b5484000-0000-4000-8000-000000000001') value),
+  (select to_jsonb(b) || jsonb_build_object('arrival',null,'initial_readiness_status',null)
+   from public.get_room_board_projection(
+    'b5482000-0000-4000-8000-000000000001','b5483000-0000-4000-8000-000000000001',
+    pg_temp.kst_today()+day_offset,'b5484000-0000-4000-8000-000000000001') b),
+  'complete non-live payload agrees with base projection at day offset '||day_offset)
+from (values (-1),(1)) sample(day_offset);
 
 -- Compare the full-board and detail RPC in one statement so LIVE uses the same
 -- evaluated_at on both sides. An empty room follows the room with the active reservation.
