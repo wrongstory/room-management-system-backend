@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { requestHash } from '../src/lib/command.js';
 import { RoomCatalogImportService } from '../src/modules/rooms/room-catalog-import.js';
+import { SupabaseRoomService } from '../src/modules/rooms/room.service.js';
 import { RecleanTemplates } from '../src/modules/cleaning-templates/reclean-templates.js';
 import { submissionDatabaseError } from '../src/modules/submissions/submission.service.js';
 import { RoomPinRecovery } from '../src/modules/rooms/room-pin-recovery.js';
@@ -585,6 +586,7 @@ function services(): AppServices {
       changeMasterData: vi.fn(),
       mutateOperation: vi.fn(),
       getFixedMemo: vi.fn(),
+      getFixedMemosBatch: vi.fn(),
       setFixedMemo: vi.fn(),
       listCandles: vi.fn(),
       correctOccupancy: vi.fn(async (_actor, input) => ({
@@ -2820,6 +2822,59 @@ describe('application', () => {
   });
 });
 
+
+describe('#711 room fixed memo batch HTTP', () => {
+  it('performs one no-store admin read and denies malformed or unauthorized requests before the RPC', async () => {
+    const roomId = 'ac000000-0000-4000-8000-000000000711';
+    const profileId = 'bc000000-0000-4000-8000-000000000711';
+    const sessionId = 'cc000000-0000-4000-8000-000000000711';
+    const token = `header.${Buffer.from(JSON.stringify({ session_id: sessionId })).toString('base64url')}.sig`;
+    const actor = { authUserId: profileId, profileId, displayName: '합성', accessToken: token,
+      role: 'admin' as const, mustChangePassword: false };
+    const result = { items: [{ roomId, version: 0, memo: null, updatedAt: null }] };
+    const rpc = vi.fn().mockResolvedValue({ data: result, error: null });
+    const appServices = services();
+    vi.mocked(appServices.auth.authenticate).mockResolvedValue(actor);
+    appServices.rooms = new SupabaseRoomService({ admin: { rpc } } as unknown as SupabaseClients);
+    const app = await buildApp({ env, services: appServices, logger: false });
+    const url = '/v1/rooms/fixed-memos/batch';
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    const payload = JSON.stringify({ roomIds: [roomId.toUpperCase()] });
+    try {
+      const response = await app.inject({ method: 'POST', url, headers, payload });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.json()).toEqual(result);
+      expect(rpc).toHaveBeenCalledWith('get_room_fixed_memos_batch', {
+        p_actor_profile_id: profileId, p_session_id: sessionId, p_room_ids: [roomId]
+      });
+      for (const [suffix, mediaType, body, status, code] of [
+        ['?other=1', 'application/json', payload, 400, 'ROOM_FIXED_MEMO_INVALID'],
+        ['', 'text/plain', payload, 415, 'UNSUPPORTED_MEDIA_TYPE'],
+        ['', 'application/json', '{"sensitive-test":', 400, 'VALIDATION_ERROR'],
+        ['', 'application/json', '[]', 400, 'VALIDATION_ERROR'],
+        ['', 'application/json', '{"roomIds":[]}', 400, 'ROOM_FIXED_MEMO_INVALID'],
+        ['', 'application/json', ' '.repeat(16_385), 413, 'REQUEST_TOO_LARGE']
+      ] as const) {
+        const error = await app.inject({ method: 'POST', url: url + suffix,
+          headers: { ...headers, 'content-type': mediaType }, payload: body });
+        expect([error.statusCode, error.json().error.code]).toEqual([status, code]);
+        expect(error.headers['cache-control']).toBe('no-store');
+        expect(error.body).not.toContain('sensitive-test');
+      }
+      const anonymous = await app.inject({ method: 'POST', url, payload });
+      expect(anonymous.statusCode).toBe(401);
+      expect(anonymous.headers['cache-control']).toBe('no-store');
+      for (const role of ['admin', 'developer', 'maid'] as const) {
+        vi.mocked(appServices.auth.authenticate).mockResolvedValue({ ...actor, role, mustChangePassword: role === 'admin' });
+        const denied = await app.inject({ method: 'POST', url, headers, payload });
+        expect(denied.statusCode).toBe(403);
+        expect(denied.headers['cache-control']).toBe('no-store');
+      }
+      expect(rpc).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+});
 
 describe('#551 room fixed memo HTTP',()=>{
  it.each(['admin','maid'] as const)('exposes safe envelope and admin-only write for %s',async(role)=>{

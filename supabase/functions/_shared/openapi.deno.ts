@@ -6,7 +6,7 @@ import {
   roomReadinessActions,
 } from "../../../src/modules/rooms/room-field-readiness-contract.ts";
 
-Deno.test("served OpenAPI publishes independent field readiness, actual-arrival provenance and all 401 public errors", async () => {
+Deno.test("served OpenAPI publishes independent field readiness, actual-arrival provenance and all 404 public errors", async () => {
   const document = await openApiResponse({}).json() as typeof openApiDocument;
   const schemas = document.components.schemas;
   const read = document.paths["/v1/rooms/{roomId}/readiness-resolution"].get;
@@ -94,8 +94,11 @@ Deno.test("served OpenAPI publishes independent field readiness, actual-arrival 
   );
   const errors = schemas.ErrorCode.enum;
   assert(
-    errors.length === 401 && new Set(errors).size === 401,
-    "401 distinct served errors after day use and field-readiness contracts",
+    errors.length === 404 && new Set(errors).size === 404 &&
+      errors.includes("ROOM_FIXED_MEMO_INVALID") &&
+      errors.includes("ROOM_FIXED_MEMO_FORBIDDEN") &&
+      errors.includes("ROOM_FIXED_MEMO_RESPONSE_INVALID"),
+    "404 distinct served errors including fixed memo batch reads",
   );
   for (const [code] of roomFieldReadinessErrors) {
     assert(
@@ -567,13 +570,13 @@ Deno.test("photo OpenAPI collection operations retain raw body boundary, CAS and
     "limited cannot read original ID",
   );
   assert(
-    Object.keys(document.paths).length === 182 &&
+    Object.keys(document.paths).length === 183 &&
       Object.values(document.paths).flatMap((item) =>
           Object.keys(item).filter((method) =>
             ["get", "post", "put", "patch", "delete"].includes(method)
           )
-        ).length === 198,
-    "combined candidate source contract 182/198",
+        ).length === 199,
+    "combined candidate source contract 183/199",
   );
 });
 

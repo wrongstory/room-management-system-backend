@@ -3738,6 +3738,139 @@ Deno.test("Web Push router keeps exact register/retire, no-store and secret-free
   );
 });
 
+Deno.test("admin fixed memo batch binds the verified session and reads one complete private result", async () => {
+  const path = "/v1/rooms/fixed-memos/batch";
+  const roomIds = Array.from(
+    { length: 50 },
+    (_, i) => "abcdef12-0000-4000-8000-" + String(i + 1).padStart(12, "0"),
+  );
+  const rows = roomIds.map((roomId, i) => ({
+    roomId,
+    version: i,
+    updatedAt: i === 0 ? null : "2026-12-12T10:00:00Z",
+    memo: i < 2 ? null : "비품 보충",
+  }));
+  let calls = 0;
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: () => Promise.resolve(actor),
+    createClients: () =>
+      ({
+        admin: {
+          rpc(name: string, args: Record<string, unknown>) {
+            calls++;
+            assert(
+              name === "get_room_fixed_memos_batch" &&
+                args.p_actor_profile_id === actor.profileId &&
+                args.p_session_id === "70000000-0000-4000-8000-000000000001" &&
+                JSON.stringify(args.p_room_ids) === JSON.stringify(roomIds) &&
+                Object.keys(args).length === 3,
+              "read-only RPC must bind exactly actor, session and normalized IDs",
+            );
+            return Promise.resolve({
+              data: {
+                items: rows.map((r) => ({ ...r, audit: "internal" })).reverse(),
+              },
+              error: null,
+            });
+          },
+        },
+      }) as unknown as EdgeClients,
+  };
+  const req = request("POST", path, {
+    roomIds: roomIds.map((id) => id.toUpperCase()),
+  });
+  req.headers.delete("idempotency-key");
+  const response = await handleApiRequest(req, deps);
+  assert(
+    calls === 1 && response.status === 200 &&
+      response.headers.get("cache-control") === "no-store",
+    "one private read without an idempotency key",
+  );
+  const result = await response.json();
+  assert(
+    result.items.length === 50 && result.items[0].version === 0 &&
+      result.items[1].version === 1 && result.items[1].memo === null &&
+      result.items[2].memo === "비품 보충" &&
+      result.items.every((r: { roomId: string }, i: number) =>
+        r.roomId === roomIds[i]
+      ) && !JSON.stringify(result).includes("internal"),
+    "ordered, sanitized items distinguish missing from cleared",
+  );
+});
+
+Deno.test("fixed memo batch fails closed on malformed requests, access changes or partial results", async () => {
+  const path = "/v1/rooms/fixed-memos/batch";
+  const body = { roomIds: [roomId] };
+  let calls = 0;
+  let failure = "";
+  const deps: ApiHandlerDependencies = {
+    authenticateRequest: () => Promise.resolve(actor),
+    createClients: () =>
+      ({
+        admin: {
+          rpc(name: string) {
+            if (name === "record_authorization_denial") {
+              return Promise.resolve({ data: null, error: null });
+            }
+            calls++;
+            return Promise.resolve({
+              data: { items: [], audit: "private detail" },
+              error: failure ? { message: failure + " private detail" } : null,
+            });
+          },
+        },
+      }) as unknown as EdgeClients,
+  };
+  const json = () => request("POST", path, body);
+  const wrongType = json();
+  wrongType.headers.set("content-type", "text/plain");
+  const invalid: [Request, number][] = [
+    [wrongType, 415],
+    [request("POST", path, { roomIds: ["x".repeat(16384)] }), 413],
+    [request("POST", path + "?extra=true", body), 400],
+    [request("POST", path, { roomIds: [] }), 400],
+    [request("POST", path, { roomIds: [roomId, roomId] }), 400],
+    [request("POST", path, { ...body, actor: "someone" }), 400],
+  ];
+  for (const [req, status] of invalid) {
+    const response = await handleApiRequest(req, deps);
+    assert(response.status === status, "invalid fixed memo request");
+  }
+  for (
+    const identity of [
+      { ...actor, role: "maid" as const },
+      { ...actor, role: "developer" as const },
+      { ...actor, mustChangePassword: true },
+    ]
+  ) {
+    const denied = await handleApiRequest(json(), {
+      ...deps,
+      authenticateRequest: () => Promise.resolve(identity),
+    });
+    assert(denied.status === 403, "active admin required");
+  }
+  assert(calls === 0, "no memo RPC for invalid input or role");
+  for (
+    const [reason, status] of [
+      ["ROOM_NOT_FOUND", 404],
+      ["ADMIN_REQUIRED", 403],
+      ["SESSION_REVOKED", 401],
+      ["", 500],
+    ] as const
+  ) {
+    failure = reason;
+    const response = await handleApiRequest(json(), deps);
+    const text = await response.text();
+    assert(
+      response.status === status &&
+        response.headers.get("cache-control") === "no-store" &&
+        !text.includes("private detail") &&
+        !text.includes("items"),
+      "never return incomplete results or private errors",
+    );
+  }
+});
+
 Deno.test("room fixed memo exact HTTP GET/PUT routes and private errors", async () => {
   const room = "10000000-0000-4000-8000-000000000142",
     path = `/v1/rooms/${room}/fixed-memo`;

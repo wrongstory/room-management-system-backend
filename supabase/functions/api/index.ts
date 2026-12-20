@@ -1,7 +1,7 @@
 import { performerCorrection } from "../_shared/performer-correction-api.ts";
 import { setRoomTypeCleaningFee } from "../_shared/room-api.ts";
 import { handleRoomCatalogImport } from "../_shared/room-catalog-import-api.ts";
-import { roomFixedMemo } from "../_shared/room-api.ts";
+import { roomFixedMemo, roomFixedMemosBatch } from "../_shared/room-api.ts";
 import {
   installAtomicHttpAdmission,
   prepareHttpAdmission,
@@ -2280,6 +2280,15 @@ async function handleApiRequestCore(
     if (request.method === "GET" && path === "/v1/room-types") {
       const response = jsonResponse(
         { items: await listRoomTypes(request, clients, actor) },
+        200,
+        corsHeaders,
+      );
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    }
+    if (request.method === "POST" && path === "/v1/rooms/fixed-memos/batch") {
+      const response = jsonResponse(
+        await roomFixedMemosBatch(request, clients, actor),
         200,
         corsHeaders,
       );

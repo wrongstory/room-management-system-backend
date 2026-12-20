@@ -88,6 +88,45 @@ export function parseRoomFixedMemo(
     throw new RoomFixedMemoError(true);
   }
 }
+export function parseRoomFixedMemoBatchInput(value: unknown): string[] {
+  if (
+    !value || typeof value !== "object" || Array.isArray(value) ||
+    Object.keys(value).length !== 1 || !Object.hasOwn(value, "roomIds")
+  ) throw new RoomFixedMemoError();
+  const { roomIds } = value as Record<string, unknown>;
+  if (!Array.isArray(roomIds) || roomIds.length < 1 || roomIds.length > 50) {
+    throw new RoomFixedMemoError();
+  }
+  const ids = Array.from(roomIds, fixedMemoRoomId);
+  if (new Set(ids).size !== ids.length) throw new RoomFixedMemoError();
+  return ids;
+}
+
+export function parseRoomFixedMemoBatch(
+  value: unknown,
+  roomIds: readonly string[],
+): { items: RoomFixedMemo[] } {
+  if (!value || typeof value !== "object" || !("items" in value)) {
+    throw new RoomFixedMemoError(true);
+  }
+  const { items } = value;
+  if (!Array.isArray(items) || items.length !== roomIds.length) {
+    throw new RoomFixedMemoError(true);
+  }
+  // A missing row must never be interpreted as an unwritten or cleared memo.
+  const byId = new Map<string, unknown>();
+  for (const item of items) {
+    const id = item?.roomId;
+    if (typeof id !== "string" || byId.has(id)) {
+      throw new RoomFixedMemoError(true);
+    }
+    byId.set(id, item);
+  }
+  return {
+    items: roomIds.map((id) => parseRoomFixedMemo(byId.get(id), id)),
+  };
+}
+
 export const fixedMemoErrors: ReadonlyArray<readonly [string, number, string]> =
   [
     ["PASSWORD_CHANGE_REQUIRED", 403, "비밀번호를 먼저 변경해 주세요."],
