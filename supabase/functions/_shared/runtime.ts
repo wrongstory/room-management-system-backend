@@ -1,4 +1,5 @@
 import type { HttpAdmissionScope } from "./http-admission.ts";
+import type { AuthReadDurations } from "./api-timing.ts";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { parseAuthContext } from "../../../src/modules/auth/auth-context.ts";
 
@@ -195,15 +196,19 @@ export async function authenticateLimitedAttempt(
 export async function authenticate(
   request: Request,
   clients: ReturnType<typeof createEdgeClients>,
+  durations?: AuthReadDurations,
 ): Promise<EdgeActor> {
   const accessToken = bearerToken(request);
+  const userStart = durations ? performance.now() : 0;
   const { data: userData, error: userError } = await clients.publicClient.auth
     .getUser(accessToken);
+  if (durations) durations.getUser = performance.now() - userStart;
   if (userError || !userData.user) {
     throw new EdgeError(401, "INVALID_ACCESS_TOKEN", "로그인이 필요합니다.");
   }
 
   let contextData: unknown;
+  const contextStart = durations ? performance.now() : 0;
   try {
     const result = await clients.admin.rpc("get_active_auth_context", {
       p_auth_user_id: userData.user.id,
@@ -213,6 +218,7 @@ export async function authenticate(
   } catch {
     contextData = null;
   }
+  if (durations) durations.authContext = performance.now() - contextStart;
   const context = parseAuthContext(contextData, userData.user.id);
   if (context.failure) {
     throw new EdgeError(

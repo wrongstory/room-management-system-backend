@@ -26,6 +26,7 @@ import {
   apiTimingEligible,
   apiTimingHeaders,
   AssignmentListTiming,
+  type AuthReadDurations,
   ProjectionReadTiming,
 } from "../_shared/api-timing.ts";
 import { recordAuthorizationDenied } from "../_shared/activity-api.ts";
@@ -374,10 +375,7 @@ export interface ApiHandlerDependencies {
   operationAdmissionConfig?: AdmissionConfig | null;
   operationAdmissionRpc?: AdmissionRpc;
   createClients: () => EdgeClients;
-  authenticateRequest: (
-    request: Request,
-    clients: EdgeClients,
-  ) => Promise<EdgeActor>;
+  authenticateRequest: typeof authenticate;
   authenticateLimitedRequest?: typeof authenticateLimitedAttempt;
   photoService?: (clients: EdgeClients) => PhotoService;
   webPushCryptoConfig?: WebPushCryptoConfig;
@@ -401,12 +399,23 @@ const defaultDependencies: ApiHandlerDependencies = {
     })(request, path) ?? null,
 };
 
+// First handler entry per module instance, including OPTIONS and failed requests.
+// Mark synchronously before awaiting anything. This is not a boot duration.
+let firstEntry = true;
+
 export async function handleApiRequest(
   request: Request,
   dependencies: ApiHandlerDependencies = defaultDependencies,
 ): Promise<Response> {
   const started = performance.now();
-  const response = await handleApiRequestCore(request, dependencies);
+  const firstRequest = firstEntry;
+  firstEntry = false;
+  const response = await handleApiRequestCore(
+    request,
+    dependencies,
+    started,
+    firstRequest,
+  );
   const path = routePath(request.url);
   if (!apiTimingEligible(request.method, path, response.status)) {
     return response;
@@ -430,6 +439,8 @@ export async function handleApiRequest(
 async function handleApiRequestCore(
   request: Request,
   dependencies: ApiHandlerDependencies,
+  started: number,
+  firstRequest: boolean,
 ): Promise<Response> {
   let id = requestId(request);
   let corsHeaders: Record<string, string> = {};
@@ -844,8 +855,14 @@ async function handleApiRequestCore(
       );
     }
 
+    const authTiming: AuthReadDurations | undefined =
+      request.method === "GET" && path === "/v1/rooms" ? {} : undefined;
     const authStart = performance.now();
-    actor = await dependencies.authenticateRequest(request, clients);
+    actor = await dependencies.authenticateRequest(
+      request,
+      clients,
+      authTiming,
+    );
     const authMs = performance.now() - authStart;
     await prepareAdmission();
     if (recoveryRoute) {
@@ -2328,19 +2345,29 @@ async function handleApiRequestCore(
     }
     if (request.method === "GET" && path === "/v1/rooms") {
       const timing = new ProjectionReadTiming("rooms", authMs);
+      const serviceDate = roomListServiceDate(request);
       const rooms = await listRooms(
         request,
         clients,
         actor,
-        roomListServiceDate(request),
+        serviceDate,
         timing,
       );
+      const serializeStart = performance.now();
       const response = jsonResponse({ rooms }, 200, {
         ...corsHeaders,
         "cache-control": "no-store",
         "server-timing": timing.header(),
       });
-      console.info(JSON.stringify(timing.metrics(rooms.length)));
+      const serialized = performance.now();
+      console.info(JSON.stringify(timing.roomMetrics(rooms.length, {
+        firstRequest,
+        defaultDate: serviceDate === null,
+        projectionMode: rooms[0]?.projectionMode,
+        auth: authTiming,
+        serialize: serialized - serializeStart,
+        total: serialized - started,
+      })));
       return response;
     }
     const operationBlocksReadMatch = request.method === "GET"

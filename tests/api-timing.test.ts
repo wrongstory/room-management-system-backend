@@ -45,4 +45,29 @@ describe('projection read timing', () => {
     ]);
     expect(timing.metrics(0).durationsMs).toEqual({ auth: 0, rpc: 0, convert: 3_600_000 });
   });
+  it.each([
+    ['LIVE', 'LIVE_TODAY'], ['PAST_END_OF_DAY', 'PAST'], ['FUTURE_START_OF_DAY', 'FUTURE'],
+    ['untrusted-private-value', 'UNKNOWN'], [undefined, 'UNKNOWN'],
+  ])('uses only the database mode for dated reads (%s)', (projectionMode, mode) => {
+    const timing = new ProjectionReadTiming('rooms', 25);
+    timing.record(30, 450, 452);
+    const auth = { getUser: 5.3, authContext: 19.6, other: 'private' };
+    const event = timing.roomMetrics(121, {
+      firstRequest: true, defaultDate: false, projectionMode, auth, serialize: 2.7, total: 455,
+    });
+    expect(event).toEqual({
+      event: 'rooms_read_timing', rows: '101+', firstRequest: true, mode,
+      durationsMs: { auth: 25, getUser: 5, authContext: 20, rpc: 420, convert: 2, serialize: 3, total: 455 },
+    });
+  });
+  it('bounds untrusted clock values without fabricating missing auth observations', () => {
+    const timing = new ProjectionReadTiming('rooms', 12);
+    const details = { firstRequest: false, defaultDate: true, projectionMode: undefined, serialize: -1, total: 4e6 };
+    expect(timing.roomMetrics(0, details)).toEqual({
+      event: 'rooms_read_timing', rows: '0', mode: 'LIVE_DEFAULT', firstRequest: false,
+      durationsMs: { auth: 12, rpc: 0, convert: 0, serialize: 0, total: 3_600_000 },
+    });
+    expect(timing.roomMetrics(0, { ...details, auth: { getUser: NaN, authContext: Infinity } }).durationsMs)
+      .toMatchObject({ getUser: 0, authContext: 0 });
+  });
 });
