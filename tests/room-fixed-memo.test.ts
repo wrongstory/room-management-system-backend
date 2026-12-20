@@ -10,6 +10,70 @@ const actor:Actor={authUserId:'10000000-0000-4000-8000-000000000001',profileId:'
 const empty={roomId,memo:null,version:0,updatedAt:null};
 const saved={roomId,memo:'화요일마다 청소',version:1,updatedAt:'2026-11-01T01:00:00Z'};
 function service(data:unknown=saved,error:unknown=null){const rpc=vi.fn(async()=>({data,error}));return {rpc,api:new SupabaseRoomService({admin:{rpc}} as unknown as SupabaseClients)};}
+describe('#711 admin fixed memo batch', () => {
+  const ids = Array.from({ length: 121 }, (_, i) =>
+    `abc00000-0000-4000-8000-${(i + 1).toString().padStart(12, '0')}`);
+  const rows = ids.map(roomId => ({ ...saved, roomId }));
+  const request = { roomIds: ids.slice(0, 2) };
+
+  it.each([1, 49, 50])('reads %d distinct rooms in one RPC, preserving request order and public fields', async n => {
+    const items = rows.slice(0, n);
+    const { api, rpc } = service({ items: items.map(item => ({ ...item, actorId: 'internal' })).reverse() });
+    const roomIds = ids.slice(0, n);
+    expect(await api.getFixedMemosBatch(actor, { roomIds: roomIds.map(id => id.toUpperCase()) })).toEqual({ items });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('get_room_fixed_memos_batch', {
+      p_actor_profile_id: actor.profileId, p_session_id: session, p_room_ids: roomIds
+    });
+  });
+
+  it('keeps a cleared version distinct from an unwritten memo', async () => {
+    const cleared = { ...saved, roomId: ids[0], version: 3, memo: null };
+    const unwritten = { ...empty, roomId: ids[1] };
+    const { api } = service({ items: [unwritten, cleared] });
+    expect(await api.getFixedMemosBatch(actor, request)).toEqual({ items: [cleared, unwritten] });
+  });
+
+  it('rejects non-admin, pending password change, invalid token and malformed input before the RPC', async () => {
+    const { api, rpc } = service();
+    for (const role of ['maid', 'developer'] as const) {
+      await expect(api.getFixedMemosBatch({ ...actor, role }, request)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    await expect(api.getFixedMemosBatch({ ...actor, mustChangePassword: true }, request))
+      .rejects.toMatchObject({ code: 'PASSWORD_CHANGE_REQUIRED' });
+    await expect(api.getFixedMemosBatch({ ...actor, accessToken: 'invalid' }, request))
+      .rejects.toMatchObject({ statusCode: 401 });
+    for (const body of [
+      {}, null, { ...request, actorId: actor.profileId }, { roomIds: ids[0] }, { roomIds: [] },
+      { roomIds: [ids[0], ids[0]?.toUpperCase()] }, { roomIds: ['invalid'] },
+      { roomIds: [null] }, { roomIds: ids.slice(0, 51) }, { roomIds: ids }
+    ]) {
+      await expect(api.getFixedMemosBatch(actor, body)).rejects.toMatchObject({ statusCode: 400, code: 'ROOM_FIXED_MEMO_INVALID' });
+    }
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on missing, duplicate, extra, foreign or malformed results', async () => {
+    for (const data of [
+      null, {}, { items: null }, { items: [rows[0]] }, { items: [rows[0], rows[0]] },
+      { items: rows.slice(0, 3) }, { items: [rows[0], rows[2]] }, { items: [null, rows[1]] },
+      { items: [rows[0], { ...rows[1], version: 0 }] }, { items: [rows[0], { ...rows[1], memo: 'www.example.org' }] }
+    ]) {
+      await expect(service(data).api.getFixedMemosBatch(actor, request))
+        .rejects.toMatchObject({ statusCode: 500, code: 'ROOM_FIXED_MEMO_RESPONSE_INVALID' });
+    }
+  });
+
+  it.each([
+    ['ROOM_NOT_FOUND', 404, 'ROOM_NOT_FOUND'], ['ADMIN_REQUIRED', 403, 'FORBIDDEN'],
+    ['PASSWORD_CHANGE_REQUIRED', 403, 'PASSWORD_CHANGE_REQUIRED'], ['SESSION_REVOKED', 401, 'SESSION_REVOKED'],
+    ['ROOM_FIXED_MEMO_INVALID', 400, 'ROOM_FIXED_MEMO_INVALID']
+  ] as const)('maps %s without returning partial data', async (message, statusCode, code) => {
+    const { api } = service({ items: rows.slice(0, 2) }, { message });
+    await expect(api.getFixedMemosBatch(actor, request)).rejects.toMatchObject({ statusCode, code });
+  });
+});
+
 describe('room persistent memo551',()=>{
  it('normalizes clearing and Unicode with strict independent versions',()=>{expect(parseRoomFixedMemoInput({memo:' 화요일마다 청소 ',expectedVersion:0})).toEqual({memo:'화요일마다 청소',expectedVersion:0});expect(normalizeRoomFixedMemo(' \n')).toBeNull();expect(normalizeRoomFixedMemo(null)).toBeNull();expect(normalizeRoomFixedMemo('😀'.repeat(250))).toHaveLength(500);expect(fixedMemoRoomId(roomId.toUpperCase())).toBe(roomId);});
  it.each([undefined,{},[],{memo:'a'},{memo:'a',expectedVersion:-1},{memo:'a',expectedVersion:0.1},{memo:'a',expectedVersion:Number.MAX_SAFE_INTEGER},{memo:'a',expectedVersion:0,roomId}])('rejects malformed input %j',v=>expect(()=>parseRoomFixedMemoInput(v)).toThrow());

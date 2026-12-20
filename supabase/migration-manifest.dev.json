@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 187,
+  "totalCount": 189,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 109,
+    "count": 111,
     "first": "assignment_unavailability_reassignment",
-    "head": "maid_parallel_room_execution"
+    "head": "room_board_projection_reuse"
   },
-  "head": "maid_parallel_room_execution",
+  "head": "room_board_projection_reuse",
   "migrations": [
     {
       "order": 1,
@@ -948,6 +948,16 @@
       "order": 187,
       "name": "maid_parallel_room_execution",
       "sha256": "9c26f17e038ad72e5356afeb7551dd7373a5eb5cc7d7849ad546162cc52123d4"
+    },
+    {
+      "order": 188,
+      "name": "room_fixed_memos_batch",
+      "sha256": "bbf4159c9a96bfcd95ac6070d82609de2b9e79673279530d59c6c1d5fbf98ebc"
+    },
+    {
+      "order": 189,
+      "name": "room_board_projection_reuse",
+      "sha256": "ad4c24c1c154ca19ac6ca837fa06a26b48f216f1f21bfa3dce76d72ad3f9512f"
     }
   ]
 }

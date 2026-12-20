@@ -32,8 +32,8 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 182, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 198, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 183, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 199, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const fieldReadiness = document.paths['/v1/rooms/{roomId}/readiness/confirm']?.post;
 const readinessResolution = document.paths['/v1/rooms/{roomId}/readiness-resolution']?.get;
 assert(fieldReadiness?.operationId === 'confirmRoomFieldReadiness'
@@ -65,6 +65,19 @@ for (const code of ['RECLEAN_WINDOW_NOT_AVAILABLE', 'INSPECTION_RECLEAN_RECOVERY
 }
 const complaintSources = document.paths['/v1/complaints/sources']?.get;
 const attempts = document.paths['/v1/attempts/current/batch']?.post;
+const memoBatch = document.paths['/v1/rooms/fixed-memos/batch']?.post;
+assert(memoBatch?.operationId === 'getRoomFixedMemosBatch' && memoBatch['x-required-roles'].join(',') === 'admin'
+  && !memoBatch.parameters?.length && memoBatch.requestBody.required, 'Room memo batches are admin-only JSON reads.');
+const memoInput = resolveRef(memoBatch.requestBody.content['application/json'].schema);
+const roomIds = memoInput.properties.roomIds;
+assert(memoInput.required.join(',') === 'roomIds' && memoInput.additionalProperties === false
+  && roomIds.uniqueItems && roomIds.minItems === 1 && roomIds.maxItems === 50 && roomIds.items.format === 'uuid',
+  'Room memo batches must use 1–50 unique room UUIDs.');
+const memoOk = memoBatch.responses['200'];
+const memoOutput = resolveRef(memoOk.content['application/json'].schema);
+assert(memoOk.headers['Cache-Control'].schema.const === 'no-store' && memoOutput.required.join(',') === 'items'
+  && memoOutput.properties.items.items.$ref === '#/components/schemas/RoomFixedMemo',
+  'Batch reads must return private memo items with single-room semantics.');
 const badge = document.paths['/v1/notifications/unread-count']?.get;
 assert(attempts?.operationId === 'listCurrentAttemptSummaries' && attempts['x-required-roles'].join(',') === 'maid',
   'Attempt summaries must be a maid-only batch read.');
@@ -150,7 +163,7 @@ const allowedWithoutIdempotency = new Set([
   'previewCleaningPerformerCorrection', 'previewRoomPinImport', 'login', 'runDeveloperDiagnostics', 'syncOfflineCompletion', 'previewAssignments',
   'previewDeveloperRoomTypeCapacity', 'previewDeveloperRoomDeactivation', 'previewDeveloperRoomCatalogImport',
   'previewReservationBookability', 'previewReservationRoomMove', 'previewRoomReadyCorrection',
-  'confirmAssignmentDurationPolicy', 'listCurrentAttemptSummaries', 'markNotificationRead', 'revealRoomPin',
+  'confirmAssignmentDurationPolicy', 'listCurrentAttemptSummaries', 'getRoomFixedMemosBatch', 'markNotificationRead', 'revealRoomPin',
 ]);
 const missingIdempotency = [];
 for (const { operation, pathItem } of operations.filter(({ method }) => method !== 'get')) {

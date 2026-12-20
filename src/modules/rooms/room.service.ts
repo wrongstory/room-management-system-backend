@@ -1,5 +1,8 @@
 import { feeRoomTypeId, parseRoomTypeFeeInput, parseRoomTypeFeeResult, RoomTypeFeeError, type RoomTypeFeeResult } from './room-type-fee-contract.js';
-import { fixedMemoErrors, fixedMemoRoomId, parseRoomFixedMemo, parseRoomFixedMemoInput, RoomFixedMemoError, type RoomFixedMemo } from './room-fixed-memo-contract.js';
+import {
+  fixedMemoErrors, fixedMemoRoomId, parseRoomFixedMemo, parseRoomFixedMemoInput,
+  parseRoomFixedMemoBatch, parseRoomFixedMemoBatchInput, RoomFixedMemoError, type RoomFixedMemo
+} from './room-fixed-memo-contract.js';
 import { parseRoomArrival, type RoomArrival } from './room-arrival-contract.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import type { Actor } from '../../domain/actor.js';
@@ -454,6 +457,7 @@ export interface RoomEventsResult {
 
 export interface RoomService {
   getFixedMemo(actor: Actor, roomId: string): Promise<RoomFixedMemo>;
+  getFixedMemosBatch(actor: Actor, body: unknown): Promise<{ items: RoomFixedMemo[] }>;
   setTypeCleaningFee(actor: Actor, input: {roomTypeId: string; body: unknown; idempotencyKey: string}): Promise<RoomTypeFeeResult>;
   setFixedMemo(actor: Actor, input: {roomId: string; body: unknown; idempotencyKey: string}): Promise<RoomFixedMemo>;
   previewReadyCorrection(actor: Actor, input: RoomReadyPreviewRequest & { roomId: string }): Promise<RoomReadyPreview>;
@@ -1055,6 +1059,23 @@ export class SupabaseRoomService implements RoomService {
     } catch (error) {
       if (error instanceof Error && roomInitialReadinessErrors.some(([code]) => code === error.message)) throw roomError(error);
       throw error;
+    }
+  }
+
+  async getFixedMemosBatch(actor: Actor, body: unknown): Promise<{ items: RoomFixedMemo[] }> {
+    ensureAdmin(actor);
+    if (actor.mustChangePassword) throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', '비밀번호를 먼저 변경해 주세요.');
+    try {
+      const roomIds = parseRoomFixedMemoBatchInput(body);
+      const { data, error } = await this.clients.admin.rpc('get_room_fixed_memos_batch', {
+        p_actor_profile_id: actor.profileId,
+        p_session_id: roomReadySessionId(actor),
+        p_room_ids: roomIds
+      });
+      if (error) throw roomError(error);
+      return parseRoomFixedMemoBatch(data, roomIds);
+    } catch (error) {
+      throw fixedMemoAppError(error);
     }
   }
 

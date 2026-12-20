@@ -64,8 +64,11 @@ describe('#336 data-only registered source OpenAPI generation', () => {
     const globalCodes = openApiDocument.components.schemas.ErrorCode.enum;
     // Day-use contributes two codes; field-readiness publishes its four
     // input/eligibility/block/response codes in the shared error contract.
-    expect(globalCodes).toHaveLength(401);
-    expect(new Set(globalCodes).size).toBe(401);
+    expect(globalCodes).toHaveLength(404);
+    expect(new Set(globalCodes).size).toBe(404);
+    expect(globalCodes).toEqual(expect.arrayContaining([
+      'ROOM_FIXED_MEMO_INVALID', 'ROOM_FIXED_MEMO_FORBIDDEN', 'ROOM_FIXED_MEMO_RESPONSE_INVALID'
+    ]));
     expect(globalCodes).toContain('ATTEMPT_SUMMARY_QUERY_FAILED');
     expect(globalCodes).toContain('INVALID_COMPLAINT_SOURCE_QUERY');
     expect(globalCodes).toContain('COMPLAINT_SOURCE_NOT_INSPECTED');
@@ -76,11 +79,11 @@ describe('#336 data-only registered source OpenAPI generation', () => {
     expect(globalCodes).toContain('DAY_USE_RESERVATION_REQUIRES_END');
     expect(globalCodes).toContain('DAY_USE_DATE_MISMATCH');
     for (const code of postApprovalOpenApiErrorCodes) expect(globalCodes).toContain(code);
-    expect(Object.keys(openApiDocument.paths)).toHaveLength(182);
+    expect(Object.keys(openApiDocument.paths)).toHaveLength(183);
     const globalOperations = Object.values(openApiDocument.paths).flatMap(item => Object.values(item))
       .filter((value): value is { operationId: string } => Boolean(value && typeof value === 'object' && 'operationId' in value));
-    expect(globalOperations).toHaveLength(198);
-    expect(new Set(globalOperations.map(value => value.operationId)).size).toBe(198);
+    expect(globalOperations).toHaveLength(199);
+    expect(new Set(globalOperations.map(value => value.operationId)).size).toBe(199);
   });
   it('retains binary MIME/size, CAS headers and independent administrator-only handover', () => {
     const values = Object.values(postApprovalOpenApiFragment.paths).flatMap(item => Object.values(item));

@@ -47,6 +47,9 @@ insert into limited_session_caller_extensions values
 insert into limited_session_caller_extensions values
   ('public.get_room_fixed_memo(uuid,uuid,uuid)','public.get_room_fixed_memo','snapshot','s','service-only'),
   ('public.set_room_fixed_memo(uuid,uuid,uuid,bigint,text,text,text)','public.set_room_fixed_memo','fresh','v','service-only');
+-- #711 administrator-only read. Keep the exact array signature in the inventory.
+insert into limited_session_caller_extensions values
+  ('public.get_room_fixed_memos_batch(uuid,uuid,uuid[])','public.get_room_fixed_memos_batch','snapshot','s','service-only');
 -- #633. Snapshot read and fresh, post-lock authorization for publication.
 insert into limited_session_caller_extensions values
   ('public.list_reclean_cleaning_templates(uuid,uuid)','public.list_reclean_cleaning_templates','snapshot','s','service-only'),

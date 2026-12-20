@@ -52,7 +52,10 @@ describe('finite HTTP admission SQL contract', () => {
       path: '/v1/rooms/{roomId}/pin-recovery/confirm-sheet', method: 'POST',
       hashMode: 'NONE', rpc: null, authority: 'ACTIVE_SESSION', sqlExtension: 'ROOM_PIN_RECOVERY_625',
     });
-    expect(routes.filter(r => r.hashMode === 'READ_ONLY')).toHaveLength(10);
+    expect(routes.filter(r => r.hashMode === 'READ_ONLY')).toHaveLength(11);
+    expect(routes.find(r => r.routeId === 'getRoomFixedMemosBatch')).toMatchObject({
+      method: 'POST', path: '/v1/rooms/fixed-memos/batch', hashMode: 'READ_ONLY', rpc: null, commandName: null,
+    });
     expect(routes.find(r => r.routeId === 'listCurrentAttemptSummaries')).toMatchObject({
       method: 'POST', path: '/v1/attempts/current/batch', hashMode: 'READ_ONLY', rpc: null, commandName: null,
     });

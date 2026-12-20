@@ -190,6 +190,36 @@ export function createRoomRoutes(roomService: RoomService): FastifyPluginAsync {
       if (!['admin', 'maid'].includes(request.actor.role)) throw new AppError(403, 'FORBIDDEN', '촛불 조정 권한이 필요합니다.');
     }];
 
+    app.post('/fixed-memos/batch', {
+      bodyLimit: 16_384,
+      onRequest: [
+        async (_request, reply) => { reply.header('Cache-Control', 'no-store'); },
+        ...admin,
+        async (request) => {
+          if (request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+            throw new AppError(415, 'UNSUPPORTED_MEDIA_TYPE', 'JSON 요청이 필요합니다.');
+          }
+          if (new URL(request.raw.url ?? '/', 'http://internal').search) {
+            throw new AppError(400, 'ROOM_FIXED_MEMO_INVALID', '조회 조건을 확인해 주세요.');
+          }
+        }
+      ],
+      errorHandler(error) {
+        const code = error instanceof Error && 'code' in error ? error.code : null;
+        if (code === 'FST_ERR_CTP_INVALID_JSON_BODY' || code === 'FST_ERR_CTP_EMPTY_JSON_BODY' ||
+            code === 'FST_ERR_CTP_INVALID_CONTENT_LENGTH') {
+          throw new AppError(400, 'VALIDATION_ERROR', '올바른 JSON 요청이 필요합니다.');
+        }
+        if (code === 'FST_ERR_CTP_BODY_TOO_LARGE') throw new AppError(413, 'REQUEST_TOO_LARGE', '요청 본문이 너무 큽니다.');
+        throw error;
+      }
+    }, (request) => {
+      if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'JSON 객체 요청 본문이 필요합니다.');
+      }
+      return roomService.getFixedMemosBatch(request.actor, request.body);
+    });
+
     app.get('/:roomId/fixed-memo', {preHandler: authenticated}, async (request,reply)=> {
       if(Object.keys(request.query as object).length) throw new AppError(400,'ROOM_FIXED_MEMO_INVALID','조회 조건을 확인해 주세요.');
       const {roomId}=roomIdSchema.parse(request.params);

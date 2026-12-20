@@ -9,12 +9,32 @@ const files = ['db_static_warning_remediation_fixture.psql', 'developer_operatio
   'developer_reset_preview.sql', 'developer_reset_receipt_store.sql', 'developer_template_handover_effect.sql',
   'limited_existing_session_discovery.sql', 'operation_offline_resolution_admission.sql',
   'photo_collection_upload_batch.sql', 'post_approval_room_issue_ledger.sql',
-  'reservation_room_change_before_checkin.sql', 'room_ready_correction.sql',
+  'reservation_room_change_before_checkin.sql', 'room_fixed_memo.sql', 'room_ready_correction.sql',
   'room_status_admin_correction.sql', 'work_history.sql'];
 const source = name => readFileSync(`supabase/tests/${name}`, 'utf8').replaceAll('\r\n', '\n');
 const parse = text => parser.parse(text.replace(/^\s*\\[^\n]*$/gm, ''));
 for (const name of files) it(`Postgres17 AST parses ${name} without database execution`, async () => {
   expect((await parse(source(name))).stmts.length).toBeGreaterThan(0);
+});
+it('#711 restricts the snapshot RPC and reads all latest revisions in one query', async () => {
+  const sql = readFileSync('supabase/migrations/20261220003146_room_fixed_memos_batch.sql', 'utf8').replaceAll('\r\n', '\n');
+  const { stmts } = await parse(sql);
+  expect(stmts.map(s => Object.keys(s.stmt)[0])).toEqual(['CreateFunctionStmt', 'GrantStmt', 'GrantStmt']);
+  const [, revoke, grant] = stmts.map(s => s.stmt.GrantStmt);
+  expect(revoke.is_grant).toBeFalsy();
+  expect(revoke.grantees.map(g => g.RoleSpec.rolename ?? g.RoleSpec.roletype))
+    .toEqual(['ROLESPEC_PUBLIC', 'anon', 'authenticated', 'service_role']);
+  expect(grant.is_grant).toBe(true);
+  expect(grant.grantees.map(g => g.RoleSpec.rolename)).toEqual(['service_role']);
+  expect(grant.privileges).toEqual([{ AccessPriv: { priv_name: 'execute' } }]);
+  expect(source('limited_existing_session_discovery.sql')).toContain(
+    "('public.get_room_fixed_memos_batch(uuid,uuid,uuid[])','public.get_room_fixed_memos_batch','snapshot','s','service-only')");
+  expect(sql).toContain('perform private.assert_attempt_actor_session(p_actor_profile_id,p_session_id,true)');
+  expect(sql).not.toMatch(/\bloop\b|public\.get_room_fixed_memo\(|private\.room_fixed_memo_projection\(/i);
+  const projection = sql.match(/select jsonb_agg[\s\S]*?;/i)?.[0].replace('into items', '');
+  expect((await parse(projection)).stmts[0].stmt.SelectStmt).toBeDefined();
+  expect(projection).toContain('order by revision desc limit 1');
+  expect(sql).toContain('jsonb_array_length(items) is distinct from requested_count');
 });
 it('keeps all 43 batch oracles and adds a real final rollback oracle outside savepoints', async () => {
   const sql = source('photo_collection_upload_batch.sql');

@@ -23,6 +23,8 @@ import {
   fixedMemoErrors,
   fixedMemoRoomId,
   parseRoomFixedMemo,
+  parseRoomFixedMemoBatch,
+  parseRoomFixedMemoBatchInput,
   parseRoomFixedMemoInput,
   RoomFixedMemoError,
 } from "../../../src/modules/rooms/room-fixed-memo-contract.ts";
@@ -31,6 +33,7 @@ import {
   type RoomArrival,
 } from "../../../src/modules/rooms/room-arrival-contract.ts";
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
+import type { ProjectionReadTiming } from "./api-timing.ts";
 import {
   parseRoomReadyCorrectionRequest,
   parseRoomReadyCorrectionResult,
@@ -878,17 +881,21 @@ export async function listRooms(
   clients: EdgeClients,
   actor: EdgeActor,
   serviceDate: string | null = null,
+  timing?: ProjectionReadTiming,
 ) {
   requireRoomAdmin(actor);
+  const sessionId = verifiedRequestSessionId(request);
+  const rpcStart = performance.now();
   const { data, error } = await clients.admin.rpc(
     "get_room_board_arrival_projection",
     {
       p_actor_profile_id: actor.profileId,
-      p_session_id: verifiedRequestSessionId(request),
+      p_session_id: sessionId,
       p_service_date: serviceDate,
       p_room_id: null,
     },
   );
+  const received = performance.now();
   if (error) throw roomDatabaseError(error);
   if (!Array.isArray(data)) {
     throw new EdgeError(
@@ -897,7 +904,9 @@ export async function listRooms(
       "객실 현황을 확인하지 못했습니다.",
     );
   }
-  return toRoomProjections(data);
+  const rooms = toRoomProjections(data);
+  timing?.record(rpcStart, received, performance.now());
+  return rooms;
 }
 
 function booleanValue(value: unknown, name: string): boolean {
@@ -2204,6 +2213,59 @@ export async function recordRoomPinSync(
   );
 }
 
+function fixedMemoRpcError(error: { message?: string }): EdgeError {
+  const fixed = fixedMemoErrors.find(([code]) => error.message?.includes(code));
+  if (fixed) return new EdgeError(fixed[1], fixed[0], fixed[2]);
+  return roomDatabaseError(error);
+}
+
+function fixedMemoContractError(error: unknown): never {
+  if (!(error instanceof RoomFixedMemoError)) throw error;
+  throw new EdgeError(
+    error.output ? 500 : 400,
+    error.output
+      ? "ROOM_FIXED_MEMO_RESPONSE_INVALID"
+      : "ROOM_FIXED_MEMO_INVALID",
+    error.output
+      ? "객실 메모를 불러오지 못했습니다."
+      : "객실 메모 입력을 확인해 주세요.",
+  );
+}
+
+export async function roomFixedMemosBatch(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+) {
+  requireRoomAdmin(actor);
+  if (
+    request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !==
+      "application/json"
+  ) {
+    throw new EdgeError(
+      415,
+      "UNSUPPORTED_MEDIA_TYPE",
+      "JSON 형식으로 요청해 주세요.",
+    );
+  }
+  try {
+    if (new URL(request.url).search) throw new RoomFixedMemoError();
+    const roomIds = parseRoomFixedMemoBatchInput(await readJsonBody(request));
+    const { data, error } = await clients.admin.rpc(
+      "get_room_fixed_memos_batch",
+      {
+        p_actor_profile_id: actor.profileId,
+        p_session_id: verifiedRequestSessionId(request),
+        p_room_ids: roomIds,
+      },
+    );
+    if (error) throw fixedMemoRpcError(error);
+    return parseRoomFixedMemoBatch(data, roomIds);
+  } catch (error) {
+    fixedMemoContractError(error);
+  }
+}
+
 export async function roomFixedMemo(
   request: Request,
   clients: EdgeClients,
@@ -2247,27 +2309,10 @@ export async function roomFixedMemo(
       write ? "set_room_fixed_memo" : "get_room_fixed_memo",
       args,
     );
-    if (error) {
-      const fixed = fixedMemoErrors.find(([code]) =>
-        error.message?.includes(code)
-      );
-      if (fixed) throw new EdgeError(fixed[1], fixed[0], fixed[2]);
-      throw roomDatabaseError(error);
-    }
+    if (error) throw fixedMemoRpcError(error);
     return parseRoomFixedMemo(data, roomId);
   } catch (error) {
-    if (error instanceof RoomFixedMemoError) {
-      throw new EdgeError(
-        error.output ? 500 : 400,
-        error.output
-          ? "ROOM_FIXED_MEMO_RESPONSE_INVALID"
-          : "ROOM_FIXED_MEMO_INVALID",
-        error.output
-          ? "객실 메모를 불러오지 못했습니다."
-          : "객실 메모 입력을 확인해 주세요.",
-      );
-    }
-    throw error;
+    fixedMemoContractError(error);
   }
 }
 
