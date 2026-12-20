@@ -150,6 +150,8 @@ select public.create_manual_cleaning_request(pg_temp.fid(1),pg_temp.fid(610),pg_
 select ok((pg_temp.resolution(10)->'activeCleaningTargetIds') @> jsonb_build_array(pg_temp.fid(610)),
   'additional cleaning has an actionable new target');
 select is(pg_temp.resolution(10)->'allowedActions','["PROCESS_ACTIVE_CLEANING"]'::jsonb,'active cleaning must follow normal execution and inspection');
+select ok(pg_temp.board(10) @> '{"allocation_ready":false,"readiness_reason_codes":["CLEANING_REQUIRED"]}'::jsonb,
+  'a previous confirmation cannot make new cleaning disappear from the board');
 select throws_ok($$select pg_temp.confirm(10,pg_temp.version(10),'field-bypass-new-cleaning')$$,null,'ROOM_FIELD_READINESS_NOT_ELIGIBLE',
   'field confirmation cannot bypass a new cleaning workflow');
 
@@ -165,6 +167,27 @@ select is(pg_temp.board(11) #> '{arrival,reasonCodes}','["PIN_MISMATCH"]'::jsonb
 select pg_temp.record_pin(11,'verified','SYNTHETIC_ARRIVAL_PIN_VERIFIED',3);
 select is(pg_temp.board(11) #>> '{arrival,checkInReady}','true',
   'the arriving reservation becomes ready after the PIN is verified');
+-- #713 Use the non-board readiness path as the oracle for this due arrival.
+-- Both reads share one statement clock, including evaluated_at and PIN events.
+select is(pg_temp.board(11),(
+  select to_jsonb(b) || jsonb_build_object(
+    'initial_readiness_status','NOT_APPLICABLE','allocation_ready',true,'readiness_status','READY',
+    'readiness_reason_codes',coalesce(to_jsonb(b.readiness_reason_codes),'[]'::jsonb)
+      || to_jsonb(private.reservation_auto_arrival_review_reasons(r.id,b.evaluated_at)),
+    'arrival',jsonb_build_object('status','CHECKIN_PENDING','checkInReady',true,
+      'reasonCodes',private.room_block_reason_codes(b.id,b.evaluated_at,true,true,r.id)
+        || private.reservation_auto_arrival_review_reasons(r.id,b.evaluated_at),
+      'actualCheckInAt',null,'recordedAt',r.created_at,'actualCheckInSource',null,'actualCheckInRecordedAt',null))
+  from public.get_room_board_projection(pg_temp.fid(1),pg_temp.fid(201),null,pg_temp.fid(11)) b
+  join public.reservations r on r.id=b.display_reservation_id and r.id=pg_temp.fid(711)
+), 'confirmed field evidence preserves the entire due-arrival payload and scheduler reasons');
+select is((
+  select jsonb_agg(card.value order by card.ord)
+  from public.get_room_board_arrival_projection(pg_temp.fid(1),pg_temp.fid(201),null,null)
+    with ordinality card(value,ord)
+  where card.value->>'id' in (pg_temp.fid(10)::text,pg_temp.fid(11)::text,pg_temp.fid(12)::text)
+),jsonb_build_array(pg_temp.board(10),pg_temp.board(11),pg_temp.board(12)),
+  'new cleaning, confirmed arrival and first-use vacancy keep their own complete detail payloads');
 update public.reservations set actual_check_in_at=clock_timestamp() where id=pg_temp.fid(711);
 select is(private.room_field_readiness_confirmed(pg_temp.fid(11),clock_timestamp()),false,'next actual use invalidates the prior observation');
 select throws_ok($$select pg_temp.confirm(11,pg_temp.version(11),'field-reuse-proof')$$,null,'ROOM_FIELD_READINESS_NOT_ELIGIBLE',
@@ -173,5 +196,11 @@ select ok(not has_function_privilege('authenticated','public.confirm_room_field_
   'ordinary API users cannot bypass the service-only command boundary');
 select ok(not has_function_privilege('service_role','private.room_field_readiness_evidence(uuid,timestamptz)','EXECUTE'),
   'private correction evidence is not an RPC surface');
+select ok(not has_function_privilege(actor,helper,'EXECUTE'),actor::text||' cannot inject state into '||helper)
+from (values ('anon'::name),('authenticated'),('service_role')) roles(actor)
+cross join (values
+  ('private.room_field_readiness_evidence_from_state(uuid,timestamptz,text,boolean,boolean)'),
+  ('private.room_readiness_reasons_with_cleanliness(uuid,timestamptz,uuid,text[],boolean,uuid,timestamptz)')
+) helpers(helper);
 select * from finish();
 rollback;
