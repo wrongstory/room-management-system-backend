@@ -6786,7 +6786,14 @@ export const openApiDocument = {
         responses: {
           "200": {
             description: "active business admin 전용 객실 projection",
-            headers: { "Cache-Control": noStoreHeader },
+            headers: {
+              "Cache-Control": noStoreHeader,
+              "Server-Timing": {
+                schema: { type: "string" },
+                description:
+                  "Edge 성공 응답의 rooms_auth, rooms_rpc, rooms_convert 및 api_total 소요 시간(ms). RPC는 DB 요청 왕복을 포함합니다.",
+              },
+            },
             content: {
               "application/json": {
                 schema: {
@@ -18400,7 +18407,14 @@ function assignmentItemResponse(description: string): Record<string, unknown> {
 function assignmentCommitImpactResponse(): Record<string, unknown> {
   return {
     description: "배정 알림 확정 사전 영향도",
-    headers: { "Cache-Control": noStoreHeader },
+    headers: {
+      "Cache-Control": noStoreHeader,
+      "Server-Timing": {
+        schema: { type: "string" },
+        description:
+          "Edge 성공 응답의 assignment_impact_auth, assignment_impact_rpc, assignment_impact_convert 및 api_total 소요 시간(ms). RPC는 DB 요청 왕복을 포함합니다.",
+      },
+    },
     content: {
       "application/json": {
         schema: {

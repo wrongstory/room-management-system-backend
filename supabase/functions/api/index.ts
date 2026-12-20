@@ -26,6 +26,7 @@ import {
   apiTimingEligible,
   apiTimingHeaders,
   AssignmentListTiming,
+  ProjectionReadTiming,
 } from "../_shared/api-timing.ts";
 import { recordAuthorizationDenied } from "../_shared/activity-api.ts";
 import {
@@ -843,7 +844,9 @@ async function handleApiRequestCore(
       );
     }
 
+    const authStart = performance.now();
     actor = await dependencies.authenticateRequest(request, clients);
+    const authMs = performance.now() - authStart;
     await prepareAdmission();
     if (recoveryRoute) {
       const body = await handleRoomPinRecovery(
@@ -1695,11 +1698,22 @@ async function handleApiRequestCore(
       request.method === "GET" &&
       path === "/v1/assignments/commit-impact"
     ) {
-      return jsonResponse(
-        { impact: await assignmentCommitImpact(request, clients, actor) },
-        200,
-        corsHeaders,
+      const timing = new ProjectionReadTiming("assignment_impact", authMs);
+      const impact = await assignmentCommitImpact(
+        request,
+        clients,
+        actor,
+        timing,
       );
+      const response = jsonResponse({ impact }, 200, {
+        ...corsHeaders,
+        "server-timing": timing.header(),
+      });
+      const count = impact.committableDrafts.length +
+        impact.blockedDrafts.length +
+        impact.remainingUnassignedTargets.length;
+      console.info(JSON.stringify(timing.metrics(count)));
+      return response;
     }
     if (request.method === "POST" && path === "/v1/assignments/commit") {
       return jsonResponse(
@@ -2304,19 +2318,20 @@ async function handleApiRequestCore(
       return response;
     }
     if (request.method === "GET" && path === "/v1/rooms") {
-      const response = jsonResponse(
-        {
-          rooms: await listRooms(
-            request,
-            clients,
-            actor,
-            roomListServiceDate(request),
-          ),
-        },
-        200,
-        corsHeaders,
+      const timing = new ProjectionReadTiming("rooms", authMs);
+      const rooms = await listRooms(
+        request,
+        clients,
+        actor,
+        roomListServiceDate(request),
+        timing,
       );
-      response.headers.set("Cache-Control", "no-store");
+      const response = jsonResponse({ rooms }, 200, {
+        ...corsHeaders,
+        "cache-control": "no-store",
+        "server-timing": timing.header(),
+      });
+      console.info(JSON.stringify(timing.metrics(rooms.length)));
       return response;
     }
     const operationBlocksReadMatch = request.method === "GET"

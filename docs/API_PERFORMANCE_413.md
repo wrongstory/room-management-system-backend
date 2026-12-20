@@ -8,6 +8,28 @@
 않으며 fixture와 실제 미검증을 구분한다. 사진 flag는 임의 활성화하지 않는다. 실제 측정 후
 #411을 추진한다. 현재 프런트 e2b95d8의 DOCS/32·33/#206·207에 이 순서를 인계했다.
 
+## #711 객실과 배정 영향 조회의 구간별 시간
+
+Edge의 아래 두 조회에 추가하는 개발 후보이며 운영 배포와 실측은 별도다.
+성공한 응답만 기존 `api_total`과 함께 세 구간의 `Server-Timing` 값을 제공한다.
+
+| GET 경로 | 인증 | RPC 왕복 | 응답 자료 변환 |
+|---|---|---|---|
+| `/v1/rooms` (날짜 생략·지정) | `rooms_auth` | `rooms_rpc` | `rooms_convert` |
+| `/v1/assignments/commit-impact` | `assignment_impact_auth` | `assignment_impact_rpc` | `assignment_impact_convert` |
+
+각 필드는 `rooms_rpc;dur=12.3`처럼 밀리초로 표시한다. 인증은 기존 요청 인증 함수의
+실행 시간이다. RPC는 DB 호출을 시작한 뒤 결과를 받을 때까지의 시간으로, 통신과
+DB API 처리를 포함한다. 변환은 그 결과를 검사하고 업무 응답 객체로 만드는 시간이다.
+경로 판정·요청 검증·JSON 직렬화 등도 포함하는 `api_total`과 세 구간의 합은 다를 수 있다.
+기존 Fastify와 그 외 경로는 공통 시간 또는 각 경로의 기존 지표를 유지한다.
+
+성공한 요청마다 `rooms_read_timing` 또는 `assignment_impact_read_timing` 이벤트 한 건을
+남긴다. `durationsMs`에는 auth·rpc·convert의 정수 밀리초만, `rows`에는 0·1-50·51-100·101+
+중 해당 구간만 쓴다. 객실은 응답 객실 수, 배정 영향은 통보 가능한 초안·차단 초안·잔여
+미배정 목록 길이의 합이다. 식별자·날짜·요청 주소·본문은 기록하지 않는다.
+비교 시 같은 경로와 건수 구간에서 구간별 중앙값과 p95를 집계한다.
+
 ## 1차 구현: 공통 handler 시간
 
 Fastify와 Edge에서 성공한 업무 API에 `Server-Timing: api_total;dur=<ms>`를 추가한다.
@@ -26,7 +48,7 @@ cleaning-templates, photos, photo-uploads. 정확한 경로 구분자를 검사�
 측정 의미:
 
 - Fastify: onRequest부터 응답 직전 onSend까지. Edge: handler 호출부터 Response 생성까지.
-- 요청 처리 중 인증/DB 대기는 포함하지만 단계별 분해나 DB 호출 수는 제공하지 않는다.
+- 공통 시간은 인증과 DB 대기를 포함한다. 단계별 지표는 위 두 조회 등 별도 계측 경로에서 확인한다.
 - 서버 플랫폼의 handler 이전 대기·콜드 시작 전체, 네트워크 전송 완료, 브라우저 준비/렌더링 시간과 다르다.
 - Fastify/Edge는 body 수신·직렬화 경계가 다르므로 동일 환경·동일 입력끼리 비교한다.
 - Body를 읽거나 복제하지 않고 스트림을 그대로 전달한다. 사진의 photo_total과 합산하지 않는다.

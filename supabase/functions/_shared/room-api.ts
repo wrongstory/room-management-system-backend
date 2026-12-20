@@ -31,6 +31,7 @@ import {
   type RoomArrival,
 } from "../../../src/modules/rooms/room-arrival-contract.ts";
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
+import type { ProjectionReadTiming } from "./api-timing.ts";
 import {
   parseRoomReadyCorrectionRequest,
   parseRoomReadyCorrectionResult,
@@ -878,17 +879,21 @@ export async function listRooms(
   clients: EdgeClients,
   actor: EdgeActor,
   serviceDate: string | null = null,
+  timing?: ProjectionReadTiming,
 ) {
   requireRoomAdmin(actor);
+  const sessionId = verifiedRequestSessionId(request);
+  const rpcStart = performance.now();
   const { data, error } = await clients.admin.rpc(
     "get_room_board_arrival_projection",
     {
       p_actor_profile_id: actor.profileId,
-      p_session_id: verifiedRequestSessionId(request),
+      p_session_id: sessionId,
       p_service_date: serviceDate,
       p_room_id: null,
     },
   );
+  const received = performance.now();
   if (error) throw roomDatabaseError(error);
   if (!Array.isArray(data)) {
     throw new EdgeError(
@@ -897,7 +902,9 @@ export async function listRooms(
       "객실 현황을 확인하지 못했습니다.",
     );
   }
-  return toRoomProjections(data);
+  const rooms = toRoomProjections(data);
+  timing?.record(rpcStart, received, performance.now());
+  return rooms;
 }
 
 function booleanValue(value: unknown, name: string): boolean {

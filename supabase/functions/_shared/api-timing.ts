@@ -11,11 +11,13 @@ export function apiTimingEligible(
       .test(path);
 }
 
+function boundedMs(elapsed: number) {
+  return Number.isFinite(elapsed) ? Math.min(3600000, Math.max(0, elapsed)) : 0;
+}
+
 /** Caller supplies server-owned response headers, never request header values. */
 export function apiTimingHeaders(elapsed: number, timing = "", exposed = "") {
-  const ms = Number.isFinite(elapsed)
-    ? Math.min(3600000, Math.max(0, elapsed))
-    : 0;
+  const ms = boundedMs(elapsed);
   const names = exposed.split(",").map((name) => name.trim()).filter(Boolean);
   if (!names.some((name) => name.toLowerCase() === "server-timing")) {
     names.push("Server-Timing");
@@ -25,6 +27,51 @@ export function apiTimingHeaders(elapsed: number, timing = "", exposed = "") {
       .join(", "),
     "access-control-expose-headers": names.join(", "),
   };
+}
+
+/** One successful Edge read. Never retain the request, RPC data or response. */
+export class ProjectionReadTiming {
+  private readonly auth: number;
+  private rpc = 0;
+  private convert = 0;
+
+  constructor(
+    private readonly prefix: "rooms" | "assignment_impact",
+    authMs: number,
+  ) {
+    this.auth = boundedMs(authMs);
+  }
+
+  record(rpcStart: number, received: number, converted: number) {
+    this.rpc = boundedMs(received - rpcStart);
+    this.convert = boundedMs(converted - received);
+  }
+
+  header(): string {
+    return [
+      `${this.prefix}_auth;dur=${this.auth.toFixed(1)}`,
+      `${this.prefix}_rpc;dur=${this.rpc.toFixed(1)}`,
+      `${this.prefix}_convert;dur=${this.convert.toFixed(1)}`,
+    ].join(", ");
+  }
+
+  metrics(count: number) {
+    return {
+      event: `${this.prefix}_read_timing`,
+      rows: count === 0
+        ? "0"
+        : count <= 50
+        ? "1-50"
+        : count <= 100
+        ? "51-100"
+        : "101+",
+      durationsMs: {
+        auth: Math.round(this.auth),
+        rpc: Math.round(this.rpc),
+        convert: Math.round(this.convert),
+      },
+    };
+  }
 }
 
 type AssignmentReadStage =
