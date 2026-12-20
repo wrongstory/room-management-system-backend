@@ -80,8 +80,9 @@ function checkExpectedCount(expectedCount) {
   // 181..186 add day-use validation, readiness evidence, sequential planning and
   // arrival/correction guards. 187 enables independent room execution and also leaves the catalog exact.
   // 188 adds the fixed-memo batch read and 189 reuses room projection evidence. Neither changes notifications.
-  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 95 && expectedCount <= 189,
-    'Only the audited 95..189 upgrade range is supported');
+  // 190 only changes room reads. No notification catalog changes.
+  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 95 && expectedCount <= 190,
+    'Only the audited 95..190 upgrade range is supported');
 }
 function catalogRows(value) {
   assert(Array.isArray(value), 'An existing baseline notification catalog is required');
@@ -100,8 +101,8 @@ function catalogRows(value) {
 
 /** The 56/73 cumulative probes allow later additions but preserve every old whole row. */
 export function assertCumulativeNotificationCatalog(before, after, expectedCount) {
-  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 78 && expectedCount <= 189,
-    'Only the audited 78..189 cumulative upgrade range is supported');
+  assert(Number.isSafeInteger(expectedCount) && expectedCount >= 78 && expectedCount <= 190,
+    'Only the audited 78..190 cumulative upgrade range is supported');
   const previous = catalogRows(before), installed = catalogRows(after);
   assert(previous.length > 0, 'The existing cumulative baseline catalog cannot be empty');
   if (expectedCount >= 152) {
