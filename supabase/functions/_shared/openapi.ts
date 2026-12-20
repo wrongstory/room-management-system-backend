@@ -8254,6 +8254,21 @@ export const openApiDocument = {
           },
         },
       },
+      CleaningRevisionBombReport: {
+        type: "object",
+        additionalProperties: false,
+        required: ["memo", "evidencePhotoIds"],
+        properties: {
+          memo: { type: "string", minLength: 1, maxLength: 500 },
+          evidencePhotoIds: {
+            type: "array",
+            uniqueItems: true,
+            minItems: 1,
+            maxItems: 10,
+            items: { type: "string", format: "uuid" },
+          },
+        },
+      },
       CleaningRevisionRequest: {
         type: "object",
         additionalProperties: false,
@@ -8279,17 +8294,10 @@ export const openApiDocument = {
                 items: { $ref: "#/components/schemas/CleaningRevisionReport" },
               },
               bombReport: {
-                anyOf: [{ type: "null" }, {
-                  allOf: [
-                    { $ref: "#/components/schemas/CleaningRevisionReport" },
-                    {
-                      type: "object",
-                      properties: {
-                        evidencePhotoIds: { type: "array", minItems: 1 },
-                      },
-                    },
-                  ],
-                }],
+                anyOf: [
+                  { type: "null" },
+                  { $ref: "#/components/schemas/CleaningRevisionBombReport" },
+                ],
               },
             },
           },
@@ -8304,8 +8312,13 @@ export const openApiDocument = {
           "canEdit",
           "bombReported",
         ],
-        properties: { submissionId: { type: "string", format: "uuid" } },
-        allOf: [{ $ref: "#/components/schemas/SubmissionCompletion" }],
+        properties: {
+          submissionId: { type: "string", format: "uuid" },
+          revision: { type: "integer", minimum: 1 },
+          editableUntil: { type: "string", format: "date-time" },
+          canEdit: { type: "boolean" },
+          bombReported: { type: "boolean" },
+        },
       },
       CleaningPayRequest: {
         type: "object",
@@ -8359,11 +8372,17 @@ export const openApiDocument = {
           "adjustmentId",
           "availableWeekStart",
         ],
-        allOf: [{ $ref: "#/components/schemas/SubmissionPay" }],
         properties: {
           submissionId: { type: "string", format: "uuid" },
           kind: { type: "string", enum: ["total", "bomb_bonus"] },
           revision: { type: "integer", minimum: 1 },
+          payRevision: { type: "integer", minimum: 0 },
+          currentAmount: { type: "integer", minimum: 0, maximum: 2147483647 },
+          bonusStatus: {
+            type: "string",
+            enum: ["none", "pending", "confirmed", "declined"],
+          },
+          bonusAmount: { type: ["integer", "null"], minimum: 0 },
           previousAmount: { type: "integer", minimum: 0 },
           delta: { type: "integer" },
           adjustmentId: { type: ["string", "null"], format: "uuid" },
