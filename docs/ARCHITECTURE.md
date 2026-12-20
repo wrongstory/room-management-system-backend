@@ -1,3 +1,11 @@
+## #716 최종 제출과 급여 정정
+
+인증된 제출 명령에서 세션, 권한, 배정, 사진 검증을 통과한 새 일반 청소만
+검수 대기 알림 생성 전에 완료한다. 제출과 기본급, 완료 근거, 영수증을 함께 저장한다.
+제출본 수정과 청소비 정정은 각각 별도의 버전과 재시도 키를 사용한다. 관리자의 총액 정정은
+주급 차액 기록을 재사용해 담당자 변경과 지급 후 정산 경로를 유지한다.
+[전환·인계 기준](CLEANING_SUBMISSION_716.md)을 따른다.
+
 ## #577 관리자 타입별 청소 단가
 
 `PUT /v1/room-types/{roomTypeId}/cleaning-fee`는 최신 business admin/session/password, actor-scoped receipt, 공통 reservation-command 잠금과 room-type CAS를 거쳐 catalog 기본료만 변경한다. 감사와 receipt를 원자 commit하며 기존 target/earning/payroll은 쓰지 않는다. 새 일반 target의 생성 시 snapshot만 새 단가를 사용하고 원 snapshot 승계/0원 재청소는 유지한다. 새 table/column은 없다. [계약과 미실행 범위](ROOM_TYPE_CLEANING_FEE_577.md)를 따른다.

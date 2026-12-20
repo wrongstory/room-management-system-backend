@@ -1,3 +1,4 @@
+import { historyMetadata } from "../../../src/modules/submissions/history-commands.ts";
 import {
   type EdgeActor,
   type EdgeClients,
@@ -9,16 +10,41 @@ import {
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const timePattern =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+  /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:0\d|1[0-5]):[0-5]\d)$/;
 
 function invalid(code = "INVALID_CLEANING_HISTORY_QUERY"): never {
   throw new EdgeError(400, code, "청소 이력 조회 조건이 올바르지 않습니다.");
 }
 function validDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (!/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00Z`);
   return Number.isFinite(parsed.valueOf()) &&
     parsed.toISOString().slice(0, 10) === value;
+}
+function validTime(value: unknown): value is string {
+  return typeof value === "string" && timePattern.test(value) &&
+    validDate(value.slice(0, 10)) && Number.isFinite(Date.parse(value));
+}
+function historyDates(params: URLSearchParams) {
+  const date = params.get("date");
+  const fromDate = params.get("fromDate");
+  const toDate = params.get("toDate");
+  if (date !== null) {
+    if (!validDate(date) || fromDate !== null || toDate !== null) invalid();
+  } else {
+    if (!fromDate || !toDate || !validDate(fromDate) || !validDate(toDate)) {
+      invalid();
+    }
+    const spanDays = (Date.parse(toDate) - Date.parse(fromDate)) / 86_400_000;
+    if (spanDays < 0 || spanDays >= 31) invalid();
+  }
+  return { date, fromDate, toDate };
+}
+function filterText(value: string | null, maxLength: number): string | null {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) invalid();
+  return trimmed;
 }
 function encode(value: unknown): string {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -77,10 +103,17 @@ function item(value: unknown): Record<string, unknown> {
     !attemptId || !uuidPattern.test(attemptId) || !targetId ||
     !uuidPattern.test(targetId) ||
     !performerId || !uuidPattern.test(performerId) || !completed ||
-    !timePattern.test(completed)
+    !validTime(completed)
   ) throw dbError(null);
   return {
     submissionId: text(row.submissionId),
+    ...historyMetadata(row, () => dbError(null)),
+    ...(row.submissionVersion !== undefined
+      ? { submissionVersion: number(row.submissionVersion) }
+      : {}),
+    ...(row.currentRevision !== undefined
+      ? { currentRevision: number(row.currentRevision) }
+      : {}),
     attemptId: attemptId.toLowerCase(),
     cleaningTargetId: targetId.toLowerCase(),
     roomId: text(row.roomId),
@@ -150,58 +183,95 @@ export async function listCleaningHistory(
     );
   }
   const params = new URL(request.url).searchParams;
-  const allowed = ["date", "maidProfileId", "query", "limit", "cursor"];
+  const allowed = [
+    "date",
+    "fromDate",
+    "toDate",
+    "maidProfileId",
+    "query",
+    "roomNumber",
+    "roomTypeCode",
+    "cleaningKind",
+    "limit",
+    "cursor",
+  ];
   for (const key of params.keys()) {
     if (!allowed.includes(key) || params.getAll(key).length !== 1) invalid();
   }
-  const date = params.get("date") ?? "";
-  if (!validDate(date)) invalid();
-  const maid = params.get("maidProfileId");
+  const { date, fromDate, toDate } = historyDates(params);
+  const maid = params.get("maidProfileId")?.toLowerCase() ?? null;
   if (maid !== null && !uuidPattern.test(maid)) invalid();
-  const rawQuery = params.get("query"),
-    query = rawQuery === null ? null : rawQuery.trim();
-  if (query !== null && (query.length < 1 || query.length > 80)) invalid();
+  const query = filterText(params.get("query"), 80);
+  const roomNumber = filterText(params.get("roomNumber"), 40);
+  const roomTypeCode = filterText(params.get("roomTypeCode"), 40);
+  const cleaningKind = params.get("cleaningKind");
+  if (
+    cleaningKind !== null &&
+    !["checkout", "stayover", "additional", "reclean"].includes(cleaningKind)
+  ) invalid();
   const rawLimit = params.get("limit") ?? "50", limit = Number(rawLimit);
   if (
     !/^[1-9]\d*$/.test(rawLimit) || !Number.isSafeInteger(limit) || limit > 100
   ) invalid();
-  const cursorScope = [
-    actor.profileId.toLowerCase(),
-    date,
-    maid?.toLowerCase() ?? "",
-    query ?? "",
-  ].join("|");
+  const search = fromDate !== null || roomNumber !== null ||
+    roomTypeCode !== null || cleaningKind !== null;
+  const actorId = actor.profileId.toLowerCase();
+  const cursorScope = search
+    ? "v2:" + JSON.stringify([
+      actorId,
+      date,
+      fromDate,
+      toDate,
+      maid,
+      query,
+      roomNumber,
+      roomTypeCode,
+      cleaningKind,
+    ])
+    : [actorId, date, maid ?? "", query ?? ""].join("|");
   const rawCursor = params.get("cursor");
   let cursor: Record<string, unknown> | null = null;
   if (rawCursor !== null) {
-    if (rawCursor.length < 1 || rawCursor.length > 1024) {
+    if (rawCursor.length < 1 || rawCursor.length > (search ? 4096 : 1024)) {
       invalid("INVALID_CLEANING_HISTORY_CURSOR");
     }
     cursor = decode(rawCursor);
     if (
       cursor.scope !== cursorScope ||
-      typeof cursor.fieldCompletedAt !== "string" ||
-      !timePattern.test(cursor.fieldCompletedAt) ||
+      !validTime(cursor.fieldCompletedAt) ||
       typeof cursor.attemptId !== "string" ||
       !uuidPattern.test(cursor.attemptId)
     ) invalid("INVALID_CLEANING_HISTORY_CURSOR");
   }
-  const { data, error } = await clients.admin.rpc("list_cleaning_history", {
+  const args = {
     p_actor_profile_id: actor.profileId,
     p_session_id: verifiedRequestSessionId(request),
-    p_date: date,
-    p_maid_profile_id: maid?.toLowerCase() ?? null,
+    p_date: date ?? toDate,
+    p_maid_profile_id: maid,
     p_query: query,
     p_limit: limit,
     p_cursor_field_completed_at: cursor?.fieldCompletedAt ?? null,
     p_cursor_attempt_id: typeof cursor?.attemptId === "string"
       ? cursor.attemptId.toLowerCase()
       : null,
-  });
+  };
+  const { data, error } = search
+    ? await clients.admin.rpc("search_cleaning_history", {
+      ...args,
+      p_from_date: fromDate,
+      p_room_number: roomNumber,
+      p_room_type_code: roomTypeCode,
+      p_cleaning_kind: cleaningKind,
+    })
+    : await clients.admin.rpc("list_cleaning_history", args);
   if (error || !data) throw dbError(error);
   const page = object(data);
   if (!Array.isArray(page.items)) throw dbError(null);
   const next = page.nextCursor === null ? null : object(page.nextCursor);
+  if (
+    next && (!validTime(next.fieldCompletedAt) ||
+      typeof next.attemptId !== "string" || !uuidPattern.test(next.attemptId))
+  ) throw dbError(null);
   return {
     date: text(page.date),
     fromDate: text(page.fromDate),

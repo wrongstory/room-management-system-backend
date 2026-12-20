@@ -86,6 +86,16 @@ insert into limited_session_caller_extensions values
 insert into limited_session_caller_extensions values
   ('public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)','public.resolve_inspection_reclean_recovery','fresh','v','service-only'),
   ('public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)','public.administratively_close_complaint_case','fresh','v','service-only');
+-- #716. The copied submission writer keeps all five fresh checks. The pay
+-- command requires the administrator before locking, after waiting and at commit.
+insert into limited_session_caller_extensions values
+  ('public.complete_cleaning_submission_with_session(uuid,uuid,uuid,uuid,bigint,integer,text,text)','public.complete_cleaning_submission_with_session','fresh','v','service-only'),
+  ('public.adjust_cleaning_submission_pay(uuid,uuid,uuid,bigint,integer,bigint,text,integer,text,text,text)','public.adjust_cleaning_submission_pay','fresh','v','service-only');
+select ok(not exists (
+  select 1 from limited_session_caller_extensions e
+  where e.qualified_name in ('public.complete_cleaning_submission_with_session','public.adjust_cleaning_submission_pay')
+    and (to_regprocedure(e.signature) is null) <> (to_regclass('private.submission_completions') is null)
+), '#716 installs both exact session-bound writers with the completion ledger');
 select ok(case when to_regprocedure('private.room_cleanliness_state(uuid,timestamptz)') is null then
     to_regprocedure('public.confirm_room_initial_readiness(uuid,uuid,uuid,bigint,boolean,text,text)') is null
   else exists(select 1 from pg_proc p
@@ -125,11 +135,13 @@ select ok(coalesce((select p.prokind='f' and l.lanname='plpgsql' and p.provolati
     then 'private.assert_attempt_actor_session(' else 'private.assert_attempt_actor_session_fresh(' end,'')))
     /length(case when e.helper_kind='snapshot' then 'private.assert_attempt_actor_session('
       else 'private.assert_attempt_actor_session_fresh(' end)=case
+      when e.signature='public.complete_cleaning_submission_with_session(uuid,uuid,uuid,uuid,bigint,integer,text,text)' then 5
       when e.signature in ('public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)',
         'public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',
         'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)',
         'public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)',
-        'public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)') then 3
+        'public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)',
+        'public.adjust_cleaning_submission_pay(uuid,uuid,uuid,bigint,integer,bigint,text,integer,text,text,text)') then 3
       when e.signature in (
         'public.confirm_room_field_readiness(uuid,uuid,uuid,bigint,boolean,text,text)',
         'public.create_inspected_complaint_case(uuid,uuid,uuid,text,bigint,text,text)',

@@ -175,5 +175,25 @@ select ok(
   'only service role executes the app-owned history projection'
 );
 
+select is(
+  (public.search_cleaning_history(pg_temp.hid(1),pg_temp.hid(201),'2026-09-30',
+    p_from_date=>'2026-09-01',p_maid_profile_id=>pg_temp.hid(2),
+    p_room_number=>(select room_snapshot->>'roomNumber' from public.cleaning_attempts where id=pg_temp.hid(3001)),
+    p_room_type_code=>(select room_snapshot->>'code' from public.cleaning_attempts where id=pg_temp.hid(3001)),
+    p_cleaning_kind=>'additional',p_limit=>1)#>>'{items,0,attemptId}')::uuid,
+  pg_temp.hid(3001),'combined filters precede pagination and extend beyond the default week');
+select is(
+  jsonb_array_length(public.search_cleaning_history(pg_temp.hid(2),pg_temp.hid(202),'2026-09-19',
+    p_from_date=>'2026-09-19',p_cleaning_kind=>'additional')->'items'),
+  1,'one KST day contains only the caller, excluding the next midnight');
+select throws_ok(
+  $$select public.search_cleaning_history(pg_temp.hid(2),pg_temp.hid(202),'2026-09-19',
+    p_maid_profile_id=>pg_temp.hid(3),p_from_date=>'2026-09-01')$$,
+  '42501','CLEANING_HISTORY_MAID_SCOPE_REQUIRED','an explicit range cannot expose other performers');
+select throws_ok(
+  $$select public.search_cleaning_history(pg_temp.hid(1),pg_temp.hid(201),'2026-10-01',
+    p_from_date=>'2026-08-31')$$,
+  '22023','INVALID_CLEANING_HISTORY_QUERY','one request covers at most 31 days');
+
 select * from finish();
 rollback;

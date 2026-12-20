@@ -65,6 +65,7 @@ const sourcePaths = [
   'supabase/functions/_shared/photo-api.ts',
   'supabase/functions/_shared/inspection-cursor.ts',
   'src/lib/normalized-reason.ts',
+  'src/modules/submissions/history-commands.ts',
   'supabase/functions/_shared/submission-api.ts',
   'supabase/functions/_shared/assignment-preview-core.ts',
   'supabase/functions/_shared/assignment-preview-api.ts',
