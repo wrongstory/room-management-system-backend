@@ -13,7 +13,12 @@ const receipt = routes.filter(r => ['CALLER', 'SQL_AVAILABILITY'].includes(r.has
 describe('finite HTTP admission SQL contract', () => {
   it('generates the committed migration from the exact canonical routes', () => {
     expect(generateAdmissionSql(routes, template)).toBe(source);
-    expect(receipt).toHaveLength(79);
+    expect(receipt).toHaveLength(80);
+    expect(routes.find(r => r.routeId === 'cancelNoShowCleaningAssignment')).toMatchObject({
+      path: '/v1/assignments/{cleaningTargetId}/cancel-no-show', method: 'POST', authority: 'ACTIVE_SESSION',
+      rpc: 'cancel_no_show_cleaning_assignment', commandName: 'assignment.cancel_no_show',
+      hashMode: 'CALLER', sqlExtension: 'ASSIGNMENT_CANCEL_NO_SHOW_720',
+    });
     expect(routes.find(r => r.routeId === 'confirmRoomFieldReadiness')).toMatchObject({
       path: '/v1/rooms/{roomId}/readiness/confirm', method: 'POST', authority: 'ACTIVE_SESSION',
       rpc: 'confirm_room_field_readiness', commandName: 'room.field_readiness.confirm',

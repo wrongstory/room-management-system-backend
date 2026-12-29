@@ -181,7 +181,7 @@ describe('#389/#336 immutable source and bounded approved catalog declarations',
       'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)',
       ...recleanAndComplaintSignatures,
     ];
-    expect(sql).toContain(`else 'private.assert_attempt_actor_session_fresh(' end)=case\n      when e.signature in (${threeFreshChecks.map((signature) => `'${signature}'`).join(',\n        ')}) then 3\n      when e.signature in (`);
+    expect(sql).toContain(`else 'private.assert_attempt_actor_session_fresh(' end)=case\n      when e.signature='public.cancel_no_show_cleaning_assignment(uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text)' then 4\n      when e.signature in (${threeFreshChecks.map((signature) => `'${signature}'`).join(',\n        ')}) then 3\n      when e.signature in (`);
     for (const signature of recleanAndComplaintSignatures) {
       expect(sql).toContain(`('${signature}','${signature.split('(')[0]}','fresh','v','service-only')`);
     }

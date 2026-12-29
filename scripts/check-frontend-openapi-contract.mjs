@@ -32,8 +32,8 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 183, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 199, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 184, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 200, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const fieldReadiness = document.paths['/v1/rooms/{roomId}/readiness/confirm']?.post;
 const readinessResolution = document.paths['/v1/rooms/{roomId}/readiness-resolution']?.get;
 assert(fieldReadiness?.operationId === 'confirmRoomFieldReadiness'
@@ -49,6 +49,14 @@ assert(initialReadiness?.operationId === 'confirmRoomInitialReadiness' && initia
   'Only the administrator can confirm initial room readiness.');
 assert(resolveRef(initialReadiness.requestBody.content['application/json'].schema).properties.confirmed.const === true,
   'The client must explicitly confirm the room readiness check.');
+const noShow = document.paths['/v1/assignments/{cleaningTargetId}/cancel-no-show']?.post;
+assert(noShow?.operationId === 'cancelNoShowCleaningAssignment' && noShow['x-required-roles'].join(',') === 'admin',
+  'Only administrators may cancel a no-show checkout cleaning.');
+const noShowBody = resolveRef(noShow.requestBody.content['application/json'].schema);
+assert(noShowBody.properties.reasonCode.const === 'GUEST_NO_SHOW' && noShowBody.properties.confirmed.const === true &&
+  document.components.schemas.AssignmentCard.properties.noShowCancellation &&
+  !document.components.schemas.AssignmentCard.required.includes('noShowCancellation'),
+  'The no-show action needs explicit confirmation and a separate optional assignment capability.');
 const recleanRecovery = document.paths['/v1/assignments/{cleaningTargetId}/reclean-recovery']?.post;
 assert(recleanRecovery?.operationId === 'resolveInspectionRecleanRecovery' && recleanRecovery['x-required-roles'].join(',') === 'admin',
   'The administrator must use the reclean recovery command.');

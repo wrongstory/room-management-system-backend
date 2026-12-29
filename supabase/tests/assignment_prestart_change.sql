@@ -187,8 +187,9 @@ insert into public.cleaning_attempts(cleaning_target_id,assignment_id,maid_profi
 values(pg_temp.pid(311),pg_temp.pid(411),pg_temp.pid(2),1,'scheduled',2,'{}','{}');
 select throws_ok($$select pg_temp.command(11,'change','started-change-0011')$$,'23514','ASSIGNMENT_ALREADY_STARTED','attempt without started_at blocks change');
 select throws_ok($$select pg_temp.command(11,'unassign','started-unassign-0011')$$,'23514','ASSIGNMENT_ALREADY_STARTED','attempt blocks unassign');
-select throws_ok($$select pg_temp.command(11,'request','started-request-0011')$$,'23514','ASSIGNMENT_ALREADY_STARTED','attempt blocks request');
-select throws_ok($$select pg_temp.command(11,'decision','started-decision-0011',request_id=>(select (value->>'requestId')::uuid from results where name='started'),decision=>'rejected')$$,'23514','ASSIGNMENT_ALREADY_STARTED','attempt blocks even rejection');
+select throws_ok($$select pg_temp.command(11,'request','started-request-0011')$$,'23514','ASSIGNMENT_CHANGE_REQUEST_EXISTS','scheduled work still rejects duplicate requests');
+select throws_ok($$select pg_temp.command(11,'decision','started-decision-0011',request_id=>(select (value->>'requestId')::uuid from results where name='started'),decision=>'approved')$$,'23514','ASSIGNMENT_ALREADY_STARTED','cannot unassign a scheduled attempt without execution CAS');
+select lives_ok($$select pg_temp.command(11,'decision','keep-scheduled-0011',request_id=>(select (value->>'requestId')::uuid from results where name='started'),decision=>'rejected')$$,'manager can keep scheduled work');
 select throws_ok($$insert into public.cleaning_attempts(cleaning_target_id,assignment_id,maid_profile_id,attempt_number,assignment_revision,template_snapshot,room_snapshot)
 values(pg_temp.pid(301),pg_temp.pid(401),pg_temp.pid(2),1,2,'{}','{}')$$,'40001','ASSIGNMENT_VERSION_CONFLICT','stale activation blocked');
 
@@ -236,6 +237,33 @@ select set_config('request.jwt.claim.sub',pg_temp.pid(102)::text,true);
 select is((select count(*) from public.assignment_change_requests),0::bigint,'upload-only cannot read general requests');
 reset role;
 update public.profiles set status='active' where id=pg_temp.pid(2);
+-- #720. A maid may request relief without altering active work or earnings.
+savepoint request_in_progress;
+update public.cleaning_attempts set status='in_progress',execution_version=execution_version+1,
+  started_at=clock_timestamp() where assignment_id=pg_temp.pid(411);
+update public.cleaning_targets set status='in_progress' where id=pg_temp.pid(311);
+select throws_ok($$select pg_temp.command(11,'request','wrong-maid-request-0011',maid=>3)$$,
+  '42501','ASSIGNMENT_CHANGE_REQUEST_ACCESS_REQUIRED','no request for another worker');
+select throws_ok($$select pg_temp.command(11,'request','stale-maid-request-0011',version=>1)$$,
+  '40001','ASSIGNMENT_VERSION_CONFLICT','stale version never reaches the pending queue');
+insert into results values('progress',pg_temp.command(11,'request','request-progress-0011'));
+select is(pg_temp.command(11,'request','request-progress-0011'),(select value from results where name='progress'),
+  'same key in progress replays the original request');
+select ok(exists(select 1 from public.cleaning_assignments a join public.cleaning_attempts x on x.assignment_id=a.id
+  join public.cleaning_targets t on t.id=a.cleaning_target_id where a.id=pg_temp.pid(411) and a.is_current
+  and t.assignment_version=a.revision and t.status='in_progress' and x.status='in_progress' and x.ended_at is null),
+  'request keeps current assignment and active attempt');
+select lives_ok($$select pg_temp.command(11,'decision','keep-progress-0011',request_id=>(select (value->>'requestId')::uuid from results where name='progress'),decision=>'rejected')$$,'manager can keep active work');
+insert into results values('final',pg_temp.command(11,'request','request-final-0011'));
+update public.cleaning_attempts set status='field_completed',execution_version=execution_version+1,
+  field_completed_at=statement_timestamp(),ended_at=statement_timestamp() where assignment_id=pg_temp.pid(411);
+select is((select status from public.assignment_change_requests where id=(select (value->>'requestId')::uuid from results where name='final')),
+  'superseded','field completion supersedes an unresolved request');
+select ok(not exists(select from public.notifications where source_entity_id=(select value->>'requestId' from results where name='final')
+  and requires_action and resolved_at is null),'no action survives completion');
+select throws_ok($$select pg_temp.command(11,'request','request-after-complete-0011')$$,
+  '23514','ASSIGNMENT_ALREADY_STARTED','completed work is never cancellable by a maid');
+rollback to savepoint request_in_progress;
 -- #584: effective privileges must deny destructive commands even with BYPASSRLS.
 select ok(has_table_privilege('service_role','public.assignment_change_requests','SELECT')
   and has_table_privilege('service_role','public.assignment_change_requests','INSERT')

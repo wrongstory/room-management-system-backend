@@ -749,7 +749,7 @@ describe('assignment card Fastify routes', () => {
 
   it('returns no-store list/history envelopes and rejects query aliases', async () => {
     const assignmentService: AssignmentService = {
-      recallCandidate: vi.fn(), forceRecall: vi.fn(), recoverReclean: vi.fn(),
+      recallCandidate: vi.fn(), forceRecall: vi.fn(), recoverReclean: vi.fn(), cancelNoShow: vi.fn(),
       list: vi.fn(async () => [{ assignmentId: assignmentIds[0], cleaningKind: 'checkout' }]),
       history: vi.fn(async () => [{ assignmentId: assignmentIds[0], cleaningKind: 'checkout' }])
     };
@@ -861,4 +861,56 @@ it('returns the frozen checkout directions for each authored role on the maid li
     .rejects.toMatchObject({ statusCode: 403 });
   const historical = await service().history(maid, checkoutId);
   expect(historical[0]).not.toHaveProperty('checkoutInstructions');
+});
+
+describe('#720 admin-only no-show capability', () => {
+  const attemptId = '80000000-0000-4000-8000-000000000001';
+  const input = { serviceDate: '2026-09-20' };
+  const fixture = assignments[0];
+  if (!fixture?.cleaning_target_id) throw new Error('Missing checkout fixture');
+  const row = { ...fixture, revision: 8 };
+  const checkoutTarget = fixture.cleaning_target_id;
+  const base = { ...targets[0], status: 'in_progress', assignment_version: 8 };
+  const noShowCancellation = { assignmentId: row.id, attemptId, executionVersion: 4 };
+  function subject(capability: unknown) {
+    return service({
+      cleaning_assignments: [row], cleaning_submissions: [],
+      cleaning_targets: [{ ...base, noShowCancellation: capability }]
+    });
+  }
+
+  it('returns fresh target and execution versions only on current admin cards', async () => {
+    const current = subject(noShowCancellation);
+    const [card] = await current.list(admin, input);
+    expect(card).toMatchObject({ targetAssignmentVersion: 8, canCancel: false, attemptStatus: 'in_progress' });
+    expect(card).toHaveProperty('noShowCancellation', { attemptId, executionVersion: 4 });
+    expect((await current.list(maid, input))[0]).not.toHaveProperty('noShowCancellation');
+    expect((await current.list(admin, { ...input, includeHistory: true }))[0]).not.toHaveProperty('noShowCancellation');
+    expect((await current.history(admin, checkoutTarget))[0]).not.toHaveProperty('noShowCancellation');
+  });
+
+  it.each([undefined, null, {}, { ...noShowCancellation, assignmentId: assignmentIds[1] },
+    { ...noShowCancellation, attemptId: row.id }, { ...noShowCancellation, executionVersion: null },
+    { ...noShowCancellation, attemptId: null, executionVersion: null }])('omits missing or mismatched evidence', async value => {
+    expect((await subject(value).list(admin, input))[0]).not.toHaveProperty('noShowCancellation');
+  });
+
+  it('refuses stale permissions for a different revision, draft or already submitted work', async () => {
+    for (const assignment of [row, { ...row, revision: 7 }, { ...row, notified_at: null }]) {
+      const stale = service({
+        cleaning_assignments: [assignment], cleaning_targets: [{ ...base, noShowCancellation }],
+        ...(assignment === row ? {} : { cleaning_submissions: [] }),
+      });
+      expect((await stale.list(admin, input))[0]).not.toHaveProperty('noShowCancellation');
+    }
+  });
+
+  it('allows explicit null/null only when no execution exists', async () => {
+    const pair = { attemptId: null, executionVersion: null };
+    const withoutAttempt = service({
+      cleaning_assignments: [row], cleaning_submissions: [], cleaning_attempts: [],
+      cleaning_targets: [{ ...base, status: 'notified', noShowCancellation: { assignmentId: row.id, ...pair } }],
+    });
+    expect((await withoutAttempt.list(admin, input))[0]).toHaveProperty('noShowCancellation', pair);
+  });
 });

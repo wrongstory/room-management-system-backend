@@ -17,6 +17,7 @@ const sourcePaths = [
   'src/modules/rooms/room-recovery-candidates.ts',
   'src/modules/rooms/room-fixed-memo-contract.ts',
   'src/modules/assignments/force-recall.ts',
+  'src/modules/assignments/no-show-cancellation.ts',
   'src/modules/assignments/reclean-recovery.ts',
   'src/modules/assignments/current-attempt-batch.ts',
   'src/modules/assignments/performer-corrections.ts',

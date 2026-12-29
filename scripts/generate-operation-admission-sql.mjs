@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const roomReadyExtension = {
+  cancelNoShowCleaningAssignment: { path: '/v1/assignments/{cleaningTargetId}/cancel-no-show', hashMode: 'CALLER', rpc: 'cancel_no_show_cleaning_assignment', commandName: 'assignment.cancel_no_show' },
   confirmRoomFieldReadiness: { path: '/v1/rooms/{roomId}/readiness/confirm', hashMode: 'CALLER', rpc: 'confirm_room_field_readiness', commandName: 'room.field_readiness.confirm' },
   resolveInspectionRecleanRecovery: { path: '/v1/assignments/{cleaningTargetId}/reclean-recovery', hashMode: 'CALLER', rpc: 'resolve_inspection_reclean_recovery', commandName: 'assignment.inspection_reclean_recovery' },
   confirmRoomInitialReadiness: { path: '/v1/rooms/{roomId}/initial-readiness/confirm', hashMode: 'CALLER', rpc: 'confirm_room_initial_readiness', commandName: 'room.initial_readiness.confirm' },
@@ -41,6 +42,7 @@ export function admissionRouteRows(routes) {
     if (route.sqlExtension !== undefined) {
       const expected = roomReadyExtension[route.routeId];
       const extensionName = {
+        cancelNoShowCleaningAssignment: 'ASSIGNMENT_CANCEL_NO_SHOW_720',
         confirmRoomFieldReadiness: 'ROOM_FIELD_READINESS',
         resolveInspectionRecleanRecovery: 'INSPECTION_RECLEAN_RECOVERY',
         confirmRoomInitialReadiness: 'ROOM_INITIAL_READINESS_678',

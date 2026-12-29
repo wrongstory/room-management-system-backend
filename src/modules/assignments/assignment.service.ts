@@ -1,6 +1,7 @@
 import { AssignmentListTiming } from '../../lib/api-timing.js';
 import { assignmentRecleanInstructions } from '../cleaning-templates/reclean-templates.js';
 import { assignmentCheckoutInstructions } from './checkout-instructions.js';
+import { noShowArgs, noShowCapability, noShowCommand, noShowFailure, noShowHashInput, noShowReceipt } from './no-show-cancellation.js';
 import { forceRecallArgs, recallProjection, recallFailure } from './force-recall.js';
 import { recleanRecoveryArgs, recleanRecoveryCommand, recleanRecoveryFailure, recleanRecoveryHashInput, recleanRecoveryProjection } from './reclean-recovery.js';
 import { requestHash } from '../../lib/command.js';
@@ -20,6 +21,7 @@ export interface AssignmentListInput {
 
 export interface AssignmentService {
   recallCandidate(actor: Actor, target: string): Promise<unknown>;
+  cancelNoShow(actor: Actor, target: string, body: unknown, key: string): Promise<unknown>;
   recoverReclean(actor: Actor, target: string, body: unknown, key: string): Promise<unknown>;
   forceRecall(actor: Actor, target: string, body: unknown, key: string): Promise<unknown>;
   list(actor: Actor, input: AssignmentListInput, timing?: AssignmentListTiming): Promise<unknown[]>;
@@ -36,6 +38,7 @@ interface AssignmentRow {
   ended_at: string | null; created_at: string;
 }
 interface TargetRow {
+  noShowCancellation?: unknown;
   id: string; room_id: string; cleaning_kind: string; original_service_date: string;
   source?: string;
   effective_service_date: string; carryover_count: number; status: string; assignment_version: number;
@@ -109,6 +112,20 @@ export class SupabaseAssignmentService implements AssignmentService {
     const result = recallProjection(data,args);
     if (!result) throw new AppError(...recallFailure());
     return result;
+  }
+
+  async cancelNoShow(actor: Actor, target: string, body: unknown, key: string) {
+    if (actor.role !== 'admin') throw new AppError(...noShowFailure('ADMIN_REQUIRED'));
+    if (actor.mustChangePassword) throw new AppError(...noShowFailure('PASSWORD_CHANGE_REQUIRED'));
+    const args = noShowArgs(body, target, actor.profileId, this.sessionId(actor));
+    if (!args) throw new AppError(...noShowFailure('ASSIGNMENT_NO_SHOW_INVALID'));
+    const { data, error } = await this.clients.admin.rpc(noShowCommand, {
+      ...args, p_idempotency_key: key, p_request_hash: requestHash(noShowHashInput(args)),
+    });
+    if (error) throw new AppError(...noShowFailure(error.message));
+    const receipt = noShowReceipt(data, args);
+    if (!receipt) throw new AppError(...noShowFailure());
+    return receipt;
   }
 
   async recoverReclean(actor: Actor, target: string, body: unknown, key: string): Promise<unknown> {
@@ -334,6 +351,7 @@ export class SupabaseAssignmentService implements AssignmentService {
         durationMinutes: duration === null || duration === undefined ? null : duration,
         originalServiceDate: target.original_service_date, effectiveServiceDate: row.service_date, ...rollover,
         ...cancellation,
+        ...noShowCapability(actor.role, includeCurrent && !submission, row, target, attempt),
         targetStatus: actor.role === 'admin' || targetMatchesRevision ? target.status : null,
         attemptStatus: attempt?.status ?? null, submissionStatus: submission?.status ?? null,
         availableFrom: row.available_from_snapshot, dueAt: row.due_at_snapshot,

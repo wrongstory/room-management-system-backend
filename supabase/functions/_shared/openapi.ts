@@ -3573,6 +3573,20 @@ export const openApiDocument = {
           "현장 완료·미제출 업무를 관리자가 강제 회수합니다. 기존 수행과 사진을 보존하며 응답의 reassignTargetId로 새 담당자를 배정/통보합니다.",
       },
     },
+    "/v1/assignments/{cleaningTargetId}/cancel-no-show": {
+      post: {
+        ...prestartOperation(
+          "cancelNoShowCleaningAssignment",
+          "관리자 노쇼 퇴실 청소 취소",
+          "AssignmentNoShowRequest",
+          "AssignmentNoShowReceipt",
+          "admin",
+          "cleaningTargetId",
+        ),
+        description:
+          "현재 배정 목록에서 noShowCancellation이 있는 퇴실 청소만 관리자가 취소합니다. 메이드는 담당 취소 요청만 가능하며 직접 취소 시 403입니다. 예약은 유지하고 새 청소비를 만들지 않습니다. 상태·버전 충돌은 409입니다. 응답 유실 시 같은 Idempotency-Key와 본문으로 재확인하세요.",
+      },
+    },
     "/v1/assignments/{cleaningTargetId}/reclean-recovery": {
       post: {
         ...prestartOperation(
@@ -9790,6 +9804,9 @@ export const openApiDocument = {
             "ADMIN_REQUIRED",
             "ASSIGNMENT_ACCESS_REQUIRED",
             "ASSIGNMENT_INSTRUCTION_INVALID",
+            "ASSIGNMENT_NO_SHOW_INVALID",
+            "ASSIGNMENT_NO_SHOW_CONFLICT",
+            "ASSIGNMENT_NO_SHOW_FAILED",
             "DEVELOPER_REQUIRED",
             "DEVELOPER_PROJECTION_FAILED",
             "DATABASE_UNREACHABLE",
@@ -11411,6 +11428,58 @@ export const openApiDocument = {
         },
       },
       AssignmentPrestartChangeRequest: prestartRequestSchema("change"),
+      AssignmentNoShowRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "expectedCurrentAssignmentId",
+          "expectedAssignmentVersion",
+          "expectedAttemptId",
+          "expectedExecutionVersion",
+          "reasonCode",
+          "confirmed",
+        ],
+        properties: {
+          expectedCurrentAssignmentId: { type: "string", format: "uuid" },
+          expectedAssignmentVersion: { type: "integer", minimum: 1 },
+          expectedAttemptId: { type: ["string", "null"], format: "uuid" },
+          expectedExecutionVersion: { type: ["integer", "null"], minimum: 1 },
+          reasonCode: { type: "string", const: "GUEST_NO_SHOW" },
+          confirmed: { type: "boolean", const: true },
+        },
+        oneOf: [
+          {
+            properties: {
+              expectedAttemptId: { type: "null" },
+              expectedExecutionVersion: { type: "null" },
+            },
+          },
+          {
+            properties: {
+              expectedAttemptId: { type: "string" },
+              expectedExecutionVersion: { type: "integer" },
+            },
+          },
+        ],
+      },
+      AssignmentNoShowReceipt: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "status",
+          "cleaningTargetId",
+          "assignmentId",
+          "attemptId",
+          "reasonCode",
+        ],
+        properties: {
+          status: { type: "string", const: "cancelled" },
+          cleaningTargetId: { type: "string", format: "uuid" },
+          assignmentId: { type: "string", format: "uuid" },
+          attemptId: { type: ["string", "null"], format: "uuid" },
+          reasonCode: { type: "string", const: "GUEST_NO_SHOW" },
+        },
+      },
       AssignmentForceRecallRequest: {
         type: "object",
         additionalProperties: false,
@@ -12646,6 +12715,31 @@ export const openApiDocument = {
         ]),
         properties: {
           ...assignmentTargetReadProperties,
+          noShowCancellation: {
+            description:
+              "관리자 현재 목록에서 취소 가능한 퇴실 청소에만 제공합니다. 누락 또는 null이면 버튼을 숨기세요. 수행 전에는 두 값이 모두 null입니다. 최신 assignmentId와 targetAssignmentVersion을 함께 보내세요.",
+            anyOf: [
+              { type: "null" },
+              {
+                type: "object",
+                required: ["attemptId", "executionVersion"],
+                additionalProperties: false,
+                properties: {
+                  attemptId: { type: "null" },
+                  executionVersion: { type: "null" },
+                },
+              },
+              {
+                type: "object",
+                required: ["attemptId", "executionVersion"],
+                additionalProperties: false,
+                properties: {
+                  attemptId: { type: "string", format: "uuid" },
+                  executionVersion: { type: "integer", minimum: 1 },
+                },
+              },
+            ],
+          },
           checkoutInstructions: {
             type: "array",
             minItems: 1,
@@ -18318,8 +18412,11 @@ function prestartOperation(
     tags: ["Assignments"],
     operationId,
     summary,
-    description:
-      "active 역할·최신 session·비밀번호 변경 완료를 검증합니다. non-superseded attempt가 있으면 ASSIGNMENT_ALREADY_STARTED입니다. expectedCurrentAssignmentId와 expectedAssignmentVersion을 함께 전달합니다. 변경은 새 immutable revision이며 draft는 통보하지 않고 notified는 알림/outbox를 원자적으로 기록합니다. 예정 checkout identity와 실행 금지 경계를 유지합니다. 같은 key/본문 재시도는 동일 결과, 다른 본문은 IDEMPOTENCY_KEY_REUSED입니다.",
+    description: operationId === "requestAssignmentCancellation"
+      ? "본인에게 통보된 배정은 시작 전과 청소 중에 담당 취소 요청을 보낼 수 있습니다. 사유 생략 시 OPERATIONAL_CHANGE입니다. 예약·업무·수당은 바뀌지 않습니다. 동일 키 재시도는 기존 요청을 반환합니다."
+      : operationId === "decideAssignmentCancellationRequest"
+      ? "관리자는 진행 중에도 rejected로 담당을 유지할 수 있습니다. 수행 회차가 생긴 뒤 실제 회수·교체·노쇼 취소는 수행 버전을 검증하는 별도 명령을 사용합니다. 사유를 생략하면 결정에 따라 APPROVED 또는 REJECTED를 기록합니다."
+      : "active 역할·최신 session·비밀번호 변경 완료를 검증합니다. non-superseded attempt가 있으면 ASSIGNMENT_ALREADY_STARTED입니다. expectedCurrentAssignmentId와 expectedAssignmentVersion을 함께 전달합니다. 변경은 새 immutable revision이며 draft는 통보하지 않고 notified는 알림/outbox를 원자적으로 기록합니다. 예정 checkout identity와 실행 금지 경계를 유지합니다. 같은 key/본문 재시도는 동일 결과, 다른 본문은 IDEMPOTENCY_KEY_REUSED입니다.",
     security: [{ bearerAuth: [] }],
     "x-required-roles": [role],
     parameters: [
@@ -18397,7 +18494,9 @@ function prestartRequestSchema(
         ],
     },
   };
-  const required = Object.keys(properties);
+  const required = Object.keys(properties).filter((name) =>
+    name !== "reasonCode" || action === "unavailable"
+  );
   if (action === "change") {
     properties.instructionMemo = assignmentInstructionMemoSchema(true);
     properties.serviceDate = {
