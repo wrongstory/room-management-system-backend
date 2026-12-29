@@ -60,8 +60,12 @@ describe('#393 inactive room-move fixture evaluation fences', () => {
     expect(call).toContain("preview->'rejectionReasonCodes'?'RESERVATION_NOT_ACTIVE'");
   });
 
-  it('keeps the original 109 assertions, clocks, permissions and no retry/skip', () => {
-    expect(fixture).toContain('select plan(109);');
+  it('keeps 109 existing checks, adds 4 extension checks and preserves clocks, permissions and no retry/skip', () => {
+    expect(fixture).toContain('select plan(113);');
+    expect(fixture).toContain('manual departures cannot be reopened by editing a reservation');
+    expect(fixture).toContain('no availability fails closed before losing the assignee');
+    expect(fixture).toContain('failed extension rolls back the stay, assignment, attempt, access and receipt');
+    expect(fixture).toContain('extension carries the notified maid, order, memo and new schedule into one revision with new PIN binding');
     expect(fixture).toContain("v_effective_at:=clock_timestamp()+interval '15 seconds';");
     expect(fixture).toContain('begin;');
     expect(fixture).toContain('rollback;');

@@ -331,8 +331,8 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 407
-        or len(set(codes)) != 407
+        len(codes) != 413
+        or len(set(codes)) != 413
         or "ROOM_FIXED_MEMO_INVALID" not in codes
         or "ROOM_FIXED_MEMO_FORBIDDEN" not in codes
         or "ROOM_FIXED_MEMO_RESPONSE_INVALID" not in codes
@@ -368,7 +368,7 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
             "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록·"
-            "현장 준비·대실·고정 메모 오류를 포함해 407개여야 합니다."
+            "현장 준비·대실·고정 메모 오류를 포함해 413개여야 합니다."
         )
 
 

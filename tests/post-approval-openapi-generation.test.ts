@@ -64,10 +64,13 @@ describe('#336 data-only registered source OpenAPI generation', () => {
     const globalCodes = openApiDocument.components.schemas.ErrorCode.enum;
     // Day-use contributes two codes; field-readiness publishes its four
     // input/eligibility/block/response codes in the shared error contract.
-    expect(globalCodes).toHaveLength(407);
-    expect(new Set(globalCodes).size).toBe(407);
+    expect(globalCodes).toHaveLength(413);
+    expect(new Set(globalCodes).size).toBe(413);
     expect(globalCodes).toEqual(expect.arrayContaining([
       'ASSIGNMENT_NO_SHOW_INVALID', 'ASSIGNMENT_NO_SHOW_CONFLICT', 'ASSIGNMENT_NO_SHOW_FAILED',
+      'CHECKED_OUT_RESERVATION_IMMUTABLE', 'RESERVATION_EXTENSION_ACCESS_CONFLICT',
+      'RESERVATION_EXTENSION_REPLAN_REQUIRED', 'CHECKOUT_INCIDENT_OPEN',
+      'OCCUPIED_RESERVATION_SCHEDULE_LOCKED', 'MANUAL_CHECKOUT_REQUIRED',
       'ROOM_FIXED_MEMO_INVALID', 'ROOM_FIXED_MEMO_FORBIDDEN', 'ROOM_FIXED_MEMO_RESPONSE_INVALID'
     ]));
     expect(globalCodes).toContain('ATTEMPT_SUMMARY_QUERY_FAILED');

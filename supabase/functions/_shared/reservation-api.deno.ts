@@ -1625,6 +1625,70 @@ Deno.test("during-stay room move exposes only bounded stay, segment, cleaning an
   );
 });
 
+Deno.test("reservation changes distinguish checkout and extension conflicts safely", async () => {
+  configurePii();
+  for (
+    const [code, guidance] of [
+      ["CHECKED_OUT_RESERVATION_IMMUTABLE", "자동 퇴실"],
+      ["RESERVATION_EXTENSION_ACCESS_CONFLICT", "청소 진행 상태와 출입 권한"],
+      ["RESERVATION_EXTENSION_REPLAN_REQUIRED", "기존 청소 배정"],
+      ["CHECKOUT_INCIDENT_OPEN", "미퇴실 신고"],
+      ["OCCUPIED_RESERVATION_SCHEDULE_LOCKED", "기존 입실 시각"],
+      ["MANUAL_CHECKOUT_REQUIRED", "수동 퇴실"],
+    ] as const
+  ) {
+    const clients = {
+      admin: {
+        rpc(name: string) {
+          assert(name === "change_reservation_v2", "uses the change command");
+          return Promise.resolve({
+            data: null,
+            error: {
+              code: code === "CHECKOUT_INCIDENT_OPEN" ? "55000" : "23514",
+              message: code,
+              details: reservationRow.id,
+            },
+          });
+        },
+      },
+    } as unknown as EdgeClients;
+    const error = await captureEdgeError(() =>
+      changeReservation(
+        commandRequest(`/v1/reservations/${reservationRow.id}`, {
+          roomId: reservationRow.room_id,
+          reservationType: reservationRow.reservation_type,
+          checkInAt: reservationRow.check_in_at,
+          checkOutAt: reservationRow.check_out_at,
+          guestCount: 2,
+          expectedVersion: 1,
+          reasonCode: "SCHEDULE_CHANGED",
+        }, "PATCH"),
+        clients,
+        admin,
+        reservationRow.id,
+      )
+    );
+    const response = errorResponse(error, "test-request", {});
+    const payload = await response.json();
+    const diagnostic = reservationDatabaseError({
+      message: code + ": private database detail",
+    });
+    assert(
+      response.status === 409 && payload.error.code === code &&
+        payload.error.message.includes(guidance) &&
+        payload.error.conflict === undefined &&
+        !JSON.stringify(payload).includes(reservationRow.id) &&
+        diagnostic.code === code &&
+        diagnostic.message === payload.error.message,
+      `safe, actionable response for ${code}`,
+    );
+  }
+  for (const code of ["SCHEDULE_LOCKED", "CONFLICT", "RESERVATION_OVERLAP"]) {
+    const existing = reservationDatabaseError({ message: code });
+    assert(existing.status === 409 && existing.code === code, code);
+  }
+});
+
 Deno.test("reservation database errors redact unknown details", async () => {
   for (
     const [code, guidance] of [

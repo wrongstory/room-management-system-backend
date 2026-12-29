@@ -1,7 +1,7 @@
 begin;
 \ir room_pin_fixture.psql
 
-select plan(109);
+select plan(113);
 
 select is((
   with scoped_tables as (
@@ -281,6 +281,14 @@ select ok((select not (move_preview.value->>'eligible')::boolean
     reservation.version,source.state_version,target.state_version,null,'GUEST_REQUEST'
   ) move_preview(value)),
   'checked-out reservation returns a 200 ineligible preview projection');
+select throws_ok(format($sql$
+  select public.change_reservation(
+    '8a100000-0000-4000-8000-000000000001',%L,%L,%L,%L,2,'keep',null,%L,
+    'TEST_EXTENSION','manual-checkout-extension-rejected',repeat('9',64))
+$sql$,context.reservation_id,context.target_room_id,reservation.check_in_at,
+  reservation.check_out_at+interval '1 day',reservation.version),
+  '23514','CHECKED_OUT_RESERVATION_IMMUTABLE','manual departures cannot be reopened by editing a reservation')
+from move_context context join public.reservations reservation on reservation.id=context.reservation_id;
 
 create function pg_temp.seed_moved_reservation(
   p_reservation_id uuid,p_source_number text,p_target_number text,p_key text,p_hash text,
@@ -381,13 +389,25 @@ begin
     insert into public.availability_days(availability_version_id,work_date,available)
     select availability.id,v_week_start+offset_day,true from generate_series(0,6) offset_day;
   end if;
-  draft:=public.save_cleaning_assignment_draft(
+  -- A Sunday extension may cross into the following KST week.
+  if target.effective_service_date=v_week_start+6 and not exists(
+    select 1 from public.availability_versions v
+    where v.maid_profile_id=availability.maid_profile_id and v.week_start=v_week_start+7 and v.is_current
+  ) then
+    with added as (
+      insert into public.availability_versions(maid_profile_id,week_start,version,submitted_at)
+      values(availability.maid_profile_id,v_week_start+7,1,command_at) returning id
+    )
+    insert into public.availability_days(availability_version_id,work_date,available)
+    select added.id,v_week_start+7+offset_day,true from added cross join generate_series(0,6) offset_day;
+  end if;
+  draft:=public.save_cleaning_assignment_draft_with_instruction(
     '8a100000-0000-4000-8000-000000000001',target.id,
     '8a100000-0000-4000-8000-000000000003',
     coalesce((select max(assignment.sequence_number)+1 from public.cleaning_assignments assignment
       where assignment.maid_profile_id='8a100000-0000-4000-8000-000000000003'
-        and assignment.service_date=target.effective_service_date),1),
-    target.assignment_version,p_key||'-draft',encode(digest(p_key||'-draft','sha256'),'hex')
+        and assignment.service_date between target.effective_service_date and target.effective_service_date+1),1),
+    target.assignment_version,p_key||'-draft',encode(digest(p_key||'-draft','sha256'),'hex'),'수건 추가'
   );
   select cleaning.* into strict target
   from public.cleaning_targets cleaning
@@ -1089,6 +1109,22 @@ join public.checkout_cleaning_obligations obligation on obligation.reservation_i
 join public.cleaning_assignments assignment
   on assignment.cleaning_target_id=obligation.current_cleaning_target_id and assignment.is_current
 where reservation.id='8a200000-0000-4000-8000-000000000003';
+select throws_ok(format($sql$
+  select public.change_reservation_v2(
+    '8a100000-0000-4000-8000-000000000001',%L,%L,%L,%L,%L,2,'keep',null,%L,
+    'TEST_EXTENSION','extension-no-availability',repeat('b',64))
+$sql$,r.id,(private.reservation_response(r)->>'room_id')::uuid,r.reservation_type,
+  r.check_in_at,r.check_out_at+interval '21 days',r.version),
+  '23514','RESERVATION_EXTENSION_REPLAN_REQUIRED','no availability fails closed before losing the assignee')
+from public.reservations r where r.id='8a200000-0000-4000-8000-000000000003';
+select ok((select r.status='checked_out' and r.version=b.reservation_version
+    and a.is_current and x.status='scheduled' and l.revoked_at is null
+    and not exists(select 1 from private.command_executions where idempotency_key='extension-no-availability')
+  from extension_before b join public.cleaning_assignments a on a.id=b.assignment_id
+  join public.cleaning_attempts x on x.assignment_id=a.id
+  join public.room_pin_access_leases l on l.attempt_id=x.id
+  join public.reservations r on r.id=l.reservation_id),
+  'failed extension rolls back the stay, assignment, attempt, access and receipt');
 create temporary table extension_result as
 select public.change_reservation(
   '8a100000-0000-4000-8000-000000000001',reservation.id,
@@ -1111,7 +1147,7 @@ select ok((select count(*)=before.segment_count
   'post-move extension preserves segment identities and extends only the final-room boundary');
 select ok((select attempt.status='superseded' and attempt.end_reason='RESERVATION_EXTENDED'
   from public.cleaning_attempts attempt where attempt.id='8a300000-0000-4000-8000-000000000001')
-  and (select not assignment.is_current and assignment.change_reason_code='RESERVATION_EXTENDED'
+  and (select not assignment.is_current and assignment.change_reason_code='RESERVATION_SCHEDULE_CHANGED'
     from public.cleaning_assignments assignment where assignment.id=(select assignment_id from extension_before)),
   'post-move extension supersedes the scheduled attempt and closes its assignment revision');
 select ok((select lease.revoked_at is not null and lease.revoke_reason_code='RESERVATION_EXTENDED'
@@ -1119,14 +1155,33 @@ select ok((select lease.revoked_at is not null and lease.revoke_reason_code='RES
   'post-move extension revokes the unrevealed final-room PIN lease');
 select ok((select count(*)=1 from public.notifications notice
     where notice.cleaning_target_id=(select target_id from extension_before)
-      and notice.category='cleaning_assignment_revoked')
+      and notice.event_family='reservation.notified_schedule_changed')
+  and not exists(select 1 from public.notifications notice
+    where notice.cleaning_target_id=(select target_id from extension_before)
+      and notice.event_family='reservation.extension_revoked')
   and (select count(*)=1 from public.room_occupancy_events event
     join public.rooms room on room.id=event.room_id and room.room_number='211'
     where event.reservation_id='8a200000-0000-4000-8000-000000000003'
       and event.event_type='occupancy_resumed'),
-  'post-move extension emits the final-room revocation and occupancy-resumed evidence');
+  'post-move extension emits only the schedule change and occupancy-resumed evidence');
+select ok((select count(*)=1 and bool_and(
+    replacement.id<>prior.id and replacement.maid_profile_id=prior.maid_profile_id
+    and replacement.sequence_number=prior.sequence_number and replacement.revision=t.assignment_version
+    and replacement.revision=prior.revision+1 and replacement.notified_at is not null
+    and replacement.instruction_memo='수건 추가' and replacement.service_date=t.effective_service_date
+    and replacement.available_from_snapshot=t.available_from
+    and replacement.due_at_snapshot is not distinct from t.due_at
+    and not private.pin_assignment_binding_is_current(prior.id,t.room_id,prior.maid_profile_id)
+    and private.pin_assignment_binding_is_current(replacement.id,t.room_id,replacement.maid_profile_id)
+    and not exists(select 1 from public.cleaning_attempts a where a.cleaning_target_id=t.id and a.status<>'superseded'))
+  from extension_before b join public.cleaning_targets t on t.id=b.target_id
+  join public.cleaning_assignments prior on prior.id=b.assignment_id
+  join public.cleaning_assignments replacement on replacement.cleaning_target_id=t.id and replacement.is_current),
+  'extension carries the notified maid, order, memo and new schedule into one revision with new PIN binding');
 select ok((select obligation.status='private' and obligation.current_cleaning_target_id is null
-      and obligation.room_id=target.room_id and target.status='unassigned'
+      and obligation.room_id=target.room_id and target.status='notified'
+      and obligation.due_at is not distinct from target.due_at
+      and target.id=before.target_id
       and target.available_from=before.old_check_out_at+interval '1 hour'
     from public.checkout_cleaning_obligations obligation
     join public.cleaning_targets target on target.id=obligation.planned_cleaning_target_id

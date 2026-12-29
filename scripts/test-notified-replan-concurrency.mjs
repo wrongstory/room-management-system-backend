@@ -120,6 +120,8 @@ export async function testNotifiedReplanConcurrency(client, actor) {
       p_idempotency_key: `notified-replan-create-${reservationId}`,
       p_request_hash: '2'.repeat(64)
     }), `${label} reservation`);
+    ok(await client.from('reservations').update({ actual_check_in_at: checkInAt })
+      .eq('id', reservationId), `${label} actual arrival before scheduled checkout`);
     const obligation = ok(await client.from('checkout_cleaning_obligations')
       .select('planned_cleaning_target_id').eq('reservation_id', reservationId).single(),
     `${label} planned target`);
@@ -216,9 +218,10 @@ export async function testNotifiedReplanConcurrency(client, actor) {
       .eq('cleaning_target_id', item.targetId), `start race ${repeat} assignments`);
     const noticeCount = Number(sqlScalar(`select count(*) from public.notifications
       where cleaning_target_id='${item.targetId}'::uuid
-        and event_family='reservation.extension_revoked'`));
-    assert(assignments.length === 1 &&
-      assignments.filter((row) => row.is_current).length === (race[0].error ? 1 : 0) &&
+        and event_family='reservation.notified_schedule_changed'`));
+    assert(assignments.length === (race[0].error ? 1 : 2) &&
+      assignments.filter((row) => row.is_current).length === 1 &&
+      assignments.find((row) => row.id === item.assignmentId)?.is_current === Boolean(race[0].error) &&
       noticeCount === (race[0].error ? 0 : 1),
     `post-checkout extension/start race ${repeat} commits only winner side effects`);
   }
@@ -237,17 +240,22 @@ export async function testNotifiedReplanConcurrency(client, actor) {
       `identical notified replan retry ${repeat} returns one logical response`);
     ok(await client.rpc('change_reservation', changeArgs(item, key, hash)),
       `identical notified replan post-race replay ${repeat}`);
-    const assignments = ok(await client.from('cleaning_assignments').select('id,is_current')
+    const assignments = ok(await client.from('cleaning_assignments')
+      .select('id,is_current,revision,notified_at,maid_profile_id,service_date,available_from_snapshot')
       .eq('cleaning_target_id', item.targetId), `retry race ${repeat} assignments`);
+    const active = assignments.find((row) => row.is_current);
     const revisions = ok(await client.from('cleaning_target_schedule_revisions').select('id')
       .eq('cleaning_target_id', item.targetId)
       .eq('reason_code', 'RESERVATION_EXTENDED'), `retry race ${repeat} revisions`);
     const noticeId = sqlScalar(`select id from public.notifications
       where cleaning_target_id='${item.targetId}'::uuid
-        and event_family='reservation.extension_revoked'`);
-    assert(assignments.length === 1 && assignments.filter((row) => row.is_current).length === 0 &&
+        and event_family='reservation.notified_schedule_changed'`);
+    assert(assignments.length === 2 && assignments.filter((row) => row.is_current).length === 1 &&
+      active.id !== item.assignmentId && active.revision === 3 && active.notified_at &&
+      active.maid_profile_id === item.maidId && active.service_date === kstDate(extendedCheckoutAt) &&
+      Date.parse(active.available_from_snapshot) === extendedCheckoutAt.getTime() &&
       revisions.length === 1 && noticeId.length === 36,
-    `identical post-checkout extension retry ${repeat} creates one revocation revision and notification`);
+    `identical post-checkout extension retry ${repeat} keeps one current assignee and schedule notification`);
     const typed = Number(sqlScalar(`select count(*) from private.notification_delivery_outbox
       where notification_id='${noticeId}'::uuid`));
     const legacy = Number(sqlScalar(`select count(*) from private.notification_outbox o

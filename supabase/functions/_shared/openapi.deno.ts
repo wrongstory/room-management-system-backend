@@ -6,7 +6,7 @@ import {
   roomReadinessActions,
 } from "../../../src/modules/rooms/room-field-readiness-contract.ts";
 
-Deno.test("served OpenAPI publishes independent field readiness, actual-arrival provenance and all 407 public errors", async () => {
+Deno.test("served OpenAPI publishes independent field readiness, actual-arrival provenance and all 413 public errors", async () => {
   const document = await openApiResponse({}).json() as typeof openApiDocument;
   const schemas = document.components.schemas;
   const read = document.paths["/v1/rooms/{roomId}/readiness-resolution"].get;
@@ -94,11 +94,13 @@ Deno.test("served OpenAPI publishes independent field readiness, actual-arrival 
   );
   const errors = schemas.ErrorCode.enum;
   assert(
-    errors.length === 407 && new Set(errors).size === 407 &&
+    errors.length === 413 && new Set(errors).size === 413 &&
+      errors.includes("RESERVATION_EXTENSION_REPLAN_REQUIRED") &&
+      errors.includes("CHECKOUT_INCIDENT_OPEN") &&
       errors.includes("ROOM_FIXED_MEMO_INVALID") &&
       errors.includes("ROOM_FIXED_MEMO_FORBIDDEN") &&
       errors.includes("ROOM_FIXED_MEMO_RESPONSE_INVALID"),
-    "407 distinct served errors including fixed memo batch reads",
+    "413 distinct served errors including fixed memo batch reads",
   );
   for (const [code] of roomFieldReadinessErrors) {
     assert(
