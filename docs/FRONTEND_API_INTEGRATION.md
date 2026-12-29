@@ -1,3 +1,7 @@
+## 2026-12-29 개발 인계 · 운영 활성화 전
+
+[기능별 지원 범위와 요청·응답 예시](OPERATIONS_HANDOFF_20261229.md)를 우선 확인한다. 메이드 화면은 노쇼 직접 취소를 제거하고 담당 취소 요청만 사용한다. 관리자 전용 직접 취소는 운영 명세와 해당 배정 카드의 취소 가능 정보가 모두 확인될 때만 제공한다. 이전 메이드 앱에 버튼이 남더라도 직접 취소 호출은 허용하지 않는다.
+
 ## 예정 체크인 시각이 지난 미입실 예약 취소 (#682 개발 후보)
 
 - 관리자 예약 상세에서 `status === 'active' && actualCheckInAt === null && actualCheckoutAt === null`이면 취소 버튼을 제공한다. 버튼 표시, 확인창 열기, 최종 요청 모두 이 조건을 쓴다. 실제 시각 필드가 누락되면 예약 단건 상세를 다시 조회한다. 실제 입실한 예약은 수동 체크아웃 동작으로 안내한다.
@@ -25,7 +29,7 @@
 
 백엔드 개발 계약입니다. 운영 배포 및 실제 API 확인 뒤 프런트가 `RMS_MANUAL_PENALTIES=true`로 등록을 활성화합니다.
 
-- 관리자 전용 `POST /v1/complaints/manual-penalties`에 `{maidProfileId, penaltyScore, reason, expectedVersion: 0}`와 `Idempotency-Key`를 보냅니다. 활성 메이드를 선택하고 최초 벌점은 정수 1~10, 사유는 양끝 공백을 제거한 뒤 유니코드 문자 1~500자입니다. 내부 줄바꿈은 보존합니다.
+- 관리자 전용 `POST /v1/complaints/manual-penalties`에 `{maidProfileId, penaltyScore, reason, expectedVersion: 0}`와 `Idempotency-Key`를 보냅니다. 활성 메이드를 선택하고 최초 점수는 운영 v1.0.24에서는 정수 1~10, #721 후보에서는 0~10입니다. 운영 명세의 최솟값이 0인 경우에만 벌점 없는 피드백을 새로 보냅니다. 사유는 양끝 공백을 제거한 뒤 유니코드 문자 1~500자입니다. 내부 줄바꿈은 보존합니다.
 - 201의 `{complaint}`에 `category: "manual_penalty"`, `reason`, `maidProfileId`, `currentDecision.penaltyScore`가 들어옵니다. 객실·타깃·회차·제출·검수·수익 연결은 모두 null입니다. 동일 키와 정규화 입력의 재시도는 최초 등록 결과를 재사용하고 다른 입력은 409입니다.
 - 기존 컴플레인 목록·상세·이력에서 조회합니다. 목록·상세는 최신 정정을 표시합니다. 관리자와 해당 메이드만 열 수 있고, 메이드 본인 확인·이의와 관리자 판정 정정을 지원합니다. 재작업은 선택할 수 없습니다.
 
