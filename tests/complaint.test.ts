@@ -374,6 +374,7 @@ async function appFor(role: Actor["role"] = "admin") {
   const calls: string[] = [];
   const service: ComplaintService = {
     async createManualPenalty(_actor, input) {
+      calls.push("manual-penalty");
       return { category: "manual_penalty", ...input };
     },
     async sources() {
@@ -459,6 +460,39 @@ async function appFor(role: Actor["role"] = "admin") {
 }
 
 describe("complaint Fastify contract", () => {
+  it("requires an explicit 0–10 feedback score, reason, admin and initial version", async () => {
+    const { app, calls } = await appFor();
+    const other = await appFor("maid");
+    const body = { maidProfileId: maid.profileId, reason: "  정리 순서 안내  ", expectedVersion: 0 };
+    const post = (payload: Record<string, unknown>, server = app) => server.inject({
+      method: "POST",
+      url: "/v1/complaints/manual-penalties",
+      headers: { "idempotency-key": `manual-feedback-${String(payload.penaltyScore)}` },
+      payload,
+    });
+    try {
+      for (const penaltyScore of [0, 1, 10]) {
+        const response = await post({ ...body, penaltyScore });
+        expect(response.statusCode).toBe(201);
+        expect(response.json().complaint).toMatchObject({ penaltyScore, reason: "정리 순서 안내" });
+      }
+      for (const penaltyScore of [undefined, null, -1, 11, 1.5, "0", false]) {
+        expect((await post({ ...body, penaltyScore })).statusCode).toBe(400);
+      }
+      expect((await post({ ...body, penaltyScore: 0, reason: "  " })).statusCode).toBe(400);
+      expect((await post({ ...body, penaltyScore: 0, expectedVersion: 1 })).statusCode).toBe(400);
+      expect((await post({ ...body, penaltyScore: 0 }, other.app)).statusCode).toBe(403);
+      expect(calls).toEqual(Array(3).fill("manual-penalty"));
+      expect(other.calls).toEqual([]);
+      const schema = openApiDocument.components.schemas.ManualMaidPenaltyRequest;
+      expect(schema.required).toContain("penaltyScore");
+      expect(schema.properties.penaltyScore).toEqual({ type: "integer", minimum: 0, maximum: 10 });
+    } finally {
+      await app.close();
+      await other.app.close();
+    }
+  });
+
   it("requires an admin and exact body for the dedicated administrative close route", async () => {
     const { app, calls } = await appFor();
     const maidApp = await appFor("maid");
@@ -756,4 +790,33 @@ describe("complaint Fastify contract", () => {
     expect(calls).toEqual(["respond"]);
     await app.close();
   });
+});
+
+it('omits scores on maid list, detail, response and decision history while preserving feedback and admin scores', async () => {
+  const decision = {
+    id: id(17), complaintId: projection.id, decisionVersion: 1, decisionKind: "initial",
+    priorDecisionId: null, finding: "confirmed", penaltyScore: 3, reworkRequired: false,
+    decidedAt: projection.receivedAt, totalPenaltyScore: 12, privateNote: "hidden",
+  };
+  const row = { ...projection, status: "decided", category: "manual_penalty", reason: "근무 안내",
+    currentDecisionId: decision.id, currentDecision: decision, penaltyScore: 3, totalPenaltyScore: 12 };
+  const event = { eventId: 1, eventType: "decided", toStatus: "decided", caseVersion: 2,
+    occurredAt: decision.decidedAt, decision, penaltyScore: 3 };
+  const rpc = vi.fn(async (name: string) => ({
+    data: name === "list_complaint_history_page" ? { events: [event], hasMore: false, lastEventId: null }
+      : name === "list_complaint_cases_page" ? { complaints: [row], hasMore: false, lastReceivedAt: null, lastId: null }
+      : row, error: null,
+  }));
+  const backend = new SupabaseComplaintService({ admin: { rpc } } as never, secret);
+  const period = { from: projection.receivedAt, to: "2026-09-02T00:00:00Z" };
+  const input = { complaintId: row.id };
+  const detail = await backend.detail(maid, row.id);
+  expect(detail).toMatchObject({ reason: row.reason, currentDecision: { finding: "confirmed" } });
+  const safe = [detail, await backend.list(maid, period), await backend.history(maid, input),
+    await backend.respond(maid, { ...input, expectedVersion: 2, idempotencyKey: "feedback-ack-001", responseType: "acknowledged" })];
+  expect(JSON.stringify(safe)).not.toMatch(/penaltyScore|privateNote/i);
+  expect((await backend.detail(admin, row.id)).currentDecision).toMatchObject({ penaltyScore: 3 });
+  expect((await backend.list(admin, period)).complaints).toMatchObject([{ currentDecision: { penaltyScore: 3 } }]);
+  expect((await backend.history(admin, input)).events).toMatchObject([{ decision: { penaltyScore: 3 } }]);
+  expect(openApiDocument.components.schemas.ComplaintDecision.required).not.toContain("penaltyScore");
 });

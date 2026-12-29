@@ -114,11 +114,12 @@ const manualPenaltyRequest = resolveRef(manualPenalty.requestBody.content['appli
 assert(manualPenalty['x-required-roles'].join(',') === 'admin'
   && manualPenaltyRequest.required.join(',') === 'maidProfileId,penaltyScore,reason,expectedVersion'
   && manualPenaltyRequest.additionalProperties === false
-  && manualPenaltyRequest.properties.penaltyScore.minimum === 1
+  && manualPenaltyRequest.properties.penaltyScore.type === 'integer'
+  && manualPenaltyRequest.properties.penaltyScore.minimum === 0
   && manualPenaltyRequest.properties.penaltyScore.maximum === 10
   && manualPenaltyRequest.properties.reason.maxLength === 500
   && manualPenaltyRequest.properties.expectedVersion.const === 0,
-  'Direct maid penalties must match the deployed frontend request without a cleaning source.');
+  'Manual feedback needs a score from 0 to 10 and a reason without a cleaning source.');
 const reclean = document.paths['/v1/admin/reclean-templates'];
 const rejection = document.paths['/v1/inspections/{submissionId}/reject'].post;
 const rejectionBody = resolveRef(rejection.requestBody.content['application/json'].schema);

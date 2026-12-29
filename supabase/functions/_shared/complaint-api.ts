@@ -120,7 +120,10 @@ function nullableUuid(v: unknown) {
 function nullableTime(v: unknown) {
   return v === null ? null : time(v);
 }
-function decisionProjection(v: unknown): Record<string, unknown> | null {
+function decisionProjection(
+  v: unknown,
+  role: EdgeActor["role"],
+): Record<string, unknown> | null {
   if (v === null) return null;
   const r = object(v), finding = text(r.finding), kind = text(r.decisionKind);
   if (
@@ -135,7 +138,7 @@ function decisionProjection(v: unknown): Record<string, unknown> | null {
     decisionKind: kind,
     priorDecisionId: nullableUuid(r.priorDecisionId),
     finding,
-    penaltyScore: int(r.penaltyScore, 10),
+    ...(role === "admin" ? { penaltyScore: int(r.penaltyScore, 10) } : {}),
     reworkRequired: bool(r.reworkRequired),
     decidedAt: time(r.decidedAt),
   };
@@ -208,7 +211,7 @@ function administrativeCloseReason(value: unknown) {
   return value;
 }
 
-function projection(v: unknown) {
+function projection(v: unknown, role: EdgeActor["role"]) {
   const r = object(v);
   const manual = r.category === "manual_penalty";
   if (
@@ -247,7 +250,7 @@ function projection(v: unknown) {
     responseDeadline: nullableTime(r.responseDeadline),
     receivedAt: time(r.receivedAt),
     updatedAt: time(r.updatedAt),
-    currentDecision: decisionProjection(r.currentDecision),
+    currentDecision: decisionProjection(r.currentDecision, role),
     maidResponse: responseProjection(r.maidResponse),
     reworkDecision: complaintReworkDecisionProjection(r.reworkDecision),
     ...(r.administrativeCloseEligibleReasonCode === undefined ? {} : {
@@ -266,7 +269,7 @@ function projection(v: unknown) {
     }),
   };
 }
-function historyProjection(v: unknown) {
+function historyProjection(v: unknown, role: EdgeActor["role"]) {
   const r = object(v),
     eventType = text(r.eventType),
     toStatus = text(r.toStatus);
@@ -302,7 +305,7 @@ function historyProjection(v: unknown) {
   };
   if (r.fromStatus !== undefined) event.fromStatus = text(r.fromStatus);
   if (r.decision !== undefined) {
-    event.decision = decisionProjection(r.decision);
+    event.decision = decisionProjection(r.decision, role);
   }
   if (r.maidResponse !== undefined) {
     event.maidResponse = responseProjection(r.maidResponse);
@@ -363,7 +366,11 @@ export function dbError(error: { message?: string } | null) {
       400,
       "활성 메이드 계정을 선택해 주세요.",
     ],
-    ["INVALID_MANUAL_MAID_PENALTY", 400, "벌점과 사유를 확인해 주세요."],
+    [
+      "INVALID_MANUAL_MAID_PENALTY",
+      400,
+      "근무 피드백 점수와 사유를 확인해 주세요.",
+    ],
     ["INVALID_COMPLAINT_CATEGORY", 400, "컴플레인 분류가 올바르지 않습니다."],
     ["INVALID_COMPLAINT_FINDING", 400, "컴플레인 판정이 올바르지 않습니다."],
     [
@@ -512,13 +519,14 @@ async function command(
     type === "complaint.manual_penalty" ||
     type === "complaint.administrative_close"
   ) {
-    return projection(result);
+    return projection(result, actor.role);
   }
   return projection(
     await rpc(clients, "get_complaint_case", {
       p_actor_profile_id: actor.profileId,
       p_complaint_id: uuid(result.id),
     }),
+    actor.role,
   );
 }
 export function complaintPath(
@@ -614,7 +622,7 @@ export async function listComplaints(
     lastAt = nullableTime(page.lastReceivedAt),
     lastId = nullableUuid(page.lastId);
   return {
-    complaints: page.complaints.map(projection),
+    complaints: page.complaints.map((row) => projection(row, actor.role)),
     nextCursor: more
       ? await encodeComplaintCursor(scope, {
         receivedAt: time(lastAt),
@@ -634,6 +642,7 @@ export async function complaintDetail(
       p_actor_profile_id: actor.profileId,
       p_complaint_id: id,
     }),
+    actor.role,
   );
 }
 export async function complaintHistory(
@@ -680,7 +689,7 @@ export async function complaintHistory(
     last = page.lastEventId === null ? null : int(page.lastEventId);
   if (more && last === null) throw dbError(null);
   return {
-    events: page.events.map(historyProjection),
+    events: page.events.map((row) => historyProjection(row, actor.role)),
     nextCursor: more
       ? await encodeComplaintCursor(scope, { eventId: last as number })
       : null,
@@ -731,8 +740,8 @@ export async function createManualMaidPenalty(
   exact(body, ["maidProfileId", "penaltyScore", "reason", "expectedVersion"]);
   const reason = normalizeReasonText(body.reason);
   const penaltyScore = int(body.penaltyScore, 10);
-  if (reason === null || penaltyScore < 1 || body.expectedVersion !== 0) {
-    invalid("벌점과 사유를 확인해 주세요.");
+  if (reason === null || body.expectedVersion !== 0) {
+    invalid("근무 피드백 사유와 최초 버전을 확인해 주세요.");
   }
   return command(
     request,
@@ -796,7 +805,7 @@ export async function mutateComplaint(
     );
     const assignment = object(raw.assignment);
     return {
-      complaint: projection(raw.complaint),
+      complaint: projection(raw.complaint, actor.role),
       reworkDecision: complaintReworkDecisionProjection({
         ...object(raw.reworkDecision),
         view: "admin",

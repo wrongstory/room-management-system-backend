@@ -385,3 +385,21 @@ describe('payroll pagination service', () => {
       .toMatchObject({ code, statusCode });
   });
 });
+
+it('shows the same adjustment and week to both roles without an admin reason or internal notes for the maid', async () => {
+  const entry = {
+    adjustmentId: '30000000-0000-4000-8000-000000000001', amount: 700,
+    alreadyClaimed: false, availableWeekStart: projection.weekStart, weekStart: projection.weekStart,
+    reasonCode: 'MANUAL_PAYROLL_ADDITION', paidWeekStart: null,
+  };
+  const reason = '관리자 기록';
+  const rpc = vi.fn().mockResolvedValue({
+    data: { entries: [{ ...entry, reason, privateNote: 'hidden', penaltyScore: 4, totalPenaltyScore: 8 }],
+      hasMore: false, lastEarnedOn: null, lastEarningId: null },
+    error: null,
+  });
+  const input = { weekStart: projection.weekStart, maidProfileId: maid.profileId, kind: 'adjustments' as const };
+  const backend = service(rpc);
+  expect((await backend.listEntries(maid, input)).entries).toEqual([entry]);
+  expect((await backend.listEntries(admin, input)).entries).toEqual([{ ...entry, reason }]);
+});

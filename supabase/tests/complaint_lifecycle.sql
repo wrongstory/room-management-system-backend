@@ -603,6 +603,40 @@ select is(pg_temp.manual_penalty(),(select value from complaint_results where la
   'retry preserves the initial receipt after a separate decision correction');
 select ok(not exists(select from private.command_executions where entity_id=pg_temp.manual_penalty_id()
   and response_payload ? 'reason'),'neither registration nor later appeal/correction receipts store the original reason');
+
+-- #721 Initial zero is a real, reviewable decision. Only corrections append
+-- new versions, and neither operation changes earnings or assignment state.
+create function pg_temp.feedback(score integer, request_hash text default repeat('7',64))
+returns jsonb language sql as $$
+  select public.create_manual_maid_penalty(pg_temp.pid(1),pg_temp.pid(901),pg_temp.pid(10),
+    score,'정리 순서 안내',0,'manual-feedback-zero',request_hash)
+$$;
+select throws_ok($$select pg_temp.feedback(-1)$$,'22023','INVALID_MANUAL_MAID_PENALTY','negative feedback is invalid');
+select throws_ok($$select pg_temp.feedback(11)$$,'22023','INVALID_MANUAL_MAID_PENALTY','feedback cannot exceed ten');
+select throws_ok($$select pg_temp.feedback(null)$$,'22023','INVALID_MANUAL_MAID_PENALTY','zero must be supplied explicitly');
+insert into complaint_results values('zero-feedback',pg_temp.feedback(0));
+select ok(value#>>'{currentDecision,penaltyScore}'='0' and value->>'status'='decided'
+  and value#>>'{currentDecision,reworkRequired}'='false' and value->>'reason'='정리 순서 안내',
+  'the first decision records zero without opening a rework task')
+from complaint_results where label='zero-feedback';
+select is(pg_temp.feedback(0),(select value from complaint_results where label='zero-feedback'),
+  'retrying a zero-score decision returns the original receipt');
+select throws_ok($$select pg_temp.feedback(1,repeat('8',64))$$,'23505','IDEMPOTENCY_KEY_REUSED',
+  'the original key cannot identify a different score');
+select is((select count(*) from public.complaint_cases where maid_profile_id=pg_temp.pid(10)
+  and manual_penalty_reason='정리 순서 안내'),1::bigint,'a retry never duplicates the feedback');
+select is((select count(*) from public.notifications where recipient_profile_id=pg_temp.pid(10)
+  and deep_link_entity_id in (pg_temp.manual_penalty_id(),
+    (select (value->>'id')::uuid from complaint_results where label='zero-feedback'))
+  and event_family='complaint.decided' and title='근무 피드백' and body='근무 피드백이 등록되었습니다.'),
+  2::bigint,'zero and nonzero decisions use identical score-free notification copy');
+select is(public.correct_complaint_decision(pg_temp.pid(1),(value->>'id')::uuid,2,'confirmed',10,false,
+  'manual-feedback-adjust',repeat('8',64))#>>'{currentDecision,penaltyScore}','10',
+  'an administrator can adjust an initial zero to the upper limit')
+from complaint_results where label='zero-feedback';
+select is((select array_agg(penalty_score order by decision_version) from public.complaint_decisions
+  where complaint_case_id=(select (value->>'id')::uuid from complaint_results where label='zero-feedback')),
+  array[0,10],'the original zero-score decision is preserved alongside its correction');
 select ok(not exists(select from public.cleaning_attempts where maid_profile_id=pg_temp.pid(10))
   and not exists(select from public.cleaning_assignments where maid_profile_id=pg_temp.pid(10))
   and not exists(select from public.earnings where maid_profile_id=pg_temp.pid(10))

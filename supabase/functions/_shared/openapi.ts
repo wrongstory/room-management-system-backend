@@ -5318,9 +5318,9 @@ export const openApiDocument = {
       post: {
         tags: ["Complaints"],
         operationId: "createManualMaidPenalty",
-        summary: "청소 이력과 독립된 메이드 벌점 등록",
+        summary: "청소 이력과 독립된 메이드 근무 피드백 등록",
         description:
-          "활성 업무 관리자가 활성 메이드에게 벌점 1~10점을 직접 기록합니다. 최초 판정·이력은 한 트랜잭션으로 작성합니다. 배정·재청소·수익·주급에는 영향이 없습니다.",
+          "활성 업무 관리자가 활성 메이드에게 사유와 정수 0~10점을 기록합니다. 0점은 벌점 없는 피드백입니다. 메이드에게 점수는 공개되지 않습니다. 최초 판정·이력은 한 트랜잭션으로 작성합니다. 배정·재청소·수익·주급에는 영향이 없습니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         parameters: [idempotencyHeader],
@@ -16335,7 +16335,6 @@ export const openApiDocument = {
           "decisionKind",
           "priorDecisionId",
           "finding",
-          "penaltyScore",
           "reworkRequired",
           "decidedAt",
         ],
@@ -16351,7 +16350,7 @@ export const openApiDocument = {
             minimum: 0,
             maximum: 10,
             description:
-              "평가 전용이며 payroll deduction side effect가 없습니다.",
+              "관리자에게만 제공하는 평가 점수입니다. 메이드의 목록·상세·응답·이력에서는 생략하며 급여(payroll)를 자동 차감하지 않습니다.",
           },
           reworkRequired: { type: "boolean" },
           decidedAt: { type: "string", format: "date-time" },
@@ -16943,7 +16942,7 @@ export const openApiDocument = {
         ],
         properties: {
           maidProfileId: { type: "string", format: "uuid" },
-          penaltyScore: { type: "integer", minimum: 1, maximum: 10 },
+          penaltyScore: { type: "integer", minimum: 0, maximum: 10 },
           reason: { type: "string", minLength: 1, maxLength: 500 },
           expectedVersion: { type: "integer", const: 0 },
         },
@@ -17458,7 +17457,11 @@ export const openApiDocument = {
           availableWeekStart: { type: "string", format: "date" },
           amount: { type: "integer" },
           reasonCode: { $ref: "#/components/schemas/PayrollAdjustmentReason" },
-          reason: { type: "string", description: "추가 급여 지급 사유" },
+          reason: {
+            type: "string",
+            description:
+              "관리자 전용 추가 급여 지급 사유. 메이드 본인 조회 시 생략합니다.",
+          },
           weekStart: {
             type: "string",
             format: "date",
