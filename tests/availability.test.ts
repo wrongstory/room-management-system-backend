@@ -1,4 +1,7 @@
+import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod';
+import { createAvailabilityRoutes } from '../src/modules/availability/availability.routes.js';
 import { createClient } from '@supabase/supabase-js';
 import type { Actor } from '../src/domain/actor.js';
 import type { SupabaseClients } from '../src/lib/supabase.js';
@@ -33,6 +36,53 @@ function clients(): SupabaseClients {
     forAccessToken: vi.fn()
   } as unknown as SupabaseClients;
 }
+
+describe('availability request reason', () => {
+  it('defaults an omitted reason only on the maid request and keeps decision reasons required', async () => {
+    const app = Fastify();
+    const db = clients();
+    const rpc = vi.fn((_name: string, args: Record<string, unknown>) => ({
+      data: { reason_code: args.p_reason_code }, error: null
+    }));
+    Object.assign(db.admin, { rpc });
+    app.decorateRequest('actor');
+    app.decorate('authenticate', async req => { req.actor = maidActor; });
+    app.decorate('requirePasswordChanged', async () => {});
+    app.decorate('requireAdmin', async req => { req.actor = adminActor; });
+    app.setErrorHandler((error, _req, reply) => reply.code(error instanceof ZodError ? 400 : 500).send({}));
+    await app.register(createAvailabilityRoutes(new SupabaseAvailabilityService(db)), { prefix: '/v1/availability' });
+    const url = '/v1/availability/change-requests';
+    const headers = { 'idempotency-key': 'availability-default-1' };
+    const payload = { weekStart: '2026-08-31', requestedAvailableDates: ['2026-09-01'], expectedVersion: 0 };
+    const post = (fields: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url, headers, payload: { ...payload, ...fields } });
+    try {
+      const response = await post({});
+      expect(response.statusCode).toBe(201);
+      expect(response.json().changeRequest.reasonCode).toBe('WORK_SCHEDULE');
+      expect((await post({ reasonCode: 'WORK_SCHEDULE' })).statusCode).toBe(201);
+      expect(rpc.mock.calls[0]).toEqual(rpc.mock.calls[1]);
+      expect((await post({ reasonCode: ' PERSONAL_SCHEDULE ' })).json().changeRequest.reasonCode)
+        .toBe('PERSONAL_SCHEDULE');
+      for (const reasonCode of [null, false, 1, '', '   ', 'a', 'NO SPACE', 'X'.repeat(81)]) {
+        expect((await post({ reasonCode })).statusCode).toBe(400);
+      }
+      expect((await post({ reason: 'unsupported' })).statusCode).toBe(400);
+      expect((await post({ expectedVersion: undefined })).statusCode).toBe(400);
+      expect((await app.inject({
+        method: 'POST', url: `${url}/40000000-0000-4000-8000-000000000001/decision`,
+        headers, payload: { decision: 'approved', expectedVersion: 0 }
+      })).statusCode).toBe(400);
+      expect(rpc).toHaveBeenCalledTimes(3);
+      const schemas = openApiDocument.components.schemas;
+      expect(schemas.AvailabilityChangeRequestInput.required).toEqual(['weekStart', 'requestedAvailableDates', 'expectedVersion']);
+      expect(schemas.AvailabilityChangeRequestInput.properties.reasonCode.default).toBe('WORK_SCHEDULE');
+      expect(schemas.AvailabilityDecisionRequest.required).toContain('reasonCode');
+    } finally {
+      await app.close();
+    }
+  });
+});
 
 describe('availability service authorization and errors', () => {
   it('maps stale and idempotency database contracts to HTTP conflicts', () => {

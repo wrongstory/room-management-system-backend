@@ -13237,7 +13237,6 @@ export const openApiDocument = {
         required: [
           "weekStart",
           "requestedAvailableDates",
-          "reasonCode",
           "expectedVersion",
         ],
         properties: {
@@ -13251,6 +13250,9 @@ export const openApiDocument = {
           reasonCode: {
             type: "string",
             pattern: "^[A-Z0-9_]{2,80}$",
+            default: "WORK_SCHEDULE",
+            description:
+              "생략 시 WORK_SCHEDULE로 접수합니다. 빈 문자열과 null은 허용하지 않습니다.",
           },
           expectedVersion: { type: "integer", minimum: 0 },
         },

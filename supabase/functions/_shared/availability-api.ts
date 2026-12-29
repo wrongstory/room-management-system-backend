@@ -574,7 +574,9 @@ export async function requestAvailabilityChange(
         body.requestedAvailableDates,
         "requestedAvailableDates",
       ),
-      p_reason_code: reasonCodeValue(body.reasonCode),
+      p_reason_code: Object.hasOwn(body, "reasonCode")
+        ? reasonCodeValue(body.reasonCode)
+        : "WORK_SCHEDULE",
       p_expected_version: integerValue(
         body.expectedVersion,
         "expectedVersion",
