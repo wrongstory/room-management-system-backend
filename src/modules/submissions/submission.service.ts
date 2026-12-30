@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Actor } from '../../domain/actor.js';
 import { AppError } from '../../lib/app-error.js';
 import type { SupabaseClients } from '../../lib/supabase.js';
+import { historyCommand, historyCommandErrors, historyMetadata, historyResult, type HistoryAction } from './history-commands.js';
 import {
   INSPECTION_PAGE_DEFAULT,
   InspectionCursorCodec,
@@ -29,6 +30,7 @@ export function submissionDatabaseError(error: { message?: string } | null): App
     return new AppError(409, code, '반려가 저장되지 않았습니다. 문의 번호를 운영 담당자에게 알려 주세요.');
   }
   const status: Record<string, number> = {
+    ...historyCommandErrors,
     ROOM_ISSUE_REPORT_ACCESS_REQUIRED: 403, INVALID_ROOM_ISSUE_REPORT: 400, ROOM_ISSUE_EVIDENCE_INVALID: 409,
     MAID_REQUIRED: 403, ADMIN_REQUIRED: 403, CAPABILITY_ACCESS_REQUIRED: 403, SUBMISSION_ACCESS_REQUIRED: 403, BOMB_REPORT_ACCESS_REQUIRED: 403,
     SESSION_REVOKED: 401,
@@ -61,6 +63,7 @@ export interface InspectionListPage {
 }
 
 export interface SubmissionService {
+  historyCommand(actor: Actor, action: HistoryAction, submissionId: string, body: unknown, idempotencyKey: string): Promise<unknown>;
   reportIssue(actor: SubmissionActor, attemptId: string, evidencePhotoIds: string[], memo: string, idempotencyKey: string): Promise<unknown>;
   reportBomb(actor: SubmissionActor, attemptId: string, evidencePhotoIds: string[], memo: string, idempotencyKey: string): Promise<unknown>;
   create(actor: SubmissionActor, attemptId: string, clientSubmissionId: string, expectedRevision: number, candleCount: number, idempotencyKey: string): Promise<unknown>;
@@ -93,6 +96,7 @@ export class SupabaseSubmissionService implements SubmissionService {
       'photoCount', 'candleCount', 'bombReportId', 'bombDecision', 'inspectionDecision', 'inspectionReasonCode', 'decidedAt',
       ...(includeInspectionReason ? ['inspectionReasonText'] : [])
     ]);
+    Object.assign(row, historyMetadata(value as Record<string, unknown>, () => submissionDatabaseError(null)));
     if (includeBombDetail && value && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, 'bombReport')) {
       row.bombReport = this.project((value as Record<string, unknown>).bombReport, [
         'id', 'attemptId', 'memo', 'evidenceCount', 'evidencePhotoIds', 'reportedAt'
@@ -146,7 +150,7 @@ export class SupabaseSubmissionService implements SubmissionService {
       catch { throw new AppError(401, 'INVALID_ACCESS_TOKEN', '로그인이 필요합니다.'); }
     }
     if (typeof sessionId !== 'string' || !uuidPattern.test(sessionId)) throw new AppError(401, 'INVALID_ACCESS_TOKEN', '로그인이 필요합니다.');
-    return this.submissionProjection(await this.rpc('create_cleaning_submission_with_session', { p_actor_profile_id: actor.profileId, p_session_id: sessionId, p_attempt_id: attemptId, p_client_submission_id: clientSubmissionId, p_expected_revision: expectedRevision, p_candle_count: candleCount, p_idempotency_key: key, p_request_hash: requestHash(input) }));
+    return this.submissionProjection(await this.rpc('complete_cleaning_submission_with_session', { p_actor_profile_id: actor.profileId, p_session_id: sessionId, p_attempt_id: attemptId, p_client_submission_id: clientSubmissionId, p_expected_revision: expectedRevision, p_candle_count: candleCount, p_idempotency_key: key, p_request_hash: requestHash(input) }));
   }
   async list(actor: SubmissionActor, attemptId?: string) {
     const value = await this.rpc('list_cleaning_submissions', { p_actor_profile_id: actor.profileId, p_attempt_id: attemptId ?? null, p_pending_only: attemptId === undefined });
@@ -156,22 +160,35 @@ export class SupabaseSubmissionService implements SubmissionService {
       includeInspectionReason: attemptId !== undefined
     }));
   }
-  async listPending(actor: SubmissionActor, input: InspectionListInput): Promise<InspectionListPage> {
-    if (actor.role !== 'admin') throw submissionDatabaseError({ message: 'ADMIN_REQUIRED' });
-    const scope = inspectionCursorScope(actor);
-    const after = input.cursor ? this.cursor.decode(input.cursor, scope) : null;
+  private activeSession(actor: SubmissionActor): string {
     const token = actor.accessToken;
-    let sessionId: string;
     try {
       const encoded = token?.split('.')[1];
       const value = encoded
         ? (JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as { session_id?: unknown }).session_id
         : null;
       if (typeof value !== 'string' || !uuidPattern.test(value)) throw new Error('invalid session');
-      sessionId = value.toLowerCase();
+      return value.toLowerCase();
     } catch {
       throw new AppError(401, 'INVALID_ACCESS_TOKEN', '로그인이 필요합니다.');
     }
+  }
+  async historyCommand(actor: Actor, action: HistoryAction, submissionId: string, body: unknown, key: string) {
+    if (actor.mustChangePassword) throw submissionDatabaseError({ message: 'PASSWORD_CHANGE_REQUIRED' });
+    if (action === 'revisions' && actor.role !== 'maid') throw submissionDatabaseError({ message: 'MAID_REQUIRED' });
+    if (action === 'pay-adjustments' && actor.role !== 'admin') throw submissionDatabaseError({ message: 'ADMIN_REQUIRED' });
+    const command = historyCommand(action, body, (status, code, message) => new AppError(status, code, message));
+    const args = { p_actor_profile_id: actor.profileId, p_submission_id: submissionId, ...command.args };
+    const result = await this.rpc(command.rpc, {
+      ...args, p_session_id: this.activeSession(actor), p_idempotency_key: key, p_request_hash: requestHash(args)
+    });
+    return historyResult(action, submissionId, result, () => submissionDatabaseError(null));
+  }
+  async listPending(actor: SubmissionActor, input: InspectionListInput): Promise<InspectionListPage> {
+    if (actor.role !== 'admin') throw submissionDatabaseError({ message: 'ADMIN_REQUIRED' });
+    const scope = inspectionCursorScope(actor);
+    const after = input.cursor ? this.cursor.decode(input.cursor, scope) : null;
+    const sessionId = this.activeSession(actor);
     const page = this.project(await this.rpc('list_cleaning_inspections_page', {
       p_actor_profile_id: actor.profileId,
       p_session_id: sessionId,

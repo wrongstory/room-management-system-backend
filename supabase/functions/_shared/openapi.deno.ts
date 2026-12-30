@@ -6,7 +6,7 @@ import {
   roomReadinessActions,
 } from "../../../src/modules/rooms/room-field-readiness-contract.ts";
 
-Deno.test("served OpenAPI publishes independent field readiness, actual-arrival provenance and all 413 public errors", async () => {
+Deno.test("served OpenAPI publishes independent field readiness, actual-arrival provenance and all 431 public errors", async () => {
   const document = await openApiResponse({}).json() as typeof openApiDocument;
   const schemas = document.components.schemas;
   const read = document.paths["/v1/rooms/{roomId}/readiness-resolution"].get;
@@ -94,13 +94,15 @@ Deno.test("served OpenAPI publishes independent field readiness, actual-arrival 
   );
   const errors = schemas.ErrorCode.enum;
   assert(
-    errors.length === 413 && new Set(errors).size === 413 &&
+    errors.length === 431 && new Set(errors).size === 431 &&
       errors.includes("RESERVATION_EXTENSION_REPLAN_REQUIRED") &&
       errors.includes("CHECKOUT_INCIDENT_OPEN") &&
+      errors.includes("CLEANING_PAY_STALE") &&
+      errors.includes("CLEANING_REVISION_CLOSED") &&
       errors.includes("ROOM_FIXED_MEMO_INVALID") &&
       errors.includes("ROOM_FIXED_MEMO_FORBIDDEN") &&
       errors.includes("ROOM_FIXED_MEMO_RESPONSE_INVALID"),
-    "413 distinct served errors including fixed memo batch reads",
+    "431 distinct errors including fixed memo reads and submission changes",
   );
   for (const [code] of roomFieldReadinessErrors) {
     assert(
@@ -572,13 +574,13 @@ Deno.test("photo OpenAPI collection operations retain raw body boundary, CAS and
     "limited cannot read original ID",
   );
   assert(
-    Object.keys(document.paths).length === 184 &&
+    Object.keys(document.paths).length === 186 &&
       Object.values(document.paths).flatMap((item) =>
           Object.keys(item).filter((method) =>
             ["get", "post", "put", "patch", "delete"].includes(method)
           )
-        ).length === 200,
-    "combined candidate source contract 184/200",
+        ).length === 202,
+    "combined candidate source contract 186/202",
   );
 });
 
