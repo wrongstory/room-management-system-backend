@@ -23,6 +23,16 @@ describe('#716 completed cleaning contract', () => {
     expect(fixture).toContain('pg_temp.check_cleaning_revision(');
   });
 
+  it('declares revision media volatility and the UUID set explicitly for strict lint', () => {
+    const media = sql.split('create function private.cleaning_revision_media(p_changes jsonb)')[1]
+      .split('end $$;')[0];
+    // jsonb_build_object is STABLE. The empty set must not rely on a text assignment cast.
+    expect(media).toMatch(/language plpgsql stable set search_path=''/);
+    expect(media).toMatch(/seen uuid\[\]\s*:=\s*array\[\]::uuid\[\]/);
+    expect(media).toContain('if photo_id=any(seen) then');
+    expect(media).toContain('seen:=array_append(seen,photo_id)');
+  });
+
   it('keeps originals immutable and exposes only the four service commands/queries', () => {
     for (const name of tables) {
       expect(sql).toContain('alter table private.' + name + ' enable row level security');
