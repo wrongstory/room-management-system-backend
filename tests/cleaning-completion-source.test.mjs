@@ -23,6 +23,19 @@ describe('#716 completed cleaning contract', () => {
     expect(fixture).toContain('pg_temp.check_cleaning_revision(');
   });
 
+  it('keeps the list retention projection for original and revised photos separate from expiry checks', () => {
+    const history = load('migrations/20260919140724_cleaning_history_projection.sql');
+    const search = sql.match(/create function public\.search_cleaning_history\([\s\S]*?\n\$\$;/)[0];
+    const projection = source => source.match(/count\(\*\)::integer as photo_count[\s\S]*?end as expires_at/)[0];
+    // #363 pinned the legacy fallback to one statement clock. Retention-v2 has its own stored status.
+    expect(search).toContain('v_as_of timestamptz := statement_timestamp()');
+    expect(projection(search)).toBe(projection(history).replaceAll('clock_timestamp()', 'v_as_of'));
+    expect(search).toContain('where original.submission_id=s.id and latest.revision is null');
+    expect(search).toContain('where changed.submission_id=s.id and changed.revision=latest.revision');
+    expect(sql).toContain("when r.expires_at<=statement_timestamp() then 'expired'");
+    expect(sql).toContain("when ret.expires_at<=clock_timestamp() then 'expired'");
+  });
+
   it('declares revision media volatility and the UUID set explicitly for strict lint', () => {
     const media = sql.split('create function private.cleaning_revision_media(p_changes jsonb)')[1]
       .split('end $$;')[0];

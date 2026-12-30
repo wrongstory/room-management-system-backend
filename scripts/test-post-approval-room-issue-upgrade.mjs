@@ -519,7 +519,7 @@ export function validatePostApprovalUpgradeSource(manifest, entries) {
   }
   if (validated.length >= 190) {
     assert.equal(validated[189].file, '20261220081639_cleaning_history_search.sql');
-    assert.equal(validated[189].sha256, '155cb710bbb92019f4c64e1a6cf6d5507536c1df006ccc61753e0ca901610b5b',
+    assert.equal(validated[189].sha256, 'bb01721bc74c5c707525320ba023b38f981f06791e67924b3cd32338464e6d04',
       'Only the reviewed cleaning_history_search migration is permitted');
   }
   if (validated.length >= 191) {

@@ -30,6 +30,10 @@
 - 실제 현장 완료일의 한국 날짜로 양 끝 포함 31일까지 조회한다. 기존 `date` 단독은 해당일로
   끝나는 7일이다. `roomTypeCode`, `maidProfileId`, `query`도 함께 쓸 수 있다.
   조회 조건을 바꾸면 커서를 버린다. 메이드는 본인 수행 이력만 조회한다.
+- 사진 보관 기록이 있는 경우 목록의 `mediaAvailability`는 저장 상태다.
+  삭제 처리 전에는 `available`이어도 `expiresAt`이 지났을 수 있다. 이 값만으로
+  열람을 허용하지 않는다. 상세에서는 만료 시각부터 `expired`로 표시하며 원본·미리보기
+  조회 시 서버가 권한과 만료를 다시 확인한다. 만료 시각이 `null`이면 임의로 기한을 계산하지 않는다.
 - `GET /v1/cleaning-history/{submissionId}`의 `submission`이 최신 수정본이다.
   기존 수행·검수 API는 원 제출 증빙을 유지한다. 수정 후에는 청소 이력 상세와 목록을 새로 읽는다.
   `version`과 `currentRevision`은 원 제출 흐름에 사용하며 당일 수정 차수는 `completion.revision`이다.
