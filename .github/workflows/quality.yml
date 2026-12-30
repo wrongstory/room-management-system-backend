@@ -77,6 +77,10 @@ jobs:
           RMS_FINAL_DB_GATE_MODE: ${{ steps.db_gate.outputs.mode }}
           RMS_FINAL_DB_INPUT_SHA256: ${{ steps.db_gate.outputs.fingerprint }}
         run: node scripts/test-migration-baseline-checkpoint.mjs
+      - name: Compare 188 and 189 room reads on the same 121 synthetic rooms
+        if: steps.db_gate.outputs.full == 'true' && github.head_ref == 'release/v1.0.24'
+        timeout-minutes: 6
+        run: node scripts/benchmark-room-readiness.mjs
       - name: Exercise installed reset catalog and synthetic photo HOLD graph (#396)
         if: steps.db_gate.outputs.full == 'true'
         timeout-minutes: 1

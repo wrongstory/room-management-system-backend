@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
+import { applyEdits, benchmarkSql, summarize } from '../scripts/benchmark-room-readiness.mjs';
 
 const require = createRequire(import.meta.url);
 const read = file => readFileSync(`supabase/migrations/${file}.sql`, 'utf8').replaceAll('\r\n', '\n');
@@ -17,27 +18,33 @@ const fieldCore = 'private.room_field_readiness_evidence_from_state';
 const reasonCore = 'private.room_readiness_reasons_with_cleanliness';
 const body = (source, name) => source.split(`function ${name}(`)[1].split('$$')[1];
 
-// Replay only the literal source substitutions used by 183 and 185. Compare
-// LF-normalized prosrc bytes, including the first and last newline.
-function applyEdits(previous, migration, name, count) {
-  const fragment = migration.split(`pg_get_functiondef('${name}(`)[1]
-    .split('execute replace(definition,needle,replacement);')[0];
-  const edits = [...fragment.matchAll(/needle:=(E?'(?:''|[^'])*');\s*replacement:=((?:needle\|\|)?E?'(?:''|[^'])*'(?:\|\|needle)?);/g)];
-  expect(edits).toHaveLength(count);
-  const literal = value => value.slice(value.startsWith('E') ? 2 : 1, -1).replaceAll("''", "'").replaceAll('\\n', '\n');
-  let result = previous;
-  for (const [, search, replacement] of edits) {
-    const needle = literal(search);
-    const parts = replacement.split('||needle').join('').replace(/^needle\|\|/, '');
-    const next = (replacement.startsWith('needle||') ? needle : '') +
-      literal(parts) + (replacement.endsWith('||needle') ? needle : '');
-    expect(result.split(needle)).toHaveLength(2);
-    result = result.replace(needle, () => next);
-  }
-  return result;
-}
-
 describe('#713 room board read-only source contract', () => {
+  it.each([15, 17])('parses the rollback-only 121-room comparison with PG %i', async version => {
+    const { parse } = require(`@pgsql/parser/v${version}`);
+    const comparison = benchmarkSql();
+    const { stmts } = await parse(comparison);
+    expect(stmts.at(0).stmt.TransactionStmt.kind).toBe('TRANS_STMT_BEGIN');
+    expect(stmts.at(-1).stmt.TransactionStmt.kind).toBe('TRANS_STMT_ROLLBACK');
+    const routines = stmts.map(item => item.stmt.CreateFunctionStmt).filter(Boolean);
+    expect(routines.map(fn => fn.funcname[0].String.sval)).toEqual(Array(4).fill('pg_temp'));
+    expect(comparison).not.toContain('private.room_field_readiness_confirmed(');
+    expect(comparison).toContain('from pg_temp.before_room_field_readiness_evidence(');
+    expect(comparison).toContain('previous_result is distinct from current_result');
+    expect(comparison).toContain('for sample in -4..50 loop');
+    expect(comparison).not.toMatch(/\b(?:commit;|reset|truncate|drop function|alter function)\b/i);
+    expect(readFileSync('.github/workflows/quality.yml','utf8')).toContain(
+      "steps.db_gate.outputs.full == 'true' && github.head_ref == 'release/v1.0.24'");
+  });
+
+  it('only reports complete pairs of aggregate timings', () => {
+    const rows = ['list188','list189','detail188','detail189'].map(variant =>
+      ({ variant, samples: 50, median: 1.2, p95: 2.4 }));
+    expect(summarize(JSON.stringify(rows.map(row => ({ ...row, extra: 'not for logs' }))))).toEqual(rows);
+    for (const invalid of [{samples:49},{p95:1},{median:null},{variant:'detail188'}]) {
+      expect(() => summarize(JSON.stringify([{...rows[0],...invalid}, ...rows.slice(1)]))).toThrow();
+    }
+  });
+
   it.each([15, 17])('only replaces three reviewed entry bodies and adds two private helpers (PG %i)', async version => {
     const { parse } = require(`@pgsql/parser/v${version}`);
     const { stmts } = await parse(sql);
