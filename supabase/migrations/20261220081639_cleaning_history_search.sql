@@ -205,9 +205,9 @@ create trigger zzz_cleaning_revision_upload after insert on private.photo_upload
 -- across different reports; never infer a photo's category from client input.
 create function private.cleaning_revision_media(p_changes jsonb)
 returns table(photo_id uuid,slot_key text,display_order integer)
-language plpgsql immutable set search_path='' as $$
+language plpgsql stable set search_path='' as $$
 declare item jsonb; evidence jsonb; slot text; position_no integer:=0;
-  seen uuid[]:='{}'; issue_count integer:=0;
+  seen uuid[]:=array[]::uuid[]; issue_count integer:=0;
 begin
   if jsonb_typeof(p_changes) is distinct from 'object'
     or jsonb_typeof(p_changes->'photoIds') is distinct from 'array'
