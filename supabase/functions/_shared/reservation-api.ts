@@ -1,5 +1,6 @@
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import { recordSensitiveReservationRead } from "./activity-api.ts";
+import { reservationScheduleConflict } from "../../../src/modules/reservations/reservation-schedule-conflicts.ts";
 import { parseReservationTransitionReview } from "../../../src/modules/reservations/reservation-transition-review.ts";
 import type {
   EdgeActor,
@@ -752,6 +753,8 @@ export function reservationDatabaseError(
   roomMoveCommand = false,
 ): EdgeError {
   const message = error?.message ?? "";
+  const schedule = reservationScheduleConflict(message);
+  if (schedule) return new EdgeError(409, schedule[0], schedule[1]);
   if (message.includes("CLEANING_DUE_REPLAN_REQUIRED")) {
     return new EdgeError(
       409,

@@ -55,7 +55,7 @@ const create = z.union([
 ]);
 const manualPenalty = z.strictObject({
   maidProfileId: uuid,
-  penaltyScore: z.int().min(1).max(10),
+  penaltyScore: z.int().min(0).max(10),
   reason: z.preprocess(normalizeReasonText, z.string()),
   expectedVersion: z.literal(0),
 });

@@ -91,6 +91,39 @@ describe('reservation privacy and idempotency', () => {
     })).rejects.toMatchObject({ statusCode: 409, code, message });
   });
 
+  it.each([
+    ['CHECKED_OUT_RESERVATION_IMMUTABLE', '자동 퇴실'],
+    ['RESERVATION_EXTENSION_ACCESS_CONFLICT', '청소 진행 상태와 출입 권한'],
+    ['RESERVATION_EXTENSION_REPLAN_REQUIRED', '기존 청소 배정'],
+    ['CHECKOUT_INCIDENT_OPEN', '미퇴실 신고'],
+    ['OCCUPIED_RESERVATION_SCHEDULE_LOCKED', '기존 입실 시각'],
+    ['MANUAL_CHECKOUT_REQUIRED', '수동 퇴실']
+  ])('maps schedule conflict %s without returning raw SQL details', async (code, guidance) => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: null, error: { code: code === 'CHECKOUT_INCIDENT_OPEN' ? '55000' : '23514',
+        message: `${code}: private database detail`, details: commandResult.id }
+    });
+    const service = new SupabaseReservationService(
+      { admin: { rpc } } as unknown as SupabaseClients, piiKey, 'test-v1', guestNamePepper
+    );
+    await expect(service.change(actor, {
+      reservationId: commandResult.id,
+      roomId: commandResult.room_id,
+      reservationType: 'standard',
+      checkInAt: commandResult.check_in_at,
+      checkOutAt: commandResult.check_out_at,
+      guestCount: 2,
+      expectedVersion: 1,
+      reasonCode: 'SCHEDULE_CHANGED',
+      idempotencyKey: 'schedule-conflict-test'
+    })).rejects.toMatchObject({
+      statusCode: 409, code, conflict: undefined,
+      message: expect.stringContaining(guidance)
+    });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('change_reservation_v2', expect.any(Object));
+  });
+
   it('explains cleaning replan conflict without leaking the database error', async () => {
     const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'CLEANING_DUE_REPLAN_REQUIRED: private database detail' } });
     const service = new SupabaseReservationService({ admin: { rpc } } as unknown as SupabaseClients, piiKey, '1', guestNamePepper);
@@ -696,8 +729,11 @@ describe('reservation privacy and idempotency', () => {
   it.each([
     ['STANDARD_RESERVATION_REQUIRES_END', 400],
     ['RESERVATION_TYPE_IMMUTABLE', 409],
-    ['RESERVATION_END_IMMUTABLE', 409]
-  ])('maps long-stay contract error %s to its stable status', async (message, statusCode) => {
+    ['RESERVATION_END_IMMUTABLE', 409],
+    ['SCHEDULE_LOCKED', 409],
+    ['CONFLICT', 409],
+    ['RESERVATION_OVERLAP', 409]
+  ])('maps existing reservation change error %s to its stable status', async (message, statusCode) => {
     const rpc = vi.fn(async () => ({ data: null, error: { code: '23514', message } }));
     const clients = {
       admin: { rpc }, publicClient: {}, forAccessToken: vi.fn()

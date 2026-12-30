@@ -773,7 +773,10 @@ function lateEarningProjection(value: unknown): Record<string, unknown> {
   };
 }
 
-function adjustmentProjection(value: unknown): Record<string, unknown> {
+function adjustmentProjection(
+  value: unknown,
+  role: EdgeActor["role"],
+): Record<string, unknown> {
   const item = object(value);
   const reasonCode = text(item.reasonCode);
   if (
@@ -792,14 +795,14 @@ function adjustmentProjection(value: unknown): Record<string, unknown> {
     item.currency !== undefined &&
     (item.rootEarningId === undefined) === (item.manualAdditionId === undefined)
   ) throw payrollDatabaseError(null);
-  return {
+  const entry = {
     adjustmentId: projectedUuid(item.adjustmentId),
     availableWeekStart: projectedDate(item.availableWeekStart),
     amount: signedInteger(item.amount),
     reasonCode,
     ...(reasonCode === "MANUAL_PAYROLL_ADDITION"
       ? {
-        reason: text(item.reason),
+        ...(role === "admin" ? { reason: text(item.reason) } : {}),
         weekStart: projectedDate(item.weekStart),
         paidWeekStart: item.paidWeekStart === null
           ? null
@@ -809,6 +812,10 @@ function adjustmentProjection(value: unknown): Record<string, unknown> {
     alreadyClaimed: item.alreadyClaimed === undefined
       ? false
       : boolean(item.alreadyClaimed),
+  };
+  if (role !== "admin") return entry;
+  return {
+    ...entry,
     ...(item.maidProfileId === undefined
       ? {}
       : { maidProfileId: projectedUuid(item.maidProfileId) }),
@@ -929,7 +936,7 @@ export async function listPayrollEntries(
       ? itemProjection
       : input.kind === "lateEarnings"
       ? lateEarningProjection
-      : adjustmentProjection,
+      : (row: unknown) => adjustmentProjection(row, actor.role),
   );
   const hasMore = boolean(page.hasMore);
   const lastEarnedOn = nullableDate(page.lastEarnedOn);
@@ -1117,7 +1124,7 @@ export async function correctPayrollAdjustment(
     p_request_hash: await requestHash(fingerprint),
   });
   if (error || !data) throw payrollDatabaseError(error);
-  return adjustmentProjection(data);
+  return adjustmentProjection(data, actor.role);
 }
 
 export async function reversePayrollSource(
@@ -1143,7 +1150,7 @@ export async function reversePayrollSource(
     p_request_hash: await requestHash(fingerprint),
   });
   if (error || !data) throw payrollDatabaseError(error);
-  return adjustmentProjection(data);
+  return adjustmentProjection(data, actor.role);
 }
 
 export async function carryForwardPayroll(
@@ -1212,7 +1219,7 @@ export async function carryLatePayrollEarning(
     },
   );
   if (error || !data) throw payrollDatabaseError(error);
-  return adjustmentProjection(data);
+  return adjustmentProjection(data, actor.role);
 }
 
 function paymentResultProjection(value: unknown): Record<string, unknown> {

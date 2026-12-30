@@ -33,10 +33,10 @@ const submitSchema = z.object({
   availableDates: availableDatesSchema,
   expectedVersion: z.int().min(0)
 });
-const requestChangeSchema = z.object({
+const requestChangeSchema = z.strictObject({
   weekStart: dateSchema,
   requestedAvailableDates: availableDatesSchema,
-  reasonCode: reasonCodeSchema,
+  reasonCode: reasonCodeSchema.default('WORK_SCHEDULE'),
   expectedVersion: z.int().min(0)
 });
 const decisionParamsSchema = z.object({ requestId: z.uuid() });

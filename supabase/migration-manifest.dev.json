@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 191,
+  "totalCount": 196,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 113,
+    "count": 118,
     "first": "assignment_unavailability_reassignment",
-    "head": "room_live_read_efficiency"
+    "head": "allow_zero_feedback"
   },
-  "head": "room_live_read_efficiency",
+  "head": "allow_zero_feedback",
   "migrations": [
     {
       "order": 1,
@@ -968,6 +968,31 @@
       "order": 191,
       "name": "room_live_read_efficiency",
       "sha256": "ebe842fedb8bf31f9b987a11e3eb9b3d507f0f4e4d8482128bdb97996662ba1f"
+    },
+    {
+      "order": 192,
+      "name": "admin_no_show_cancellation",
+      "sha256": "195fc35f16e62e3fa6ba413067258a2372b334b74e730cbbb0b2425e9119131d"
+    },
+    {
+      "order": 193,
+      "name": "assignment_request_during_cleaning",
+      "sha256": "1eac8199ddce589129481a1699f992fa72281afa596aed7465d97e5534d34e7b"
+    },
+    {
+      "order": 194,
+      "name": "restrict_maid_private_columns",
+      "sha256": "b3926fcd6ad9a06326e3727e0e392be62ea9fd2783e34a0cf48a66396b6bdcbb"
+    },
+    {
+      "order": 195,
+      "name": "preserve_unstarted_extension_assignment",
+      "sha256": "812e5cdc4a3c9a43c9e858ef1c27c6a9b61237a1b925aba6be44bc603e27624a"
+    },
+    {
+      "order": 196,
+      "name": "allow_zero_feedback",
+      "sha256": "87925d9d57bbf55a5bc2ff4a2087fb9466ed1ec52ae2f9f7cee5acbee58b970f"
     }
   ]
 }

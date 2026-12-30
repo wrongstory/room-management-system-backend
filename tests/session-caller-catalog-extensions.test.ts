@@ -183,7 +183,7 @@ describe('#389/#336 immutable source and bounded approved catalog declarations',
       'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)',
       ...addedAdminSignatures,
     ];
-    expect(sql).toContain(`else 'private.assert_attempt_actor_session_fresh(' end)=case\n      when e.signature='${completion}' then 5\n      when e.signature in (${threeFreshChecks.map((signature) => `'${signature}'`).join(',\n        ')}) then 3\n      when e.signature in (`);
+    expect(sql).toContain(`else 'private.assert_attempt_actor_session_fresh(' end)=case\n      when e.signature='${completion}' then 5\n      when e.signature='public.cancel_no_show_cleaning_assignment(uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text)' then 4\n      when e.signature in (${threeFreshChecks.map((signature) => `'${signature}'`).join(',\n        ')}) then 3\n      when e.signature in (`);
     expect(sql).toContain("where e.qualified_name in ('public.complete_cleaning_submission_with_session','public.adjust_cleaning_submission_pay')");
     expect(sql).toContain("and (to_regprocedure(e.signature) is null) <> (to_regclass('private.submission_completions') is null)");
     for (const signature of [completion, ...addedAdminSignatures]) {

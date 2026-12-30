@@ -1749,5 +1749,20 @@
     "hashArgs": {},
     "keyArgument": "p_idempotency_key",
     "sqlExtension": "INSPECTION_RECLEAN_RECOVERY"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/assignments/{cleaningTargetId}/cancel-no-show",
+    "routeId": "cancelNoShowCleaningAssignment",
+    "kind": "BUSINESS_WRITE",
+    "authority": "ACTIVE_SESSION",
+    "rpc": "cancel_no_show_cleaning_assignment",
+    "commandName": "assignment.cancel_no_show",
+    "rpcAliases": [],
+    "bindings": {},
+    "hashMode": "CALLER",
+    "hashArgs": {},
+    "keyArgument": "p_idempotency_key",
+    "sqlExtension": "ASSIGNMENT_CANCEL_NO_SHOW_720"
   }
 ]

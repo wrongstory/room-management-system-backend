@@ -1404,3 +1404,47 @@ Deno.test("payroll projection fails closed on malformed UUID, date and ISO times
     }
   }
 });
+
+Deno.test("manual payroll adjustment text is private to administrators", async () => {
+  const row = {
+    adjustmentId: bookSessionId,
+    amount: 700,
+    availableWeekStart: "2026-08-24",
+    weekStart: "2026-08-24",
+    paidWeekStart: null,
+    reasonCode: "MANUAL_PAYROLL_ADDITION",
+    alreadyClaimed: false,
+    reason: "관리자 지급 기록",
+    privateNote: "hidden",
+    cumulativePenaltyScore: 9,
+  };
+  for (const actor of [admin, maid]) {
+    const response = await listPayrollEntries(
+      new Request(
+        `http://localhost/v1/payroll/entries?weekStart=2026-08-24&maidProfileId=${maid.profileId}&kind=adjustments`,
+      ),
+      clients([], {
+        entries: [row],
+        hasMore: false,
+        lastEarnedOn: null,
+        lastEarningId: null,
+      }),
+      actor,
+    );
+    const [entry] = response.entries as Record<string, unknown>[];
+    assert(
+      entry.amount === 700 && entry.weekStart === row.weekStart,
+      "same amount and week",
+    );
+    assert(
+      actor.role === "admin"
+        ? entry.reason === row.reason
+        : !Object.hasOwn(entry, "reason"),
+      "private text",
+    );
+    assert(
+      !/privateNote|penaltyScore/i.test(JSON.stringify(response)),
+      "strict fields",
+    );
+  }
+});

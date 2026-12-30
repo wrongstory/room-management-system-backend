@@ -82,6 +82,9 @@ insert into limited_session_caller_extensions values
 insert into limited_session_caller_extensions values
   ('public.get_room_readiness_resolution(uuid,uuid,uuid)','public.get_room_readiness_resolution','fresh','v','service-only'),
   ('public.confirm_room_field_readiness(uuid,uuid,uuid,bigint,boolean,text,text)','public.confirm_room_field_readiness','fresh','v','service-only');
+-- #720 checks the live administrator session before and after waiting.
+insert into limited_session_caller_extensions values
+  ('public.cancel_no_show_cleaning_assignment(uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text)','public.cancel_no_show_cleaning_assignment','fresh','v','service-only');
 -- 177/178 add these exact service-only administrator writes.
 insert into limited_session_caller_extensions values
   ('public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)','public.resolve_inspection_reclean_recovery','fresh','v','service-only'),
@@ -136,6 +139,7 @@ select ok(coalesce((select p.prokind='f' and l.lanname='plpgsql' and p.provolati
     /length(case when e.helper_kind='snapshot' then 'private.assert_attempt_actor_session('
       else 'private.assert_attempt_actor_session_fresh(' end)=case
       when e.signature='public.complete_cleaning_submission_with_session(uuid,uuid,uuid,uuid,bigint,integer,text,text)' then 5
+      when e.signature='public.cancel_no_show_cleaning_assignment(uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text)' then 4
       when e.signature in ('public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)',
         'public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',
         'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)',

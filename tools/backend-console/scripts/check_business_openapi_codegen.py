@@ -369,8 +369,8 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 422
-        or len(set(codes)) != 422
+        len(codes) != 431
+        or len(set(codes)) != 431
         or "ROOM_FIXED_MEMO_INVALID" not in codes
         or "ROOM_FIXED_MEMO_FORBIDDEN" not in codes
         or "ROOM_FIXED_MEMO_RESPONSE_INVALID" not in codes
@@ -411,7 +411,7 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
             "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록·"
-            "현장 준비·대실·고정 메모·청소 제출·급여 정정 오류를 포함해 422개여야 합니다."
+            "현장 준비·대실·고정 메모·청소 제출·급여 정정 오류를 포함해 431개여야 합니다."
         )
 
 
@@ -907,8 +907,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 185:
-        raise RuntimeError("전체 source OpenAPI path 수가 185개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 186:
+        raise RuntimeError("전체 source OpenAPI path 수가 186개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -917,8 +917,8 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 201:
-        raise RuntimeError("전체 source OpenAPI operation 수가 201개와 다릅니다.")
+    if operation_count != 202:
+        raise RuntimeError("전체 source OpenAPI operation 수가 202개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
     for action, command, role, model in (
         ("revisions", "reviseCompletedCleaning", "maid", "CleaningRevisionRequest"),
