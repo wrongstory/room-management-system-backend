@@ -583,6 +583,50 @@ for (const sourceVersion of [0, 1]) {
       "decision idempotency",
     );
     assert(decided.status === "approved", "decision projection");
+    assert(
+      calls[0][1].p_reason_code === "PERSONAL_SCHEDULE",
+      "explicit reason",
+    );
+    const path = "/v1/availability/change-requests";
+    const payload = {
+      weekStart: changeRow.week_start,
+      requestedAvailableDates: changeRow.requested_available_dates,
+      expectedVersion: sourceVersion,
+    };
+    const send = (fields: Record<string, unknown>) =>
+      requestAvailabilityChange(
+        commandRequest(
+          path,
+          { ...payload, ...fields },
+          "default-work-schedule",
+        ),
+        clients,
+        maid,
+      );
+    await send({});
+    await send({ reasonCode: "WORK_SCHEDULE" });
+    assert(
+      calls[2][1].p_reason_code === "WORK_SCHEDULE" &&
+        JSON.stringify(calls[2]) === JSON.stringify(calls[3]),
+      "omitted and explicit schedule reasons produce identical commands",
+    );
+    for (const reasonCode of [null, 1, "", "  ", "lowercase", "X".repeat(81)]) {
+      const error = await captureEdgeError(() => send({ reasonCode }));
+      assert(error.status === 400, "explicit invalid reason rejected");
+    }
+    const missing = await captureEdgeError(() =>
+      decideAvailabilityChange(
+        commandRequest(`${path}/${changeRow.id}/decision`, {
+          decision: "approved",
+          expectedVersion: sourceVersion,
+        }),
+        clients,
+        admin,
+        changeRow.id,
+      )
+    );
+    assert(missing.status === 400, "decision reason still required");
+    assert(calls.length === 4, "only valid commands reach the RPC");
   });
 }
 

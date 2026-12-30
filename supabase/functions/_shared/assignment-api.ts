@@ -8,6 +8,14 @@ import {
   type CheckoutInstruction,
 } from "../../../src/modules/assignments/checkout-instructions.ts";
 import {
+  noShowArgs,
+  noShowCapability,
+  noShowCommand,
+  noShowFailure,
+  noShowHashInput,
+  noShowReceipt,
+} from "../../../src/modules/assignments/no-show-cancellation.ts";
+import {
   forceRecallArgs,
   recallFailure,
   recallProjection,
@@ -68,6 +76,7 @@ interface AssignmentRow {
 }
 
 interface TargetRow {
+  noShowCancellation?: unknown;
   id: string;
   room_id: string;
   cleaning_kind: string;
@@ -150,6 +159,10 @@ export interface AssignmentCardProjection extends AssignmentProjection {
   targetStatus: string | null;
   attemptStatus: string | null;
   submissionStatus: string | null;
+  noShowCancellation?: {
+    attemptId: string | null;
+    executionVersion: number | null;
+  };
   canCancel: boolean;
   cancelReasonCode: AssignmentReadMetadata["cancelReasonCode"];
 }
@@ -182,6 +195,7 @@ export type PrestartAction =
   | "change"
   | "unassign"
   | "force-recall"
+  | "cancel-no-show"
   | "reclean-recovery"
   | "unavailable-cancel"
   | "cancellation-requests"
@@ -191,7 +205,7 @@ export function prestartPath(
   path: string,
 ): { id: string; action: PrestartAction } | null {
   const match =
-    /^\/v1\/assignments\/([^/]+)\/(change|unassign|force-recall|reclean-recovery|unavailable-cancel|cancellation-requests)$/
+    /^\/v1\/assignments\/([^/]+)\/(change|unassign|force-recall|cancel-no-show|reclean-recovery|unavailable-cancel|cancellation-requests)$/
       .exec(path);
   if (match) {
     return {
@@ -276,6 +290,24 @@ export async function prestartCommand(
     return data;
   }
   const body = await readJsonBody(request);
+  if (action === "cancel-no-show") {
+    if (!sessionId) {
+      throw new EdgeError(...noShowFailure("INVALID_ACCESS_TOKEN"));
+    }
+    const args = noShowArgs(body, id, actor.profileId, sessionId);
+    if (!args || new URL(request.url).search) {
+      throw new EdgeError(...noShowFailure("ASSIGNMENT_NO_SHOW_INVALID"));
+    }
+    const { data, error } = await clients.admin.rpc(noShowCommand, {
+      ...args,
+      p_idempotency_key: idempotencyKey(request),
+      p_request_hash: await requestHash(noShowHashInput(args)),
+    });
+    if (error) throw new EdgeError(...noShowFailure(error.message));
+    const receipt = noShowReceipt(data, args);
+    if (!receipt) throw new EdgeError(...noShowFailure());
+    return receipt;
+  }
   if (action === "reclean-recovery") {
     if (!sessionId) {
       throw new EdgeError(401, "INVALID_ACCESS_TOKEN", "다시 로그인해 주세요.");
@@ -312,6 +344,17 @@ export async function prestartCommand(
     const result = recallProjection(data, args);
     if (!result) throw new EdgeError(...recallFailure());
     return result;
+  }
+  // A request and a manager's decision need no free-form justification.
+  // Normalize before hashing to preserve retries from older clients.
+  if (
+    body.reasonCode === undefined &&
+    (action === "cancellation-requests" || action === "decision" ||
+      action === "unassign" || action === "change")
+  ) {
+    body.reasonCode = action === "decision"
+      ? (body.decision === "approved" ? "APPROVED" : "REJECTED")
+      : "OPERATIONAL_CHANGE";
   }
   const required = [
     "expectedCurrentAssignmentId",
@@ -1392,6 +1435,13 @@ async function hydrateAssignments(
       ...card,
       effectiveServiceDate: row.service_date,
       ...rollover,
+      ...noShowCapability(
+        actor.role,
+        includeCurrent && !submission,
+        row,
+        target,
+        attempt,
+      ),
       ...assignmentCancellationCapability(
         actor.role,
         row.is_current,

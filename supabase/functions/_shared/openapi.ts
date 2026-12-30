@@ -1827,13 +1827,13 @@ export const openApiDocument = {
       post: {
         ...submissionOperation(
           "createSubmissionVersion",
-          "필수 사진을 봉인하고 검수 요청",
+          "청소 증빙을 봉인하고 최종 제출",
           "maid",
           "SubmissionEnvelope",
           "201",
         ),
         description:
-          "active maid 또는 live upload_submit limited capability가 있는 upload_only 원 담당자만 호출합니다. deactivation_pending의 finish_current capability는 제출 권한으로 확장되지 않습니다. field_completed와 모든 필수 current verified slot을 확인하고 새 immutable version과 정확한 photo binding set을 만든 뒤 이전 current version은 superseded 처리하고 pointer를 expectedRevision CAS로 교체합니다. 단, 폭탄방 신고/증빙은 최초 seal된 immutable submission version에서 이동할 수 없으므로 해당 version의 재제출은 BOMB_REPORT_SEALED(409)로 차단합니다.",
+          "현장 완료와 필수 사진을 확인합니다. 신규 일반 청소는 최초 제출 시 완료(approved, FINAL_SUBMISSION)하고 기본급을 한 번 적립합니다. completion이 있으면 청소 이력에서 수정하며 폭탄방 추가금은 별도 결정합니다. 기존 검수 대기와 재청소는 종전 승인 절차를 따르고 봉인된 폭탄방 재제출은 BOMB_REPORT_SEALED(409)입니다. 최초 제출 권한은 active maid 또는 유효한 upload_submit 권한을 가진 원 담당자에게 있습니다. deactivation_pending 상태 자체가 제출 권한으로 확장되지 않습니다.",
         parameters: [photoPathId("attemptId"), idempotencyHeader],
         requestBody: {
           required: true,
@@ -3573,6 +3573,20 @@ export const openApiDocument = {
           "현장 완료·미제출 업무를 관리자가 강제 회수합니다. 기존 수행과 사진을 보존하며 응답의 reassignTargetId로 새 담당자를 배정/통보합니다.",
       },
     },
+    "/v1/assignments/{cleaningTargetId}/cancel-no-show": {
+      post: {
+        ...prestartOperation(
+          "cancelNoShowCleaningAssignment",
+          "관리자 노쇼 퇴실 청소 취소",
+          "AssignmentNoShowRequest",
+          "AssignmentNoShowReceipt",
+          "admin",
+          "cleaningTargetId",
+        ),
+        description:
+          "현재 배정 목록에서 noShowCancellation이 있는 퇴실 청소만 관리자가 취소합니다. 메이드는 담당 취소 요청만 가능하며 직접 취소 시 403입니다. 예약은 유지하고 새 청소비를 만들지 않습니다. 상태·버전 충돌은 409입니다. 응답 유실 시 같은 Idempotency-Key와 본문으로 재확인하세요.",
+      },
+    },
     "/v1/assignments/{cleaningTargetId}/reclean-recovery": {
       post: {
         ...prestartOperation(
@@ -4675,19 +4689,42 @@ export const openApiDocument = {
       get: {
         tags: ["Cleaning History"],
         operationId: "listCleaningHistory",
-        summary: "최근 7일 청소 완료 이력 조회",
+        summary: "청소 완료 이력 기간·객실·실제 수행자 검색",
         description:
-          "active/password-complete admin과 maid의 live session 전용입니다. date의 KST D-6..D에서 fieldCompletedAt이 발생한 실제 수행 이력을 최신순으로 반환합니다. admin은 maidProfileId/query 필터를 사용할 수 있고 maid는 본인 이력만 조회합니다. 객실 표시는 완료 attempt의 불변 snapshot만 사용합니다. performerDisplayName은 과거 snapshot이 아니라 현재 profile 표시명입니다. PIN·고객 PII·사진 locator/content는 반환하지 않습니다.",
+          "date 단독 또는 fromDate와 toDate를 함께 지정합니다. KST 현장 완료일 양끝 포함 최대 31일입니다. 실제 수행자·호실·유형과 검색어를 모두 적용한 뒤 최신순으로 나눕니다. 메이드는 본인 이력만 조회합니다. 객실 표시는 수행 당시 정보이며 수행자 이름은 현재 표시명입니다. 급여 정정 화면은 상세에서 최신 pay와 completion을 확인하세요.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin", "maid"],
         parameters: [
           {
             name: "date",
             in: "query",
-            required: true,
+            required: false,
             schema: { type: "string", format: "date" },
             description:
-              "조회 기준 KST 날짜. 범위는 이 날짜를 포함한 최근 7일입니다.",
+              "기존 7일 조회의 마지막 날짜입니다. 기간과 함께 사용할 수 없습니다.",
+          },
+          ...["fromDate", "toDate"].map((name) => ({
+            name,
+            in: "query",
+            required: false,
+            schema: { type: "string", format: "date" },
+            description: name === "fromDate" ? "기간 시작일" : "기간 종료일",
+          })),
+          ...["roomNumber", "roomTypeCode"].map((name) => ({
+            name,
+            in: "query",
+            required: false,
+            schema: { type: "string", minLength: 1, maxLength: 40 },
+            description: "수행 당시 기록과 정확히 일치하는 값",
+          })),
+          {
+            name: "cleaningKind",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+              enum: ["checkout", "stayover", "additional", "reclean"],
+            },
           },
           {
             name: "maidProfileId",
@@ -4714,8 +4751,9 @@ export const openApiDocument = {
             name: "cursor",
             in: "query",
             required: false,
-            schema: { type: "string", minLength: 1, maxLength: 1024 },
-            description: "응답 nextCursor를 그대로 전달합니다.",
+            schema: { type: "string", minLength: 1, maxLength: 4096 },
+            description:
+              "이전과 동일한 검색 조건으로 nextCursor를 전달합니다. 기존 조회는 최대 1024자입니다.",
           },
         ],
         responses: {
@@ -4732,6 +4770,58 @@ export const openApiDocument = {
           "401": errorResponse,
           "403": errorResponse,
           "500": errorResponse,
+        },
+      },
+    },
+    "/v1/cleaning-history/{submissionId}/revisions": {
+      post: {
+        ...submissionOperation(
+          "reviseCompletedCleaning",
+          "본인 청소 제출본 당일 수정",
+          "maid",
+          "CleaningRevisionResult",
+        ),
+        tags: ["Cleaning History"],
+        description:
+          "최초 제출 다음 한국 자정 전까지 전체 수정본을 보냅니다. 증빙은 항목 전체에서 중복 금지, 특이사항 사진은 총 10장까지입니다. 담당 변경·후속 투숙·기한 만료는 CLEANING_REVISION_CLOSED, 오래된 화면은 SUBMISSION_VERSION_CONFLICT입니다. 원 제출, 이미 적립된 금액과 사진 보존 기한은 유지됩니다.",
+        parameters: [photoPathId("submissionId"), idempotencyHeader],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/CleaningRevisionRequest" },
+            },
+          },
+        },
+      },
+    },
+    "/v1/cleaning-history/{submissionId}/pay-adjustments": {
+      post: {
+        ...submissionOperation(
+          "adjustCleaningSubmissionPay",
+          "관리자 청소비 총액 정정 또는 폭탄방 추가금 결정",
+          "admin",
+          "CleaningPayResult",
+        ),
+        tags: ["Cleaning History"],
+        description:
+          "제출 상세를 확인한 관리자가 total에 변경 후 총액, bomb_bonus에 최초 추가금(0원은 미지급)을 지정합니다. 두 경우 모두 사유가 필요합니다. 제출·급여 버전 또는 금액이 달라지면 CLEANING_PAY_STALE, 동일 총액이면 CLEANING_PAY_UNCHANGED, 이미 판정한 추가금은 CLEANING_BONUS_UNAVAILABLE입니다. 지급한 기록을 보존하고 차액만 정산합니다.",
+        parameters: [photoPathId("submissionId"), idempotencyHeader],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/CleaningPayRequest" },
+              example: {
+                expectedRevision: 1,
+                expectedPayRevision: 0,
+                expectedAmount: 12000,
+                kind: "total",
+                amount: 15000,
+                reason: "현장 추가 작업 확인",
+              },
+            },
+          },
         },
       },
     },
@@ -5304,9 +5394,9 @@ export const openApiDocument = {
       post: {
         tags: ["Complaints"],
         operationId: "createManualMaidPenalty",
-        summary: "청소 이력과 독립된 메이드 벌점 등록",
+        summary: "청소 이력과 독립된 메이드 근무 피드백 등록",
         description:
-          "활성 업무 관리자가 활성 메이드에게 벌점 1~10점을 직접 기록합니다. 최초 판정·이력은 한 트랜잭션으로 작성합니다. 배정·재청소·수익·주급에는 영향이 없습니다.",
+          "활성 업무 관리자가 활성 메이드에게 사유와 정수 0~10점을 기록합니다. 0점은 벌점 없는 피드백입니다. 메이드에게 점수는 공개되지 않습니다. 최초 판정·이력은 한 트랜잭션으로 작성합니다. 배정·재청소·수익·주급에는 영향이 없습니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         parameters: [idempotencyHeader],
@@ -6402,7 +6492,7 @@ export const openApiDocument = {
         operationId: "changeReservation",
         summary: "예약 일정·고객정보 변경",
         description:
-          "active business admin이 expectedVersion CAS로 예약을 변경합니다. reservationType은 생성 후 불변이며 종료 미정 long_stay는 이 명령으로 fixed end를 확정할 수 있지만 다시 null로 되돌릴 수 없습니다. 종료 확정 시 checkout 의무·planned target을 exactly-once로 만듭니다. guestName 필드 생략은 기존값 유지, null은 삭제, 문자열은 새 암호문 설정을 뜻합니다. roomId는 하위 호환을 위해 전달하지만 기존 객실과 같아야 하며, 실제 객실 변경은 전용 preview/commit API만 허용합니다.",
+          "active business admin이 expectedVersion CAS로 예약을 변경합니다. 409는 퇴실 후 변경 불가(CHECKED_OUT_RESERVATION_IMMUTABLE), 청소 착수 또는 기존 출입 권한 충돌(RESERVATION_EXTENSION_ACCESS_CONFLICT), 새 일정에 기존 담당을 유지할 수 없음(RESERVATION_EXTENSION_REPLAN_REQUIRED), 미퇴실 신고 처리 필요(CHECKOUT_INCIDENT_OPEN), 실제 입실 후 입실 일정 고정(OCCUPIED_RESERVATION_SCHEDULE_LOCKED), 직접 퇴실 필요(MANUAL_CHECKOUT_REQUIRED)를 구분합니다. reservationType은 생성 후 불변이며 종료 미정 long_stay는 이 명령으로 fixed end를 확정할 수 있지만 다시 null로 되돌릴 수 없습니다. 종료 확정 시 checkout 의무·planned target을 exactly-once로 만듭니다. guestName 필드 생략은 기존값 유지, null은 삭제, 문자열은 새 암호문 설정을 뜻합니다. roomId는 하위 호환을 위해 전달하지만 기존 객실과 같아야 하며, 실제 객실 변경은 전용 preview/commit API만 허용합니다.",
         security: [{ bearerAuth: [] }],
         "x-required-roles": ["admin"],
         parameters: [reservationIdParameter(), idempotencyHeader],
@@ -7850,7 +7940,7 @@ export const openApiDocument = {
             minimum: 0,
             description: "최초0, 이후 current submission pointer revision CAS",
           },
-          candleCount: { type: "integer", minimum: 0 },
+          candleCount: { type: "integer", minimum: 0, maximum: 2147483647 },
         },
       },
       BombRoomDecisionRequest: {
@@ -7920,6 +8010,8 @@ export const openApiDocument = {
           "candleCount",
         ],
         properties: {
+          completion: { $ref: "#/components/schemas/SubmissionCompletion" },
+          pay: { $ref: "#/components/schemas/SubmissionPay" },
           id: { type: "string", format: "uuid" },
           attemptId: { type: "string", format: "uuid" },
           version: { type: "integer", minimum: 1 },
@@ -8132,6 +8224,185 @@ export const openApiDocument = {
           },
         },
       },
+      SubmissionCompletion: {
+        type: ["object", "null"],
+        description:
+          "신규 제출 완료 시에만 제공됩니다. revision은 제출 내용 수정용 버전입니다.",
+        required: ["revision", "editableUntil", "canEdit", "bombReported"],
+        properties: {
+          revision: { type: "integer", minimum: 1 },
+          editableUntil: { type: "string", format: "date-time" },
+          canEdit: { type: "boolean" },
+          bombReported: { type: "boolean" },
+        },
+      },
+      SubmissionPay: {
+        type: ["object", "null"],
+        required: [
+          "payRevision",
+          "currentAmount",
+          "bonusStatus",
+          "bonusAmount",
+        ],
+        properties: {
+          payRevision: { type: "integer", minimum: 0 },
+          currentAmount: { type: ["integer", "null"], minimum: 0 },
+          bonusStatus: {
+            type: "string",
+            enum: ["none", "pending", "confirmed", "declined"],
+          },
+          bonusAmount: { type: ["integer", "null"], minimum: 0 },
+        },
+      },
+      CleaningRevisionReport: {
+        type: "object",
+        additionalProperties: false,
+        required: ["memo", "evidencePhotoIds"],
+        properties: {
+          memo: { type: "string", minLength: 1, maxLength: 500 },
+          evidencePhotoIds: {
+            type: "array",
+            uniqueItems: true,
+            maxItems: 10,
+            items: { type: "string", format: "uuid" },
+          },
+        },
+      },
+      CleaningRevisionBombReport: {
+        type: "object",
+        additionalProperties: false,
+        required: ["memo", "evidencePhotoIds"],
+        properties: {
+          memo: { type: "string", minLength: 1, maxLength: 500 },
+          evidencePhotoIds: {
+            type: "array",
+            uniqueItems: true,
+            minItems: 1,
+            maxItems: 10,
+            items: { type: "string", format: "uuid" },
+          },
+        },
+      },
+      CleaningRevisionRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: ["expectedRevision", "changes"],
+        properties: {
+          expectedRevision: { type: "integer", minimum: 1 },
+          changes: {
+            type: "object",
+            additionalProperties: false,
+            required: ["photoIds", "candleCount", "roomIssues", "bombReport"],
+            properties: {
+              photoIds: {
+                type: "array",
+                minItems: 1,
+                maxItems: 20,
+                uniqueItems: true,
+                items: { type: "string", format: "uuid" },
+              },
+              candleCount: { type: "integer", minimum: 0, maximum: 2147483647 },
+              roomIssues: {
+                type: "array",
+                maxItems: 10,
+                items: { $ref: "#/components/schemas/CleaningRevisionReport" },
+              },
+              bombReport: {
+                anyOf: [
+                  { type: "null" },
+                  { $ref: "#/components/schemas/CleaningRevisionBombReport" },
+                ],
+              },
+            },
+          },
+        },
+      },
+      CleaningRevisionResult: {
+        type: "object",
+        required: [
+          "submissionId",
+          "revision",
+          "editableUntil",
+          "canEdit",
+          "bombReported",
+        ],
+        properties: {
+          submissionId: { type: "string", format: "uuid" },
+          revision: { type: "integer", minimum: 1 },
+          editableUntil: { type: "string", format: "date-time" },
+          canEdit: { type: "boolean" },
+          bombReported: { type: "boolean" },
+        },
+      },
+      CleaningPayRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "expectedRevision",
+          "expectedPayRevision",
+          "expectedAmount",
+          "kind",
+          "amount",
+          "reason",
+        ],
+        properties: {
+          expectedRevision: {
+            type: "integer",
+            minimum: 1,
+            description: "completion.revision, 기존 검수 건은 currentRevision",
+          },
+          expectedPayRevision: { type: "integer", minimum: 0 },
+          expectedAmount: { type: "integer", minimum: 0, maximum: 2147483647 },
+          kind: { type: "string", enum: ["total", "bomb_bonus"] },
+          amount: { type: "integer", minimum: 0, maximum: 2147483647 },
+          reason: { type: "string", minLength: 1, maxLength: 200 },
+        },
+      },
+      CleaningPayHistoryEntry: {
+        type: "object",
+        properties: {
+          kind: { type: "string", enum: ["total", "bomb_bonus"] },
+          revision: { type: "integer", minimum: 1 },
+          payRevision: { type: "integer", minimum: 0 },
+          previousAmount: { type: "integer", minimum: 0 },
+          currentAmount: { type: "integer", minimum: 0 },
+          reason: { type: "string", maxLength: 200 },
+          decidedBy: { type: "string", format: "uuid" },
+          decidedAt: { type: "string", format: "date-time" },
+        },
+      },
+      CleaningPayResult: {
+        type: "object",
+        required: [
+          "submissionId",
+          "kind",
+          "revision",
+          "payRevision",
+          "previousAmount",
+          "currentAmount",
+          "delta",
+          "bonusStatus",
+          "bonusAmount",
+          "adjustmentId",
+          "availableWeekStart",
+        ],
+        properties: {
+          submissionId: { type: "string", format: "uuid" },
+          kind: { type: "string", enum: ["total", "bomb_bonus"] },
+          revision: { type: "integer", minimum: 1 },
+          payRevision: { type: "integer", minimum: 0 },
+          currentAmount: { type: "integer", minimum: 0, maximum: 2147483647 },
+          bonusStatus: {
+            type: "string",
+            enum: ["none", "pending", "confirmed", "declined"],
+          },
+          bonusAmount: { type: ["integer", "null"], minimum: 0 },
+          previousAmount: { type: "integer", minimum: 0 },
+          delta: { type: "integer" },
+          adjustmentId: { type: ["string", "null"], format: "uuid" },
+          availableWeekStart: { type: ["string", "null"], format: "date" },
+        },
+      },
       CleaningHistorySubmission: {
         type: "object",
         required: [
@@ -8143,6 +8414,24 @@ export const openApiDocument = {
           "reviewContext",
         ],
         properties: {
+          completion: { $ref: "#/components/schemas/SubmissionCompletion" },
+          pay: { $ref: "#/components/schemas/SubmissionPay" },
+          payHistory: {
+            type: ["array", "null"],
+            maxItems: 50,
+            description:
+              "관리자 전용 정정 기록입니다. 최신순으로 최대 50건을 표시합니다.",
+            items: { $ref: "#/components/schemas/CleaningPayHistoryEntry" },
+          },
+          version: { type: "integer", minimum: 1 },
+          current: { type: ["boolean", "null"] },
+          currentRevision: { type: ["integer", "null"], minimum: 1 },
+          submittedBy: { type: "string", format: "uuid" },
+          performerProfileId: { type: "string", format: "uuid" },
+          performerDisplayName: { type: "string" },
+          roomNumber: { type: ["string", "null"] },
+          roomTypeCode: { type: ["string", "null"] },
+          roomTypeName: { type: ["string", "null"] },
           id: { type: "string", format: "uuid" },
           attemptId: { type: "string", format: "uuid" },
           status: {
@@ -8225,6 +8514,10 @@ export const openApiDocument = {
           "earningTotalAmount",
         ],
         properties: {
+          submissionVersion: { type: ["integer", "null"], minimum: 1 },
+          currentRevision: { type: ["integer", "null"], minimum: 1 },
+          completion: { $ref: "#/components/schemas/SubmissionCompletion" },
+          pay: { $ref: "#/components/schemas/SubmissionPay" },
           submissionId: {
             anyOf: [{ type: "string", format: "uuid" }, { type: "null" }],
           },
@@ -8292,7 +8585,7 @@ export const openApiDocument = {
             items: { $ref: "#/components/schemas/CleaningHistoryItem" },
           },
           nextCursor: {
-            anyOf: [{ type: "string", minLength: 1, maxLength: 1024 }, {
+            anyOf: [{ type: "string", minLength: 1, maxLength: 4096 }, {
               type: "null",
             }],
           },
@@ -9715,6 +10008,24 @@ export const openApiDocument = {
         enum: [
           ...new Set([
             "VALIDATION_ERROR",
+            "CLEANING_HISTORY_MAID_SCOPE_REQUIRED",
+            "CLEANING_HISTORY_ACCESS_REQUIRED",
+            "ACTIVE_SESSION_REQUIRED",
+            "INVALID_CLEANING_HISTORY_QUERY",
+            "CLEANING_HISTORY_QUERY_FAILED",
+            "CLEANING_REVISION_ACCESS_REQUIRED",
+            "CLEANING_REVISION_CLOSED",
+            "INVALID_CLEANING_REVISION",
+            "INVALID_CLEANING_PAY_QUERY",
+            "CLEANING_PAY_SOURCE_NOT_FOUND",
+            "CLEANING_PAY_STALE",
+            "CLEANING_PAY_UNCHANGED",
+            "CLEANING_BONUS_UNAVAILABLE",
+            "SUBMISSION_VERSION_CONFLICT",
+            "PHOTO_MEDIA_UNAVAILABLE",
+            "PHOTO_EVIDENCE_INCOMPLETE",
+            "BOMB_REPORT_SEALED",
+            "SUBMISSION_INVALID_TRANSITION",
             "INVALID_ROOM_ISSUE_REPORT",
             "INVALID_ROOM_IMPORT",
             "DEVELOPER_ROOM_CATALOG_FAILED",
@@ -9790,6 +10101,9 @@ export const openApiDocument = {
             "ADMIN_REQUIRED",
             "ASSIGNMENT_ACCESS_REQUIRED",
             "ASSIGNMENT_INSTRUCTION_INVALID",
+            "ASSIGNMENT_NO_SHOW_INVALID",
+            "ASSIGNMENT_NO_SHOW_CONFLICT",
+            "ASSIGNMENT_NO_SHOW_FAILED",
             "DEVELOPER_REQUIRED",
             "DEVELOPER_PROJECTION_FAILED",
             "DATABASE_UNREACHABLE",
@@ -9897,6 +10211,12 @@ export const openApiDocument = {
             "RESERVATION_ROOM_MISMATCH",
             "NOT_MANUAL_CLEANING_REQUEST",
             "REPLAN_REQUIRED",
+            "CHECKED_OUT_RESERVATION_IMMUTABLE",
+            "RESERVATION_EXTENSION_ACCESS_CONFLICT",
+            "RESERVATION_EXTENSION_REPLAN_REQUIRED",
+            "CHECKOUT_INCIDENT_OPEN",
+            "OCCUPIED_RESERVATION_SCHEDULE_LOCKED",
+            "MANUAL_CHECKOUT_REQUIRED",
             "SCHEDULE_LOCKED",
             "CONFLICT",
             "RESERVATION_COMMAND_FAILED",
@@ -11411,6 +11731,58 @@ export const openApiDocument = {
         },
       },
       AssignmentPrestartChangeRequest: prestartRequestSchema("change"),
+      AssignmentNoShowRequest: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "expectedCurrentAssignmentId",
+          "expectedAssignmentVersion",
+          "expectedAttemptId",
+          "expectedExecutionVersion",
+          "reasonCode",
+          "confirmed",
+        ],
+        properties: {
+          expectedCurrentAssignmentId: { type: "string", format: "uuid" },
+          expectedAssignmentVersion: { type: "integer", minimum: 1 },
+          expectedAttemptId: { type: ["string", "null"], format: "uuid" },
+          expectedExecutionVersion: { type: ["integer", "null"], minimum: 1 },
+          reasonCode: { type: "string", const: "GUEST_NO_SHOW" },
+          confirmed: { type: "boolean", const: true },
+        },
+        oneOf: [
+          {
+            properties: {
+              expectedAttemptId: { type: "null" },
+              expectedExecutionVersion: { type: "null" },
+            },
+          },
+          {
+            properties: {
+              expectedAttemptId: { type: "string" },
+              expectedExecutionVersion: { type: "integer" },
+            },
+          },
+        ],
+      },
+      AssignmentNoShowReceipt: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "status",
+          "cleaningTargetId",
+          "assignmentId",
+          "attemptId",
+          "reasonCode",
+        ],
+        properties: {
+          status: { type: "string", const: "cancelled" },
+          cleaningTargetId: { type: "string", format: "uuid" },
+          assignmentId: { type: "string", format: "uuid" },
+          attemptId: { type: ["string", "null"], format: "uuid" },
+          reasonCode: { type: "string", const: "GUEST_NO_SHOW" },
+        },
+      },
       AssignmentForceRecallRequest: {
         type: "object",
         additionalProperties: false,
@@ -12646,6 +13018,31 @@ export const openApiDocument = {
         ]),
         properties: {
           ...assignmentTargetReadProperties,
+          noShowCancellation: {
+            description:
+              "관리자 현재 목록에서 취소 가능한 퇴실 청소에만 제공합니다. 누락 또는 null이면 버튼을 숨기세요. 수행 전에는 두 값이 모두 null입니다. 최신 assignmentId와 targetAssignmentVersion을 함께 보내세요.",
+            anyOf: [
+              { type: "null" },
+              {
+                type: "object",
+                required: ["attemptId", "executionVersion"],
+                additionalProperties: false,
+                properties: {
+                  attemptId: { type: "null" },
+                  executionVersion: { type: "null" },
+                },
+              },
+              {
+                type: "object",
+                required: ["attemptId", "executionVersion"],
+                additionalProperties: false,
+                properties: {
+                  attemptId: { type: "string", format: "uuid" },
+                  executionVersion: { type: "integer", minimum: 1 },
+                },
+              },
+            ],
+          },
           checkoutInstructions: {
             type: "array",
             minItems: 1,
@@ -13237,7 +13634,6 @@ export const openApiDocument = {
         required: [
           "weekStart",
           "requestedAvailableDates",
-          "reasonCode",
           "expectedVersion",
         ],
         properties: {
@@ -13251,6 +13647,9 @@ export const openApiDocument = {
           reasonCode: {
             type: "string",
             pattern: "^[A-Z0-9_]{2,80}$",
+            default: "WORK_SCHEDULE",
+            description:
+              "생략 시 WORK_SCHEDULE로 접수합니다. 빈 문자열과 null은 허용하지 않습니다.",
           },
           expectedVersion: { type: "integer", minimum: 0 },
         },
@@ -16233,7 +16632,6 @@ export const openApiDocument = {
           "decisionKind",
           "priorDecisionId",
           "finding",
-          "penaltyScore",
           "reworkRequired",
           "decidedAt",
         ],
@@ -16249,7 +16647,7 @@ export const openApiDocument = {
             minimum: 0,
             maximum: 10,
             description:
-              "평가 전용이며 payroll deduction side effect가 없습니다.",
+              "관리자에게만 제공하는 평가 점수입니다. 메이드의 목록·상세·응답·이력에서는 생략하며 급여(payroll)를 자동 차감하지 않습니다.",
           },
           reworkRequired: { type: "boolean" },
           decidedAt: { type: "string", format: "date-time" },
@@ -16841,7 +17239,7 @@ export const openApiDocument = {
         ],
         properties: {
           maidProfileId: { type: "string", format: "uuid" },
-          penaltyScore: { type: "integer", minimum: 1, maximum: 10 },
+          penaltyScore: { type: "integer", minimum: 0, maximum: 10 },
           reason: { type: "string", minLength: 1, maxLength: 500 },
           expectedVersion: { type: "integer", const: 0 },
         },
@@ -17356,7 +17754,11 @@ export const openApiDocument = {
           availableWeekStart: { type: "string", format: "date" },
           amount: { type: "integer" },
           reasonCode: { $ref: "#/components/schemas/PayrollAdjustmentReason" },
-          reason: { type: "string", description: "추가 급여 지급 사유" },
+          reason: {
+            type: "string",
+            description:
+              "관리자 전용 추가 급여 지급 사유. 메이드 본인 조회 시 생략합니다.",
+          },
           weekStart: {
             type: "string",
             format: "date",
@@ -18316,8 +18718,11 @@ function prestartOperation(
     tags: ["Assignments"],
     operationId,
     summary,
-    description:
-      "active 역할·최신 session·비밀번호 변경 완료를 검증합니다. non-superseded attempt가 있으면 ASSIGNMENT_ALREADY_STARTED입니다. expectedCurrentAssignmentId와 expectedAssignmentVersion을 함께 전달합니다. 변경은 새 immutable revision이며 draft는 통보하지 않고 notified는 알림/outbox를 원자적으로 기록합니다. 예정 checkout identity와 실행 금지 경계를 유지합니다. 같은 key/본문 재시도는 동일 결과, 다른 본문은 IDEMPOTENCY_KEY_REUSED입니다.",
+    description: operationId === "requestAssignmentCancellation"
+      ? "본인에게 통보된 배정은 시작 전과 청소 중에 담당 취소 요청을 보낼 수 있습니다. 사유 생략 시 OPERATIONAL_CHANGE입니다. 예약·업무·수당은 바뀌지 않습니다. 동일 키 재시도는 기존 요청을 반환합니다."
+      : operationId === "decideAssignmentCancellationRequest"
+      ? "관리자는 진행 중에도 rejected로 담당을 유지할 수 있습니다. 수행 회차가 생긴 뒤 실제 회수·교체·노쇼 취소는 수행 버전을 검증하는 별도 명령을 사용합니다. 사유를 생략하면 결정에 따라 APPROVED 또는 REJECTED를 기록합니다."
+      : "active 역할·최신 session·비밀번호 변경 완료를 검증합니다. non-superseded attempt가 있으면 ASSIGNMENT_ALREADY_STARTED입니다. expectedCurrentAssignmentId와 expectedAssignmentVersion을 함께 전달합니다. 변경은 새 immutable revision이며 draft는 통보하지 않고 notified는 알림/outbox를 원자적으로 기록합니다. 예정 checkout identity와 실행 금지 경계를 유지합니다. 같은 key/본문 재시도는 동일 결과, 다른 본문은 IDEMPOTENCY_KEY_REUSED입니다.",
     security: [{ bearerAuth: [] }],
     "x-required-roles": [role],
     parameters: [
@@ -18395,7 +18800,9 @@ function prestartRequestSchema(
         ],
     },
   };
-  const required = Object.keys(properties);
+  const required = Object.keys(properties).filter((name) =>
+    name !== "reasonCode" || action === "unavailable"
+  );
   if (action === "change") {
     properties.instructionMemo = assignmentInstructionMemoSchema(true);
     properties.serviceDate = {

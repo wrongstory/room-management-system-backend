@@ -1,4 +1,11 @@
 import { normalizeReasonText } from "../../../src/lib/normalized-reason.ts";
+import {
+  type HistoryAction,
+  historyCommand,
+  historyCommandErrors,
+  historyMetadata,
+  historyResult,
+} from "../../../src/modules/submissions/history-commands.ts";
 import { idempotencyKey, readJsonBody } from "./account-api.ts";
 import {
   assertInspectionResponseSize,
@@ -108,6 +115,7 @@ export function submissionDatabaseError(
     );
   }
   const status: Record<string, number> = {
+    ...historyCommandErrors,
     MAID_REQUIRED: 403,
     SESSION_REVOKED: 401,
     PASSWORD_CHANGE_REQUIRED: 403,
@@ -185,7 +193,7 @@ function publicProjection(
     "decidedAt",
     ...(includeInspectionReason ? ["inspectionReasonText"] : []),
   ];
-  const result: Record<string, unknown> = {};
+  const result = historyMetadata(row, () => submissionDatabaseError(null));
   for (const key of allowed) {
     if (Object.hasOwn(row, key)) result[key] = row[key];
   }
@@ -319,7 +327,7 @@ async function rpc(
 export function submissionPath(path: string):
   | { kind: "report" | "issue" | "submit" | "history"; attemptId: string }
   | {
-    kind: "detail" | "bomb-decision" | "approve" | "reject";
+    kind: "detail" | "bomb-decision" | "approve" | "reject" | HistoryAction;
     submissionId: string;
   }
   | null {
@@ -336,6 +344,15 @@ export function submissionPath(path: string):
         ? "issue"
         : "submit",
       attemptId: uuid(match[1]),
+    };
+  }
+  match = /^\/v1\/cleaning-history\/([^/]+)\/(revisions|pay-adjustments)$/.exec(
+    path,
+  );
+  if (match) {
+    return {
+      kind: match[2] === "revisions" ? "revisions" : "pay-adjustments",
+      submissionId: uuid(match[1]),
     };
   }
   match =
@@ -418,9 +435,10 @@ export async function createSubmission(
     expectedRevision: integer(body.expectedRevision),
     candleCount: integer(body.candleCount),
   };
+  if (input.candleCount > 2_147_483_647) invalid();
   const key = idempotencyKey(request);
   return publicProjection(
-    await rpc(clients, "create_cleaning_submission_with_session", {
+    await rpc(clients, "complete_cleaning_submission_with_session", {
       p_actor_profile_id: actor.profileId,
       p_session_id: uuid(sessionId ?? verifiedRequestSessionId(request)),
       p_attempt_id: attemptId,
@@ -430,6 +448,41 @@ export async function createSubmission(
       p_idempotency_key: key,
       p_request_hash: await hash(input),
     }),
+  );
+}
+
+export async function changeCleaningHistory(
+  request: Request,
+  clients: EdgeClients,
+  actor: EdgeActor,
+  submissionId: string,
+  action: HistoryAction,
+) {
+  if (action === "revisions") maid(actor);
+  else admin(actor);
+  if (new URL(request.url).search) invalid();
+  const key = idempotencyKey(request);
+  const command = historyCommand(
+    action,
+    await readJsonBody(request, 96 * 1024),
+    (status, code, message) => new EdgeError(status, code, message),
+  );
+  const args = {
+    p_actor_profile_id: actor.profileId,
+    p_submission_id: submissionId,
+    ...command.args,
+  };
+  const result = await rpc(clients, command.rpc, {
+    ...args,
+    p_session_id: verifiedRequestSessionId(request),
+    p_idempotency_key: key,
+    p_request_hash: await hash(args),
+  });
+  return historyResult(
+    action,
+    submissionId,
+    result,
+    () => submissionDatabaseError(null),
   );
 }
 

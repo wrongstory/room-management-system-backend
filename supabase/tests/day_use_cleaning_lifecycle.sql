@@ -81,7 +81,7 @@ begin
   return result;
 end;
 $$;
-create function pg_temp.cycle_assign_and_complete(p_label text,p_sequence integer) returns void language plpgsql as $$
+create function pg_temp.cycle_assign(p_label text,p_sequence integer) returns void language plpgsql as $$
 declare t public.cleaning_targets; a public.cleaning_attempts; result jsonb;
 begin
   select target.* into strict t from public.cleaning_targets target
@@ -100,6 +100,13 @@ begin
   select attempt.* into strict a from public.cleaning_attempts attempt
     where attempt.cleaning_target_id=t.id and attempt.status='scheduled';
   update cycle_rounds set attempt_id=a.id where label=p_label;
+end;
+$$;
+create function pg_temp.cycle_assign_and_complete(p_label text,p_sequence integer) returns void language plpgsql as $$
+declare a public.cleaning_attempts;
+begin
+  perform pg_temp.cycle_assign(p_label,p_sequence);
+  select * into strict a from public.cleaning_attempts where id=(select attempt_id from cycle_rounds where label=p_label);
   perform public.start_cleaning_attempt_with_lease(pg_temp.cycle_id(2),pg_temp.cycle_id(202),a.id,
     a.execution_version,a.assignment_id,a.assignment_revision,'cycle-start-'||p_label,repeat('f',64));
   select * into strict a from public.cleaning_attempts where id=a.id;
@@ -284,6 +291,47 @@ select is((select count(*) from public.cleaning_attempts where cleaning_target_i
 select is((select count(*) from public.earnings),2::bigint,'retries preserve exactly two earned cleaning fees');
 select is(pg_temp.cycle_history('overnight'),(select value from cycle_first_preserved),
   'all later guest and retry commands preserve the complete first-round history');
+-- An administrator cannot convert completed, paid work into a no-show.
+select throws_ok($$select public.cancel_no_show_cleaning_assignment(
+  pg_temp.cycle_id(1),pg_temp.cycle_id(201),c.target_id,c.assignment_id,t.assignment_version,
+  c.attempt_id,x.execution_version,'cycle-reject-paid-cancel',repeat('d',64))
+  from cycle_rounds c join public.cleaning_targets t on t.id=c.target_id
+  join public.cleaning_attempts x on x.id=c.attempt_id where c.label='overnight'$$,
+  '40001','ASSIGNMENT_NO_SHOW_CONFLICT','completed, paid work rejects a no-show even with fresh versions');
+select is(pg_temp.cycle_history('overnight'),(select value from cycle_first_preserved),
+  'failed no-show cancellation preserves the exact original earning, decision and submission');
+
+-- A scheduler admission has consumed the day-use approval. Closing the next
+-- checkout before start may allow a separate observation, never reuse that
+-- approval or set the room ready from the no-show command itself.
+create temp table cycle_second_preserved as select pg_temp.cycle_history('day-use') value;
+select pg_temp.cycle_checkout('next-overnight');
+select pg_temp.cycle_assign('next-overnight',3);
+select is(public.cancel_no_show_cleaning_assignment(
+  pg_temp.cycle_id(1),pg_temp.cycle_id(201),c.target_id,c.assignment_id,t.assignment_version,
+  c.attempt_id,x.execution_version,'cycle-unused-no-show',repeat('b',64))->>'status','cancelled',
+  'administrator cancels only the unstarted third round')
+  from cycle_rounds c join public.cleaning_targets t on t.id=c.target_id
+  join public.cleaning_attempts x on x.id=c.attempt_id where c.label='next-overnight';
+select ok(resolution->>'fieldReadinessStatus'='NEEDS_CONFIRMATION'
+  and resolution->>'initialReadinessStatus'='NOT_APPLICABLE'
+  and (resolution->'allowedActions') ? 'CONFIRM_FIELD_READINESS'
+  and (resolution->'readinessReasonCodes') ? 'CLEANING_REQUIRED',
+  'consumed approval is not reused and a separate field confirmation is available')
+  from public.get_room_readiness_resolution(pg_temp.cycle_id(1),pg_temp.cycle_id(201),pg_temp.cycle_id(10)) as r(resolution);
+select throws_ok($$select public.confirm_room_field_readiness(pg_temp.cycle_id(2),pg_temp.cycle_id(202),
+  id,state_version,true,'cycle-maid-confirm',repeat('c',64)) from public.rooms where id=pg_temp.cycle_id(10)$$,
+  '42501','ADMIN_REQUIRED','maid cannot confirm room readiness after no-show');
+select public.confirm_room_field_readiness(pg_temp.cycle_id(1),pg_temp.cycle_id(201),id,state_version,true,
+  'cycle-admin-confirm',repeat('c',64)) from public.rooms where id=pg_temp.cycle_id(10);
+select ok(resolution->>'fieldReadinessStatus'='CONFIRMED'
+  and not ((resolution->'readinessReasonCodes') ? 'CLEANING_REQUIRED'),
+  'only the subsequent administrator observation clears the cleaning reason')
+  from public.get_room_readiness_resolution(pg_temp.cycle_id(1),pg_temp.cycle_id(201),pg_temp.cycle_id(10)) as r(resolution);
+select ok(pg_temp.cycle_history('day-use')=(select value from cycle_second_preserved)
+  and pg_temp.cycle_history('overnight')=(select value from cycle_first_preserved)
+  and (select count(*)=2 from public.earnings) and (select count(*)=2 from public.inspection_decisions),
+  'no-show and separate confirmation preserve both real approvals and both earnings');
 set constraints all immediate;
 select * from finish();
 rollback;

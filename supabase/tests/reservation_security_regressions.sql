@@ -329,6 +329,39 @@ select public.process_due_reservation_transitions(
   repeat('3', 64)
 );
 
+-- No follow-up reservation: the checkout has no deadline, so a separate
+-- vacant-room task can exist. This subtransaction rolls back the synthetic
+-- request on conflict, then the original extension below must still succeed.
+do $$
+declare
+  r public.reservations;
+  actor_id uuid:='72000000-0000-4000-8000-000000000001';
+begin
+  select * into strict r from public.reservations where id='74000000-0000-4000-8000-000000000020';
+  insert into public.cleaning_template_versions(
+    room_type_id,cleaning_kind,version,status,duration_minutes,photo_slots,published_at,created_by
+  ) select room.room_type_id,'additional',1,'published',30,'[]'::jsonb,now(),actor_id
+    from public.rooms room where room.id=r.room_id
+      and not exists(select 1 from public.cleaning_template_versions tpl
+        where tpl.room_type_id=room.room_type_id and tpl.cleaning_kind='additional' and tpl.status='published');
+  perform public.create_manual_cleaning_request(
+    actor_id,'73000000-0000-4000-8000-000000000033',r.room_id,null,'additional',
+    '2028-01-02','2028-01-02 12:00+09','2028-01-02 13:00+09',
+    (select state_version from public.rooms where id=r.room_id),
+    'ADMIN_ADDITIONAL_REQUEST','extension-additional-cleaning',repeat('e',64));
+  perform public.change_reservation(
+    actor_id,r.id,r.room_id,r.check_in_at,'2028-01-02 14:00+09',r.guest_count,'keep',null,
+    r.version,'TEST_EXTENSION','extension-overlaps-additional',repeat('f',64));
+  raise exception 'Extension incorrectly overlapped an additional cleaning window';
+exception when check_violation then
+  if sqlerrm<>'RESERVATION_EXTENSION_REPLAN_REQUIRED' then raise; end if;
+  insert into reservation_security_results values
+    (33,'extension cannot overlap another cleaning task in the final room',exists(
+      select 1 from public.reservations original
+      where original.id=r.id and original.status='checked_out' and original.version=r.version
+        and original.actual_checkout_at=r.actual_checkout_at));
+end $$;
+
 select public.change_reservation(
   '72000000-0000-4000-8000-000000000001',
   '74000000-0000-4000-8000-000000000020',
@@ -1075,6 +1108,19 @@ insert into reservation_security_results values
     where r.id = '74000000-0000-4000-8000-000000000003'
   ));
 
+do $$
+declare r public.reservations;
+begin
+  select * into strict r from public.reservations where id='74000000-0000-4000-8000-000000000003';
+  perform public.change_reservation(
+    '72000000-0000-4000-8000-000000000001',r.id,r.room_id,r.check_in_at,r.check_out_at+interval '1 day',
+    r.guest_count,'keep',null,r.version,'TEST_EXTENSION','missed-stay-extension',repeat('e',64));
+  insert into reservation_security_results values (32,'automatic checkout without actual arrival cannot be reopened',false);
+exception when check_violation then
+  insert into reservation_security_results values (32,'automatic checkout without actual arrival cannot be reopened',
+    sqlerrm='CHECKED_OUT_RESERVATION_IMMUTABLE');
+end $$;
+
 select public.create_reservation(
   '72000000-0000-4000-8000-000000000001',
   '74000000-0000-4000-8000-000000000010',
@@ -1206,7 +1252,7 @@ begin
 end;
 $$;
 
-select '1..31';
+select '1..33';
 
 select case
   when passed then format('ok %s - %s', test_number, description)

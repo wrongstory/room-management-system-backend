@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { reservationScheduleConflict } from './reservation-schedule-conflicts.js';
 import type { Actor } from '../../domain/actor.js';
 import { AppError, type RoomMoveConflict, type RoomMoveReloadResource } from '../../lib/app-error.js';
 import { requestHash } from '../../lib/command.js';
@@ -497,6 +498,8 @@ function reservationError(
   roomMoveCommand = false
 ): AppError {
   const message = error?.message ?? '';
+  const schedule = reservationScheduleConflict(message);
+  if (schedule) return new AppError(409, schedule[0], schedule[1]);
   if (message.includes('RESERVATION_CANCELLATION_NOT_ALLOWED')) {
     return new AppError(409, 'RESERVATION_CANCELLATION_NOT_ALLOWED', '실제 입실 전인 활성 예약만 취소할 수 있습니다. 최신 예약 상태를 확인해 주세요.');
   }

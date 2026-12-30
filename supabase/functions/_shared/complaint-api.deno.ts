@@ -7,6 +7,7 @@ import {
   createManualMaidPenalty,
   dbError,
   listComplaintInspectionSources,
+  listComplaints,
   mutateComplaint,
 } from "./complaint-api.ts";
 import {
@@ -487,10 +488,23 @@ Deno.test("direct penalty uses a verified admin session and a trimmed multiline 
     calls[0]?.p_request_hash === calls[1]?.p_request_hash,
     "normalized request hash",
   );
+  for (const penaltyScore of [0, 1, 10]) {
+    await createManualMaidPenalty(request({ penaltyScore }), clients, actor);
+    assert(
+      calls.at(-1)?.p_penalty_score === penaltyScore &&
+        calls.at(-1)?.p_request_hash !== calls[0]?.p_request_hash,
+      "the explicit score reaches the writer and affects the receipt hash",
+    );
+  }
   for (
-    const input of [{ reason: "　 " }, { reason: "가".repeat(501) }, {
-      penaltyScore: 0,
-    }, { penaltyScore: 11 }]
+    const input of [
+      { reason: "　 " },
+      { reason: "가".repeat(501) },
+      { expectedVersion: 1, penaltyScore: 0 },
+      ...[undefined, null, -1, 11, 1.5, "0", false].map((penaltyScore) => ({
+        penaltyScore,
+      })),
+    ]
   ) {
     try {
       await createManualMaidPenalty(request(input), clients, actor);
@@ -502,5 +516,117 @@ Deno.test("direct penalty uses a verified admin session and a trimmed multiline 
       );
     }
   }
-  assert(calls.length === 2, "invalid input never reaches the DB");
+  assert(calls.length === 5, "invalid input never reaches the DB");
+});
+
+Deno.test("maid feedback excludes scores across list, detail, events and response", async () => {
+  const id = (n: number) =>
+    "20000000-0000-4000-8000-" + String(n).padStart(12, "0");
+  const actor: EdgeActor = {
+    authUserId: id(1),
+    profileId: id(2),
+    role: "maid",
+    displayName: "메이드",
+    mustChangePassword: false,
+  };
+  const manager: EdgeActor = { ...actor, role: "admin", profileId: id(9) };
+  const time = "2026-12-09T10:00:00Z";
+  const decision = {
+    id: id(6),
+    complaintId: id(3),
+    decisionVersion: 1,
+    decisionKind: "initial",
+    priorDecisionId: null,
+    finding: "confirmed",
+    penaltyScore: 3,
+    reworkRequired: false,
+    decidedAt: time,
+    internalNote: "hidden",
+  };
+  const row = {
+    id: id(3),
+    maidProfileId: id(2),
+    roomId: null,
+    cleaningTargetId: null,
+    cleaningAttemptId: null,
+    submissionId: null,
+    inspectionDecisionId: null,
+    originalEarningId: null,
+    status: "decided",
+    category: "manual_penalty",
+    reason: "근무 안내",
+    version: 2,
+    receivedAt: time,
+    updatedAt: time,
+    firstDecidedAt: time,
+    responseDeadline: time,
+    currentDecisionId: decision.id,
+    currentDecision: decision,
+    maidResponse: null,
+    reworkDecision: null,
+    totalPenaltyScore: 8,
+  };
+  const event = {
+    eventId: 1,
+    eventType: "decided",
+    toStatus: "decided",
+    caseVersion: 2,
+    occurredAt: time,
+    decision,
+  };
+  const backend = {
+    admin: {
+      rpc: (name: string) => {
+        const data = name === "list_complaint_cases_page"
+          ? {
+            complaints: [row],
+            hasMore: false,
+            lastReceivedAt: null,
+            lastId: null,
+          }
+          : name === "list_complaint_history_page"
+          ? { events: [event], hasMore: false, lastEventId: null }
+          : row;
+        return Promise.resolve({ data, error: null });
+      },
+    },
+  } as unknown as EdgeClients;
+  const request = new Request(
+    "http://local/v1/complaints?from=2026-12-09T00:00:00Z&to=2026-12-10T00:00:00Z",
+  );
+  const history = new Request(`http://local/v1/complaints/${row.id}/history`);
+  const content = [
+    await listComplaints(request, backend, actor),
+    await complaintDetail(backend, actor, row.id),
+    await complaintHistory(history, backend, actor, row.id),
+    await mutateComplaint(
+      new Request(`http://local/v1/complaints/${row.id}/response`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": "feedback-ack-001",
+        },
+        body: JSON.stringify({
+          expectedVersion: 2,
+          responseType: "acknowledged",
+        }),
+      }),
+      backend,
+      actor,
+      row.id,
+      "response",
+    ),
+  ];
+  assert(JSON.stringify(content).includes(row.reason), "keeps the feedback");
+  assert(
+    !/penaltyScore|internalNote/i.test(JSON.stringify(content)),
+    "no scores or internal notes",
+  );
+  for (
+    const view of [
+      await listComplaints(request, backend, manager),
+      await complaintDetail(backend, manager, row.id),
+      await complaintHistory(history, backend, manager, row.id),
+    ]
+  ) assert(JSON.stringify(view).includes('"penaltyScore":3'), "admin decision");
 });

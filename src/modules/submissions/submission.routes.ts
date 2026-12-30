@@ -71,6 +71,16 @@ export function createSubmissionRoutes(
     const authenticated = [app.authenticate, app.requirePasswordChanged];
     const maid = [...authenticated, requireMaid];
     const admin = [...authenticated, app.requireAdmin];
+    for (const action of ['revisions', 'pay-adjustments'] as const) {
+      app.post(`/v1/cleaning-history/:submissionId/${action}`, {
+        preHandler: action === 'revisions' ? maid : admin,
+        bodyLimit: 96 * 1024
+      }, async (request) => {
+        noQuery(request);
+        const { submissionId } = submissionParams.parse(request.params);
+        return service.historyCommand(request.actor, action, submissionId.toLowerCase(), request.body, key(request));
+      });
+    }
     const limitedActors = new WeakMap<FastifyRequest, SubmissionActor>();
     const submissionMaid = authenticateLimitedSubmission
       ? [async (request: FastifyRequest) => {
@@ -95,7 +105,7 @@ export function createSubmissionRoutes(
     app.post('/v1/attempts/:attemptId/submissions', { preHandler: submissionMaid }, async (request, reply) => {
       noQuery(request);
       const { attemptId } = attemptParams.parse(request.params);
-      const body = z.object({ clientSubmissionId: id, expectedRevision: z.int().min(0), candleCount: z.int().min(0) }).strict().parse(request.body);
+      const body = z.object({ clientSubmissionId: id, expectedRevision: z.int().min(0), candleCount: z.int().min(0).max(2147483647) }).strict().parse(request.body);
       const commandActor = limitedActors.get(request) ?? request.actor;
       return reply.code(201).send({ submission: await service.create(commandActor, attemptId, body.clientSubmissionId, body.expectedRevision, body.candleCount, key(request)) });
     });

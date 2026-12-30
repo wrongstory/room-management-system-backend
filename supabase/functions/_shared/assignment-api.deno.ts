@@ -231,6 +231,63 @@ Deno.test("prestart commands preserve actor CAS canonical retry and safe project
   }
 });
 
+Deno.test("cancellation requests never require a typed reason or switch to a cancellation command", async () => {
+  const { clients, calls } = prestartClients();
+  const minimal = {
+    expectedCurrentAssignmentId: assignmentId,
+    expectedAssignmentVersion: 2,
+  };
+  for (
+    const input of [minimal, { ...minimal, reasonCode: "OPERATIONAL_CHANGE" }]
+  ) {
+    await prestartCommand(
+      request("/test", "POST", input),
+      clients,
+      maid,
+      targetId,
+      "cancellation-requests",
+    );
+  }
+  assert(
+    calls.length === 2 &&
+      calls.every((c) =>
+        c.name === "request_assignment_cancellation" &&
+        c.args.p_reason_code === "OPERATIONAL_CHANGE" &&
+        c.args.p_reason_detail === null
+      ),
+    "request only",
+  );
+  assert(
+    calls[0].args.p_request_hash === calls[1].args.p_request_hash,
+    "same logical request",
+  );
+  for (const decision of ["approved", "rejected"]) {
+    await prestartCommand(
+      request("/test", "POST", { ...minimal, decision }),
+      clients,
+      admin,
+      targetId,
+      "decision",
+    );
+    assert(
+      calls.at(-1)?.args.p_reason_code === decision.toUpperCase(),
+      "server decision code",
+    );
+  }
+  for (const reasonCode of [null, "", "GUEST_NO_SHOW"]) {
+    const error = await captureEdgeError(() =>
+      prestartCommand(
+        request("/test", "POST", { ...minimal, reasonCode }),
+        clients,
+        maid,
+        targetId,
+        "cancellation-requests",
+      )
+    );
+    assert(error.status === 400, "explicit invalid reason");
+  }
+});
+
 Deno.test("admin unavailable cancellation binds live session and nullable attempt CAS", async () => {
   const { clients, calls } = prestartClients();
   const sessionId = "80000000-0000-4000-8000-000000000001";
@@ -3019,4 +3076,145 @@ Deno.test("reclean recovery authorizes admins and projects the versioned replace
       calls[0].args.p_reason_code === body.reasonCode,
     "the recovery RPC is bound to the latest actor session",
   );
+});
+
+Deno.test("#720 no-show closes only the identified admin checkout and rejects old maid clients", async () => {
+  const path = "/v1/assignments/" + targetId + "/cancel-no-show";
+  const action = "cancel-no-show";
+  const session = "90000000-0000-4000-8000-000000000001";
+  const attemptId = "70000000-0000-4000-8000-000000000001";
+  const body = {
+    ...prestartBody,
+    expectedAttemptId: attemptId,
+    expectedExecutionVersion: 4,
+    reasonCode: "GUEST_NO_SHOW",
+    confirmed: true,
+  };
+  const match = prestartPath(path);
+  assert(match?.action === action && match.id === targetId, "exact route");
+  const { clients, calls } = prestartClients();
+  for (const actor of [maid, developer]) {
+    const error = await captureEdgeError(() =>
+      prestartCommand(
+        request(path, "POST", body),
+        clients,
+        actor,
+        targetId,
+        action,
+        session,
+      )
+    );
+    assert(error.code === "ADMIN_REQUIRED", "admin authority before RPC");
+  }
+  for (
+    const input of [
+      { ...body, confirmed: false },
+      { ...body, expectedAttemptId: null },
+      { ...body, expectedExecutionVersion: null },
+      { ...body, extra: true },
+    ]
+  ) {
+    const error = await captureEdgeError(() =>
+      prestartCommand(
+        request(path, "POST", input),
+        clients,
+        admin,
+        targetId,
+        action,
+        session,
+      )
+    );
+    assert(error.code === "ASSIGNMENT_NO_SHOW_INVALID", "strict request");
+  }
+  assert(calls.length === 0, "no effects before authorization and validation");
+  const conflict = await captureEdgeError(() =>
+    prestartCommand(
+      request(path, "POST", body),
+      prestartClients("ASSIGNMENT_NO_SHOW_CONFLICT").clients,
+      admin,
+      targetId,
+      action,
+      session,
+    )
+  );
+  assert(conflict.status === 409, "stale execution");
+  for (const attempt of [null, attemptId]) {
+    const execution = attempt === null ? null : 4;
+    const expected = {
+      status: "cancelled",
+      cleaningTargetId: targetId,
+      assignmentId,
+      attemptId: attempt,
+      reasonCode: "GUEST_NO_SHOW",
+    };
+    const backend = {
+      admin: {
+        rpc: (name: string, args: Record<string, unknown>) => {
+          assert(name === "cancel_no_show_cleaning_assignment", "fixed RPC");
+          assert(
+            args.p_session_id === session &&
+              args.p_actor_profile_id === admin.profileId &&
+              args.p_expected_assignment_id === assignmentId &&
+              args.p_expected_assignment_version === 2 &&
+              args.p_expected_attempt_id === attempt &&
+              args.p_expected_execution_version === execution &&
+              args.p_idempotency_key === "assignment-test-0001",
+            "same identity and versions",
+          );
+          return Promise.resolve({
+            data: { ...expected, private: "hidden" },
+            error: null,
+          });
+        },
+      },
+    } as unknown as EdgeClients;
+    const result = await prestartCommand(
+      request(path, "POST", {
+        ...body,
+        expectedAttemptId: attempt,
+        expectedExecutionVersion: execution,
+      }),
+      backend,
+      admin,
+      targetId,
+      action,
+      session,
+    );
+    assert(JSON.stringify(result) === JSON.stringify(expected), "safe receipt");
+  }
+});
+
+Deno.test("#720 only the current admin card projects no-show permission after start", async () => {
+  const attemptId = "70000000-0000-4000-8000-000000000001";
+  for (const actor of [admin, maid]) {
+    const { clients } = readClients([assignmentRow({ revision: 999 })], {
+      target: {
+        status: "in_progress",
+        noShowCancellation: { assignmentId, attemptId, executionVersion: 4 },
+      },
+      attempts: [{
+        id: attemptId,
+        assignment_id: assignmentId,
+        attempt_number: 1,
+        status: "in_progress",
+      }],
+    });
+    const [card] = await listAssignments(
+      request("/v1/assignments?serviceDate=2026-09-04"),
+      clients,
+      actor,
+    );
+    assert(card && !card.canCancel, "manual request flag remains separate");
+    if (actor.role === "admin") {
+      assert(
+        card.targetAssignmentVersion === 999 &&
+          card.noShowCancellation?.attemptId === attemptId &&
+          card.noShowCancellation?.executionVersion === 4 &&
+          !("assignmentId" in card.noShowCancellation),
+        "latest target and bound attempt versions",
+      );
+    } else {
+      assert(!("noShowCancellation" in card), "never expose to maid");
+    }
+  }
 });

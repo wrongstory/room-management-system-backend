@@ -64,9 +64,17 @@ describe('#336 data-only registered source OpenAPI generation', () => {
     const globalCodes = openApiDocument.components.schemas.ErrorCode.enum;
     // Day-use contributes two codes; field-readiness publishes its four
     // input/eligibility/block/response codes in the shared error contract.
-    expect(globalCodes).toHaveLength(404);
-    expect(new Set(globalCodes).size).toBe(404);
+    // #716 adds all 18 search, revision, photo and pay errors to the shared contract.
+    expect(globalCodes).toHaveLength(431);
+    expect(new Set(globalCodes).size).toBe(431);
     expect(globalCodes).toEqual(expect.arrayContaining([
+      'CLEANING_PAY_STALE', 'CLEANING_REVISION_CLOSED', 'CLEANING_BONUS_UNAVAILABLE'
+    ]));
+    expect(globalCodes).toEqual(expect.arrayContaining([
+      'ASSIGNMENT_NO_SHOW_INVALID', 'ASSIGNMENT_NO_SHOW_CONFLICT', 'ASSIGNMENT_NO_SHOW_FAILED',
+      'CHECKED_OUT_RESERVATION_IMMUTABLE', 'RESERVATION_EXTENSION_ACCESS_CONFLICT',
+      'RESERVATION_EXTENSION_REPLAN_REQUIRED', 'CHECKOUT_INCIDENT_OPEN',
+      'OCCUPIED_RESERVATION_SCHEDULE_LOCKED', 'MANUAL_CHECKOUT_REQUIRED',
       'ROOM_FIXED_MEMO_INVALID', 'ROOM_FIXED_MEMO_FORBIDDEN', 'ROOM_FIXED_MEMO_RESPONSE_INVALID'
     ]));
     expect(globalCodes).toContain('ATTEMPT_SUMMARY_QUERY_FAILED');
@@ -79,11 +87,11 @@ describe('#336 data-only registered source OpenAPI generation', () => {
     expect(globalCodes).toContain('DAY_USE_RESERVATION_REQUIRES_END');
     expect(globalCodes).toContain('DAY_USE_DATE_MISMATCH');
     for (const code of postApprovalOpenApiErrorCodes) expect(globalCodes).toContain(code);
-    expect(Object.keys(openApiDocument.paths)).toHaveLength(183);
+    expect(Object.keys(openApiDocument.paths)).toHaveLength(186);
     const globalOperations = Object.values(openApiDocument.paths).flatMap(item => Object.values(item))
       .filter((value): value is { operationId: string } => Boolean(value && typeof value === 'object' && 'operationId' in value));
-    expect(globalOperations).toHaveLength(199);
-    expect(new Set(globalOperations.map(value => value.operationId)).size).toBe(199);
+    expect(globalOperations).toHaveLength(202);
+    expect(new Set(globalOperations.map(value => value.operationId)).size).toBe(202);
   });
   it('retains binary MIME/size, CAS headers and independent administrator-only handover', () => {
     const values = Object.values(postApprovalOpenApiFragment.paths).flatMap(item => Object.values(item));

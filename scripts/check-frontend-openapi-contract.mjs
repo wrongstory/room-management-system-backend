@@ -32,8 +32,8 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 183, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 199, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 186, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 202, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const fieldReadiness = document.paths['/v1/rooms/{roomId}/readiness/confirm']?.post;
 const readinessResolution = document.paths['/v1/rooms/{roomId}/readiness-resolution']?.get;
 assert(fieldReadiness?.operationId === 'confirmRoomFieldReadiness'
@@ -49,6 +49,14 @@ assert(initialReadiness?.operationId === 'confirmRoomInitialReadiness' && initia
   'Only the administrator can confirm initial room readiness.');
 assert(resolveRef(initialReadiness.requestBody.content['application/json'].schema).properties.confirmed.const === true,
   'The client must explicitly confirm the room readiness check.');
+const noShow = document.paths['/v1/assignments/{cleaningTargetId}/cancel-no-show']?.post;
+assert(noShow?.operationId === 'cancelNoShowCleaningAssignment' && noShow['x-required-roles'].join(',') === 'admin',
+  'Only administrators may cancel a no-show checkout cleaning.');
+const noShowBody = resolveRef(noShow.requestBody.content['application/json'].schema);
+assert(noShowBody.properties.reasonCode.const === 'GUEST_NO_SHOW' && noShowBody.properties.confirmed.const === true &&
+  document.components.schemas.AssignmentCard.properties.noShowCancellation &&
+  !document.components.schemas.AssignmentCard.required.includes('noShowCancellation'),
+  'The no-show action needs explicit confirmation and a separate optional assignment capability.');
 const recleanRecovery = document.paths['/v1/assignments/{cleaningTargetId}/reclean-recovery']?.post;
 assert(recleanRecovery?.operationId === 'resolveInspectionRecleanRecovery' && recleanRecovery['x-required-roles'].join(',') === 'admin',
   'The administrator must use the reclean recovery command.');
@@ -59,6 +67,19 @@ const administrativeClose = document.paths['/v1/complaints/{complaintId}/adminis
 assert(administrativeClose?.operationId === 'administrativelyCloseComplaint' && administrativeClose['x-required-roles'].join(',') === 'admin',
   'An administrator can close an unanswered complaint by an unavailable original maid.');
 const errorCodes = document.components.schemas.ErrorCode.enum;
+for (const [suffix, id, role] of [
+  ['revisions', 'reviseCompletedCleaning', 'maid'],
+  ['pay-adjustments', 'adjustCleaningSubmissionPay', 'admin']
+]) {
+  const command = document.paths['/v1/cleaning-history/{submissionId}/' + suffix]?.post;
+  assert(command?.operationId === id && command['x-required-roles'].join(',') === role
+    && command.parameters.some(p => p.name === 'Idempotency-Key' && p.required)
+    && command.requestBody.required && command.responses['409'], 'Submission history commands need role, receipt and conflict guards.');
+}
+for (const code of ['CLEANING_PAY_STALE', 'CLEANING_PAY_UNCHANGED', 'CLEANING_BONUS_UNAVAILABLE',
+  'CLEANING_REVISION_CLOSED', 'SUBMISSION_VERSION_CONFLICT', 'CLEANING_PAY_SOURCE_NOT_FOUND']) {
+  assert(errorCodes.includes(code), `Cleaning history must expose ${code}.`);
+}
 for (const code of ['RECLEAN_WINDOW_NOT_AVAILABLE', 'INSPECTION_RECLEAN_RECOVERY_REQUIRED',
   'COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE', 'PHOTO_BODY_TIMEOUT']) {
   assert(errorCodes.includes(code), `The source error inventory must include ${code}.`);
@@ -106,11 +127,12 @@ const manualPenaltyRequest = resolveRef(manualPenalty.requestBody.content['appli
 assert(manualPenalty['x-required-roles'].join(',') === 'admin'
   && manualPenaltyRequest.required.join(',') === 'maidProfileId,penaltyScore,reason,expectedVersion'
   && manualPenaltyRequest.additionalProperties === false
-  && manualPenaltyRequest.properties.penaltyScore.minimum === 1
+  && manualPenaltyRequest.properties.penaltyScore.type === 'integer'
+  && manualPenaltyRequest.properties.penaltyScore.minimum === 0
   && manualPenaltyRequest.properties.penaltyScore.maximum === 10
   && manualPenaltyRequest.properties.reason.maxLength === 500
   && manualPenaltyRequest.properties.expectedVersion.const === 0,
-  'Direct maid penalties must match the deployed frontend request without a cleaning source.');
+  'Manual feedback needs a score from 0 to 10 and a reason without a cleaning source.');
 const reclean = document.paths['/v1/admin/reclean-templates'];
 const rejection = document.paths['/v1/inspections/{submissionId}/reject'].post;
 const rejectionBody = resolveRef(rejection.requestBody.content['application/json'].schema);

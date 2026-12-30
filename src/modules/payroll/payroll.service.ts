@@ -195,19 +195,20 @@ function lateEarning(value: unknown): PayrollLateEarning {
   const row = object(value);
   return { earningId: uuid(row.earningId), earnedOn: date(row.earnedOn), amount: integer(row.amount) };
 }
-function adjustment(value: unknown): PayrollAdjustmentEntry {
+function adjustment(value: unknown, role: Actor['role']): PayrollAdjustmentEntry {
   const row = object(value);
   const reasonCode = text(row.reasonCode);
   if (!['earning_correction', 'adjustment_correction', 'earning_reversal', 'adjustment_reversal', 'late_earning_carry', 'performer_transfer_out', 'performer_transfer_in', 'MANUAL_PAYROLL_ADDITION'].includes(reasonCode)) throw payrollDatabaseError(null);
   return { adjustmentId: uuid(row.adjustmentId), availableWeekStart: date(row.availableWeekStart),
     amount: signedInteger(row.amount), reasonCode: reasonCode as PayrollAdjustmentReason,
     alreadyClaimed: boolean(row.alreadyClaimed),
-    ...(reasonCode === 'MANUAL_PAYROLL_ADDITION' ? { reason: text(row.reason), weekStart: date(row.weekStart),
+    ...(reasonCode === 'MANUAL_PAYROLL_ADDITION' ? {
+      ...(role === 'admin' ? { reason: text(row.reason) } : {}), weekStart: date(row.weekStart),
       paidWeekStart: row.paidWeekStart === null ? null : date(row.paidWeekStart) } : {}) };
 }
 function adjustmentProjection(value: unknown): PayrollAdjustmentProjection {
   const row = object(value);
-  const entry = adjustment({ ...row, alreadyClaimed: false });
+  const entry = adjustment({ ...row, alreadyClaimed: false }, 'admin');
   const optionalUuid = (key: string): string | undefined => row[key] === undefined ? undefined : uuid(row[key]);
   if (row.currency !== 'KRW' || (row.rootEarningId === undefined) === (row.manualAdditionId === undefined)) throw payrollDatabaseError(null);
   return { ...entry, maidProfileId: uuid(row.maidProfileId), bookVersion: integer(row.bookVersion),
@@ -467,7 +468,7 @@ export class SupabasePayrollService implements PayrollService {
     if (!Array.isArray(page.entries)) throw payrollDatabaseError(null);
     if (page.entries.length > (input.limit ?? PAYROLL_ENTRY_PAGE_DEFAULT)) throw payrollDatabaseError(null);
     const entries = input.kind === 'items' ? page.entries.map(item)
-      : input.kind === 'lateEarnings' ? page.entries.map(lateEarning) : page.entries.map(adjustment);
+      : input.kind === 'lateEarnings' ? page.entries.map(lateEarning) : page.entries.map(row => adjustment(row, actor.role));
     const hasMore = boolean(page.hasMore);
     const lastDate = nullableDate(page.lastEarnedOn);
     const lastId = nullableUuid(page.lastEarningId);
