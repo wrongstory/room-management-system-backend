@@ -32,8 +32,8 @@ const effectiveParameters = (pathItem, operation) => {
 
 assert(document.openapi === '3.1.1', `Frontend generator requires OpenAPI 3.1.1, received ${document.openapi}.`);
 assert(document.info.version === '0.6.0', `Unexpected source API version ${document.info.version}.`);
-assert(Object.keys(document.paths).length === 183, 'Update the frontend contract snapshot and reviewed path inventory.');
-assert(operations.length === 199, 'Update the frontend contract snapshot and reviewed operation inventory.');
+assert(Object.keys(document.paths).length === 185, 'Update the frontend contract snapshot and reviewed path inventory.');
+assert(operations.length === 201, 'Update the frontend contract snapshot and reviewed operation inventory.');
 const fieldReadiness = document.paths['/v1/rooms/{roomId}/readiness/confirm']?.post;
 const readinessResolution = document.paths['/v1/rooms/{roomId}/readiness-resolution']?.get;
 assert(fieldReadiness?.operationId === 'confirmRoomFieldReadiness'
@@ -59,6 +59,19 @@ const administrativeClose = document.paths['/v1/complaints/{complaintId}/adminis
 assert(administrativeClose?.operationId === 'administrativelyCloseComplaint' && administrativeClose['x-required-roles'].join(',') === 'admin',
   'An administrator can close an unanswered complaint by an unavailable original maid.');
 const errorCodes = document.components.schemas.ErrorCode.enum;
+for (const [suffix, id, role] of [
+  ['revisions', 'reviseCompletedCleaning', 'maid'],
+  ['pay-adjustments', 'adjustCleaningSubmissionPay', 'admin']
+]) {
+  const command = document.paths['/v1/cleaning-history/{submissionId}/' + suffix]?.post;
+  assert(command?.operationId === id && command['x-required-roles'].join(',') === role
+    && command.parameters.some(p => p.name === 'Idempotency-Key' && p.required)
+    && command.requestBody.required && command.responses['409'], 'Submission history commands need role, receipt and conflict guards.');
+}
+for (const code of ['CLEANING_PAY_STALE', 'CLEANING_PAY_UNCHANGED', 'CLEANING_BONUS_UNAVAILABLE',
+  'CLEANING_REVISION_CLOSED', 'SUBMISSION_VERSION_CONFLICT', 'CLEANING_PAY_SOURCE_NOT_FOUND']) {
+  assert(errorCodes.includes(code), `Cleaning history must expose ${code}.`);
+}
 for (const code of ['RECLEAN_WINDOW_NOT_AVAILABLE', 'INSPECTION_RECLEAN_RECOVERY_REQUIRED',
   'COMPLAINT_ADMINISTRATIVE_CLOSE_NOT_ELIGIBLE', 'PHOTO_BODY_TIMEOUT']) {
   assert(errorCodes.includes(code), `The source error inventory must include ${code}.`);

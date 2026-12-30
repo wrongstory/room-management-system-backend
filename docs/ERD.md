@@ -1,3 +1,10 @@
+## #716 청소 완료와 정정 이력
+
+일반 청소 한 제출에 자동 완료 근거 1건과 폭탄방 추가금 결정 최대 1건을 연결한다.
+제출본과 수정 차수로 수정 내용 및 증빙 사진을 추적한다. 급여 정정은 별도 차수로
+이전·변경 총액과 관리자, 사유를 남기고 차액이 있으면 주급 조정 원장 한 건에 연결한다.
+관리자 검수와 시스템 완료의 구분은 [#716 계약](CLEANING_SUBMISSION_716.md)을 따른다.
+
 ## #577 타입별 단가 변경
 
 room_types의 기존 base_cleaning_fee/version과 audit_events/command receipt를 사용한다. 새 관계나 원장 대체는 없다. admin만 catalog를 수정하고 이미 생성된 cleaning_targets.fee_snapshot/earnings/payroll은 보존한다. 실제 DB 검증·운영 적용은 별도 승인 전 미실행이다. [계약](ROOM_TYPE_CLEANING_FEE_577.md).

@@ -22,7 +22,12 @@ export const DEFERRED_RESET_RELATION = 'private.room_fixed_memo_revisions';
 export const DEFERRED_TEST_PUSH = 'private.web_push_test_requests';
 export const DEFERRED_ROOM_IMPORT_KEY = 'private.room_import_signing_key';
 export const DEFERRED_PERFORMER_LEDGER = 'private.cleaning_performer_corrections';
-const deferredRelations = [DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY, DEFERRED_PERFORMER_LEDGER];
+export const DEFERRED_SUBMISSION_RELATIONS = Object.freeze([
+  'private.submission_completions', 'private.submission_bonus_decisions', 'private.cleaning_revisions',
+  'private.cleaning_revision_photos', 'private.submission_pay_adjustments',
+]);
+const deferredRelations = [DEFERRED_RESET_RELATION, DEFERRED_TEST_PUSH, DEFERRED_ROOM_IMPORT_KEY,
+  DEFERRED_PERFORMER_LEDGER, ...DEFERRED_SUBMISSION_RELATIONS];
 const phases = new Set(['INPUT', 'CATALOG_STRUCTURE', 'DEFERRED_STRUCTURE', 'FULL_CATALOG_BLOCK',
   'REVIEWED_PLAN', 'PHOTO_HOLD', 'NEGATIVE_FIXTURES', 'ENVIRONMENT', 'CHECKPOINT', 'CATALOG_READ', 'SOURCE_RECHECK']);
 class FinalCatalogError extends Error {
@@ -118,6 +123,65 @@ function assertPerformerLedgerStructure(catalog) {
   assert.deepEqual(triggers.map(t => [t.name,t.enabled]),[['cleaning_performer_corrections_immutable','O']]);
 }
 
+// #716 adds a connected set of append-only records. A partial installation,
+// unknown inbound reference or missing upload guard is not a reviewed reset policy.
+function assertSubmissionLedgerStructure(catalog) {
+  const [completion, bonus, revision, photo, pay] = DEFERRED_SUBMISSION_RELATIONS;
+  const ledgers = [
+    [completion, ['submission_id'], [['submission_id', 'uuid'], ['completed_at', 'timestamptz']]],
+    [bonus, ['submission_id'], [['submission_id', 'uuid'], ['amount', 'int4'], ['revision', 'int8'],
+      ['decided_by', 'uuid'], ['decided_at', 'timestamptz']]],
+    [revision, ['submission_id', 'revision'], [['submission_id', 'uuid'], ['revision', 'int8'],
+      ['edited_by', 'uuid'], ['edited_at', 'timestamptz'], ['changes', 'jsonb']]],
+    [photo, ['submission_id', 'revision', 'photo_version_id'], [['submission_id', 'uuid'], ['revision', 'int8'],
+      ['photo_version_id', 'uuid'], ['display_order', 'int4']]],
+    [pay, ['id'], [['id', 'uuid'], ['submission_id', 'uuid'], ['revision', 'int8'], ['pay_revision', 'int8'],
+      ['kind', 'text'], ['previous_amount', 'int4'], ['current_amount', 'int4'], ['adjustment_id', 'uuid', true],
+      ['reason', 'text'], ['decided_by', 'uuid'], ['decided_at', 'timestamptz']]],
+  ];
+  for (const [name, primaryColumns, columns] of ledgers) {
+    const table = catalog.relations.find(row => row.name === name);
+    const stem = name.split('.')[1];
+    assert.deepEqual(table, { name, kind: 'r', rls: true, forceRls: false,
+      columns: columns.map(([column, type, nullable = false], i) =>
+        ({ name: column, position: i + 1, type: `pg_catalog.${type}`, nullable })),
+      keys: [{ name: `${stem}_pkey`, columns: primaryColumns, primary: true,
+        valid: true, immediate: true, partial: false, expressions: false }] });
+    const triggers = catalog.triggers.filter(trigger => trigger.relation === name);
+    const guard = name === pay ? 'submission_pay_append_only' : `${stem}_immutable`;
+    assert.deepEqual(triggers.map(t => [t.name, t.enabled]), [[guard, 'O']]);
+  }
+  const edges = catalog.foreignKeys.filter(fk =>
+    DEFERRED_SUBMISSION_RELATIONS.includes(fk.source) || DEFERRED_SUBMISSION_RELATIONS.includes(fk.target) ||
+    (fk.source === 'public.inspection_decisions' && fk.sourceColumns.includes('decided_by')));
+  const refs = [
+    [completion, ['submission_id'], 'public.cleaning_submissions'],
+    [bonus, ['submission_id'], completion, ['submission_id']], [bonus, ['decided_by'], 'public.profiles'],
+    [revision, ['submission_id'], completion, ['submission_id']], [revision, ['edited_by'], 'public.profiles'],
+    [photo, ['submission_id', 'revision'], revision, ['submission_id', 'revision']],
+    [photo, ['photo_version_id'], 'private.attempt_photo_versions'],
+    [pay, ['submission_id'], 'public.cleaning_submissions'], [pay, ['decided_by'], 'public.profiles'],
+    [pay, ['adjustment_id'], 'public.payroll_adjustments'],
+    ['public.inspection_decisions', ['decided_by'], 'public.profiles'],
+  ];
+  assert.equal(edges.length, refs.length);
+  for (const [source, sourceColumns, target, targetColumns = ['id']] of refs) {
+    const name = [source.split('.')[1], ...sourceColumns, 'fkey'].join('_');
+    const fk = edges.find(row => row.source === source && row.name === name);
+    assert(fk);
+    const { definition: _definition, ...structure } = fk;
+    assert.deepEqual(structure, { source, target, name, sourceColumns, targetColumns,
+      targetKey: `${target.split('.')[1]}_pkey`, match: 's', onDelete: 'a', onUpdate: 'a',
+      validated: true, deferrable: false, initiallyDeferred: false });
+  }
+  const inspection = catalog.relations.find(row => row.name === 'public.inspection_decisions');
+  const actor = inspection.columns.find(row => row.name === 'decided_by');
+  assert(actor?.type === 'pg_catalog.uuid' && actor.nullable);
+  const upload = catalog.triggers.find(row => row.relation === 'private.photo_upload_acceptances' &&
+    row.name === 'zzz_cleaning_revision_upload');
+  assert.equal(upload?.enabled, 'O');
+}
+
 function assertRoomImportKeyStructure(catalog) {
   const table = catalog.relations.find(row => row.name === DEFERRED_ROOM_IMPORT_KEY);
   assert.deepEqual(table, { name: DEFERRED_ROOM_IMPORT_KEY, kind: 'r', rls: true, forceRls: true,
@@ -158,6 +222,7 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
     const fullRelations = [...fullCatalog.relations, ...fullCatalog.boundaryRelations].map(table => table.name);
     const reviewedNames = [...Object.values(resetRelationGroups).flat(), 'auth.users'].sort();
     const deferredNames = new Set(deferredRelations.filter(name => fullRelations.includes(name)));
+    const hasSubmissionLedger = DEFERRED_SUBMISSION_RELATIONS.some(name => deferredNames.has(name));
     const deferred = deferredNames.size > 0;
     assert.deepEqual([...fullRelations].sort(), [...reviewedNames, ...deferredNames].sort());
     const fullBinding = { projectRef: 'a'.repeat(20), sourceCommit, catalogFingerprint,
@@ -168,6 +233,7 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
       if (deferredNames.has(DEFERRED_TEST_PUSH)) assertTestPushStructure(fullCatalog);
       if (deferredNames.has(DEFERRED_ROOM_IMPORT_KEY)) assertRoomImportKeyStructure(fullCatalog);
       if (deferredNames.has(DEFERRED_PERFORMER_LEDGER)) assertPerformerLedgerStructure(fullCatalog);
+      if (hasSubmissionLedger) assertSubmissionLedgerStructure(fullCatalog);
       phase = 'FULL_CATALOG_BLOCK';
       assert.throws(() => createResetReadPlan(fullCatalog, fullBinding), /^Error: RESET_READ_PLAN_REJECTED$/u);
       const blocked = inspectResetProtectionPlan(syntheticFixture(fullCatalog, fullBinding));
@@ -178,7 +244,7 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
     }
 
     // The full source catalog remains bound above and MUST remain blocked for
-    // #551, #622 and #632. This separately bound projection exercises only previously reviewed
+    // #551, #622, #632, #657 and #716. This separately bound projection exercises only previously reviewed
     // relations, never pretends that the deferred ledger was compiled or cleared.
     phase = 'REVIEWED_PLAN';
     const { catalog, catalogFingerprint: reviewedCatalogFingerprint } = validateResetCatalog({ ...fullCatalog,
@@ -243,7 +309,8 @@ export function inspectFinalResetCatalog(input, sourceCommit) {
       relationCount: fullRelations.length, foreignKeyCount: fullCatalog.foreignKeys.length,
       reviewedCatalogFingerprint, reviewedRelationCount: relations.length, reviewedForeignKeyCount: catalog.foreignKeys.length,
       deferredRelationCount: deferredNames.size, compiledScope: 'REVIEWED_RESET_RELATIONS_ONLY',
-      fullCatalogReadPlan: deferredNames.has(DEFERRED_PERFORMER_LEDGER) ? 'BLOCKED_UNCLASSIFIED_PERFORMER_LEDGER'
+      fullCatalogReadPlan: hasSubmissionLedger ? 'BLOCKED_UNCLASSIFIED_SUBMISSION_LEDGERS'
+        : deferredNames.has(DEFERRED_PERFORMER_LEDGER) ? 'BLOCKED_UNCLASSIFIED_PERFORMER_LEDGER'
         : deferredNames.has(DEFERRED_ROOM_IMPORT_KEY) ? 'BLOCKED_UNCLASSIFIED_ROOM_IMPORT_KEY'
         : deferredNames.has(DEFERRED_TEST_PUSH) ? 'BLOCKED_UNCLASSIFIED_TEST_PUSH'
         : deferred ? 'BLOCKED_UNCLASSIFIED_551' : 'COMPILED_NOT_EXECUTED',

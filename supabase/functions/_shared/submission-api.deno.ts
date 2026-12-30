@@ -143,10 +143,35 @@ Deno.test("maid submission commands preserve scoped actor hash and redact raw ex
     current: true,
     photoCount: 2,
     candleCount: 1,
+    completion: {
+      revision: 1,
+      editableUntil: "2026-09-10T00:00:00+09:00",
+      canEdit: true,
+      bombReported: false,
+    },
+    pay: {
+      payRevision: 0,
+      currentAmount: 16000,
+      bonusStatus: "none",
+      bonusAmount: null,
+    },
     requestHash: "never-return",
     raw_state: { providerLocator: "never-return" },
   };
   const { clients, calls } = clientsFor(projection);
+  const oversized = await failure(() =>
+    createSubmission(
+      request(`/v1/attempts/${attemptId}/submissions`, {
+        clientSubmissionId: "60000000-0000-4000-8000-000000000001",
+        expectedRevision: 0,
+        candleCount: 2147483648,
+      }),
+      clients,
+      maid,
+      attemptId,
+    )
+  );
+  assert(oversized.status === 400 && !calls.length, "reject candle overflow");
   const result = await createSubmission(
     request(`/v1/attempts/${attemptId}/submissions`, {
       clientSubmissionId: "60000000-0000-4000-8000-000000000001",
@@ -158,10 +183,16 @@ Deno.test("maid submission commands preserve scoped actor hash and redact raw ex
     attemptId,
   );
   assert(
-    calls[0].name === "create_cleaning_submission_with_session",
+    calls[0].name === "complete_cleaning_submission_with_session",
     "exact RPC",
   );
   assert(calls[0].args.p_session_id === sessionId, "exact verified session");
+  assert(
+    JSON.stringify(result.completion) ===
+        JSON.stringify(projection.completion) &&
+      (result.pay as Record<string, unknown>).payRevision === 0,
+    "the completion and pay state are returned for new submissions",
+  );
   assert(
     calls[0].args.p_actor_profile_id === maid.profileId &&
       /^[a-f0-9]{64}$/.test(String(calls[0].args.p_request_hash)),

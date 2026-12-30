@@ -1340,8 +1340,62 @@ Table public.inspection_decisions {
   decision text [not null]
   reason_code text
   reason_detail text
-  decided_by uuid [not null]
+  decided_by uuid [note: 'Null only for the automatic FINAL_SUBMISSION approval proof']
   decided_at timestamptz [not null]
+}
+
+Table private.submission_completions {
+  submission_id uuid [pk, ref: - public.cleaning_submissions.id]
+  completed_at timestamptz [not null]
+}
+
+Table private.submission_bonus_decisions {
+  submission_id uuid [pk, ref: - private.submission_completions.submission_id]
+  revision bigint [not null]
+  amount integer [not null]
+  decided_by uuid [not null, ref: > public.profiles.id]
+  decided_at timestamptz [not null]
+}
+
+Table private.cleaning_revisions {
+  submission_id uuid [not null, ref: > private.submission_completions.submission_id]
+  revision bigint [not null]
+  edited_by uuid [not null, ref: > public.profiles.id]
+  edited_at timestamptz [not null]
+  changes jsonb [not null]
+  indexes {
+    (submission_id, revision) [pk]
+  }
+}
+
+Table private.cleaning_revision_photos {
+  submission_id uuid [not null]
+  revision bigint [not null]
+  photo_version_id uuid [not null, ref: > private.attempt_photo_versions.id]
+  display_order integer [not null]
+  indexes {
+    (submission_id, revision, photo_version_id) [pk]
+    (submission_id, revision, display_order) [unique]
+  }
+}
+
+Ref: private.cleaning_revision_photos.(submission_id, revision) > private.cleaning_revisions.(submission_id, revision)
+
+Table private.submission_pay_adjustments {
+  id uuid [pk]
+  submission_id uuid [not null, ref: > public.cleaning_submissions.id]
+  revision bigint [not null]
+  pay_revision bigint [not null]
+  kind text [not null]
+  previous_amount integer [not null]
+  current_amount integer [not null]
+  adjustment_id uuid [unique, ref: - public.payroll_adjustments.id]
+  reason text [not null]
+  decided_by uuid [not null, ref: > public.profiles.id]
+  decided_at timestamptz [not null]
+  indexes {
+    (submission_id, pay_revision) [unique]
+  }
 }
 
 Table public.earnings {

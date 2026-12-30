@@ -241,6 +241,7 @@ import {
   verifiedRequestSessionId,
 } from "../_shared/runtime.ts";
 import {
+  changeCleaningHistory,
   createSubmission,
   decideBombRoom,
   decideSubmission,
@@ -1141,6 +1142,23 @@ async function handleApiRequestCore(
     }
     const submissionRoute = submissionPath(path);
     if (submissionRoute) {
+      if (
+        request.method === "POST" &&
+        (submissionRoute.kind === "revisions" ||
+          submissionRoute.kind === "pay-adjustments")
+      ) {
+        return jsonResponse(
+          await changeCleaningHistory(
+            request,
+            clients,
+            actor,
+            submissionRoute.submissionId,
+            submissionRoute.kind,
+          ),
+          200,
+          corsHeaders,
+        );
+      }
       if (submissionRoute.kind === "issue" && request.method === "POST") {
         return jsonResponse(
           {
