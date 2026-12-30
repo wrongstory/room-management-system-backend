@@ -923,7 +923,7 @@ begin
     left join lateral (
       select
         count(*)::integer as photo_count,
-        count(*) filter (where (r.expires_at is null or r.expires_at>v_as_of) and coalesce(r.media_availability,
+        count(*) filter (where coalesce(r.media_availability,
           case when purge.photo_version_id is not null then 'purged'
                when pv.purge_after > v_as_of then 'available'
                else 'unavailable' end) = 'available')::integer as available_count,
