@@ -2,17 +2,17 @@
   "schemaVersion": 1,
   "release": "dev",
   "hashAlgorithm": "sha256-lf-utf8",
-  "totalCount": 190,
+  "totalCount": 191,
   "baseline": {
     "count": 78,
     "head": "reservation_bookability_optional_guest_count"
   },
   "pending": {
-    "count": 112,
+    "count": 113,
     "first": "assignment_unavailability_reassignment",
-    "head": "cleaning_history_search"
+    "head": "room_live_read_efficiency"
   },
-  "head": "cleaning_history_search",
+  "head": "room_live_read_efficiency",
   "migrations": [
     {
       "order": 1,
@@ -963,6 +963,11 @@
       "order": 190,
       "name": "cleaning_history_search",
       "sha256": "01c235fc69e1590f60dc19a2e02344aa7bc8e8500ceb8ef2e56ab67c060dbba4"
+    },
+    {
+      "order": 191,
+      "name": "room_live_read_efficiency",
+      "sha256": "ebe842fedb8bf31f9b987a11e3eb9b3d507f0f4e4d8482128bdb97996662ba1f"
     }
   ]
 }
