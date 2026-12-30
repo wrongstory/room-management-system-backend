@@ -196,7 +196,7 @@ describe('current room status public contract', () => {
     expect(openApiDocument.components.schemas.RoomReasonCode.enum).toContain(
       'RESERVATION_CURRENT'
     );
-    expect(Object.keys(openApiDocument.paths)).toHaveLength(183);
+    expect(Object.keys(openApiDocument.paths)).toHaveLength(185);
   });
 
   it('publishes an admin-only append-only occupancy correction contract', () => {

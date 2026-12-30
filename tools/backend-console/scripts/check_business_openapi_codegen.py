@@ -46,6 +46,44 @@ print('Python complaint intake codegen: both typed request variants serialize co
     subprocess.run([sys.executable, "-c", source, str(destination)], check=True)  # noqa: S603
 
 
+def check_cleaning_history_roundtrip(destination: Path) -> None:
+    source = """
+import sys
+from uuid import UUID
+sys.path.insert(0, sys.argv[1])
+from generated.api.cleaning_history.adjust_cleaning_submission_pay import _get_kwargs as adjust
+from generated.api.cleaning_history.revise_completed_cleaning import _get_kwargs as revise
+from generated.models.cleaning_pay_request import CleaningPayRequest
+from generated.models.cleaning_revision_request import CleaningRevisionRequest
+from generated.models.cleaning_pay_result import CleaningPayResult
+from generated.models.cleaning_revision_result import CleaningRevisionResult
+
+job, photo, evidence = [str(UUID(int=n)) for n in (1, 2, 3)]
+key = "cleaning-check-716"
+def check(command, model, suffix, payload):
+    args = command(submission_id=UUID(job), idempotency_key=key, body=model.from_dict(payload))
+    assert args["url"] == f"/v1/cleaning-history/{job}/{suffix}"
+    assert args["headers"]["Idempotency-Key"] == key and args["json"] == payload
+
+for bomb in (None, {"memo":"extra", "evidencePhotoIds":[evidence]}):
+    check(revise, CleaningRevisionRequest, "revisions", dict(expectedRevision=1, changes=dict(
+        photoIds=[photo], candleCount=0, roomIssues=[dict(memo="note", evidencePhotoIds=[])],
+        bombReport=bomb)))
+for kind, amount in (("total", 11000), ("bomb_bonus", 0), ("bomb_bonus", 700)):
+    check(adjust, CleaningPayRequest, "pay-adjustments", dict(expectedRevision=2,
+        expectedPayRevision=0, expectedAmount=12000, kind=kind, amount=amount, reason="checked"))
+pay = dict(submissionId=job, kind="total", revision=2, payRevision=1, previousAmount=12000,
+    currentAmount=11000, delta=-1000, bonusStatus="none", bonusAmount=None,
+    adjustmentId=evidence, availableWeekStart="2026-12-14")
+edit = dict(submissionId=job, revision=2, editableUntil="2026-12-21T00:00:00+09:00",
+    canEdit=True, bombReported=False)
+assert CleaningPayResult.from_dict(pay).to_dict() == pay
+assert CleaningRevisionResult.from_dict(edit).to_dict() == edit
+print("Python cleaning history: evidence, replay guards and signed pay delta roundtrip PASS")
+"""
+    subprocess.run([sys.executable, "-c", source, str(destination)], check=True)  # noqa: S603
+
+
 def check_performer_correction_roundtrip(destination: Path) -> None:
     source = """\
 import sys
@@ -331,12 +369,17 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError("#336 원본 바이너리 MIME/5MiB 계약이 잘못됐습니다.")
     codes = document["components"]["schemas"]["ErrorCode"]["enum"]
     if (
-        len(codes) != 404
-        or len(set(codes)) != 404
+        len(codes) != 422
+        or len(set(codes)) != 422
         or "ROOM_FIXED_MEMO_INVALID" not in codes
         or "ROOM_FIXED_MEMO_FORBIDDEN" not in codes
         or "ROOM_FIXED_MEMO_RESPONSE_INVALID" not in codes
         or not {
+            "CLEANING_REVISION_CLOSED",
+            "CLEANING_BONUS_UNAVAILABLE",
+            "CLEANING_PAY_STALE",
+            "CLEANING_PAY_UNCHANGED",
+            "CLEANING_PAY_SOURCE_NOT_FOUND",
             "PERFORMER_CORRECTION_FAILED",
             "PERFORMER_CORRECTION_INVALID",
             "PERFORMER_CORRECTION_NOT_FOUND",
@@ -368,7 +411,7 @@ def check_post_approval_contract(document: dict[str, Any]) -> None:
         raise RuntimeError(
             "#442/#532/#534 공통 safe error code union은 "
             "인증·객실 정정·배정 메모·가능일 승인·객실 일괄 등록·"
-            "현장 준비·대실·고정 메모 오류를 포함해 404개여야 합니다."
+            "현장 준비·대실·고정 메모·청소 제출·급여 정정 오류를 포함해 422개여야 합니다."
         )
 
 
@@ -864,8 +907,8 @@ def main() -> None:
     if document.get("info", {}).get("version") != "0.6.0":
         raise RuntimeError("전체 source OpenAPI version이 0.6.0이 아닙니다.")
     paths = document.get("paths")
-    if not isinstance(paths, dict) or len(paths) != 183:
-        raise RuntimeError("전체 source OpenAPI path 수가 183개와 다릅니다.")
+    if not isinstance(paths, dict) or len(paths) != 185:
+        raise RuntimeError("전체 source OpenAPI path 수가 185개와 다릅니다.")
     methods = {"get", "post", "put", "patch", "delete"}
     operation_count = sum(
         1
@@ -874,9 +917,23 @@ def main() -> None:
         for method in path_item
         if method in methods
     )
-    if operation_count != 199:
-        raise RuntimeError("전체 source OpenAPI operation 수가 199개와 다릅니다.")
+    if operation_count != 201:
+        raise RuntimeError("전체 source OpenAPI operation 수가 201개와 다릅니다.")
     schemas = document.get("components", {}).get("schemas", {})
+    for action, command, role, model in (
+        ("revisions", "reviseCompletedCleaning", "maid", "CleaningRevisionRequest"),
+        ("pay-adjustments", "adjustCleaningSubmissionPay", "admin", "CleaningPayRequest"),
+    ):
+        endpoint = paths.get(f"/v1/cleaning-history/{{submissionId}}/{action}", {}).get("post", {})
+        request = endpoint.get("requestBody", {}).get("content", {}).get("application/json", {})
+        if (
+            endpoint.get("operationId") != command
+            or endpoint.get("x-required-roles") != [role]
+            or request.get("schema", {}).get("$ref") != f"#/components/schemas/{model}"
+            or schemas.get(model, {}).get("additionalProperties") is not False
+            or "409" not in endpoint.get("responses", {})
+        ):
+            raise RuntimeError(f"#716 청소 이력 명령 계약 누락 또는 불일치 {action}")
     for action, method, operation in (
         ("template", "get", "downloadDeveloperRoomCatalogImportTemplate"),
         ("preview", "post", "previewDeveloperRoomCatalogImport"),
@@ -1276,6 +1333,7 @@ def main() -> None:
                 raise RuntimeError(f"사진 템플릿 게시 codegen 필드가 누락됐습니다: {field}")
         check_template_permutation_roundtrip(node, repository_root, destination)
         check_complaint_create_roundtrip(destination)
+        check_cleaning_history_roundtrip(destination)
         check_performer_correction_roundtrip(destination)
         check_manual_payroll_addition_roundtrip(destination)
         check_reset_preview_roundtrip(repository_root, destination)

@@ -171,18 +171,22 @@ describe('#389/#336 immutable source and bounded approved catalog declarations',
     expect(sql).toContain("else not has_function_privilege(role_name,p.oid,'EXECUTE') end");
     expect(sql).toContain("/length(case when e.helper_kind='snapshot'");
     expect(sql).toContain("('public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)','public.create_manual_maid_penalty','fresh','v','service-only')");
-    const recleanAndComplaintSignatures = [
+    const completion = 'public.complete_cleaning_submission_with_session(uuid,uuid,uuid,uuid,bigint,integer,text,text)';
+    const addedAdminSignatures = [
       'public.resolve_inspection_reclean_recovery(uuid,uuid,uuid,bigint,text,text,text,text)',
       'public.administratively_close_complaint_case(uuid,uuid,uuid,bigint,text,text,text)',
+      'public.adjust_cleaning_submission_pay(uuid,uuid,uuid,bigint,integer,bigint,text,integer,text,text,text)',
     ];
     const threeFreshChecks = [
       'public.create_manual_maid_penalty(uuid,uuid,uuid,integer,text,bigint,text,text)',
       'public.confirm_cleaning_performer_correction(uuid,uuid,text,text,text)',
       'public.publish_reclean_cleaning_template(uuid,uuid,text,integer,text,integer,text,text)',
-      ...recleanAndComplaintSignatures,
+      ...addedAdminSignatures,
     ];
-    expect(sql).toContain(`else 'private.assert_attempt_actor_session_fresh(' end)=case\n      when e.signature in (${threeFreshChecks.map((signature) => `'${signature}'`).join(',\n        ')}) then 3\n      when e.signature in (`);
-    for (const signature of recleanAndComplaintSignatures) {
+    expect(sql).toContain(`else 'private.assert_attempt_actor_session_fresh(' end)=case\n      when e.signature='${completion}' then 5\n      when e.signature in (${threeFreshChecks.map((signature) => `'${signature}'`).join(',\n        ')}) then 3\n      when e.signature in (`);
+    expect(sql).toContain("where e.qualified_name in ('public.complete_cleaning_submission_with_session','public.adjust_cleaning_submission_pay')");
+    expect(sql).toContain("and (to_regprocedure(e.signature) is null) <> (to_regclass('private.submission_completions') is null)");
+    for (const signature of [completion, ...addedAdminSignatures]) {
       expect(sql).toContain(`('${signature}','${signature.split('(')[0]}','fresh','v','service-only')`);
     }
     expect(sql).toContain("'public.apply_room_ready_correction(uuid,uuid,uuid,bigint,text,timestamptz,timestamptz,boolean,boolean,boolean,text,text,text)') then 2 when e.signature='public.set_room_type_cleaning_fee(uuid,uuid,uuid,bigint,integer,boolean,text,text)' then 3 when e.signature='public.set_room_fixed_memo(uuid,uuid,uuid,bigint,text,text,text)' then 3 when e.signature='public.force_recall_cleaning_assignment(uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text)' then 3 else 1 end");
